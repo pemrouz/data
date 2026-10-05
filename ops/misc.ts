@@ -379,8 +379,13 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.cur = this.publishable()
   }
 
+  // A thunk fires per fresh fold; an object init is cloned per fold (like
+  // seedAcc above) so an in-place `add` never mutates the caller's object,
+  // never leaks into a second view built from it, and a midBatch recompute
+  // starts from a clean seed instead of compounding.
   private seed(): any {
-    return typeof this.init === 'function' ? this.init() : this.init
+    if (typeof this.init === 'function') return this.init()
+    return this.init !== null && typeof this.init === 'object' ? structuredClone(this.init) : this.init
   }
 
   private publishable(): unknown {

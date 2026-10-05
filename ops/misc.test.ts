@@ -280,6 +280,37 @@ test('reduce: a DataNode init throws with guidance (assertPlainInit ported)', ()
   )
 })
 
+// I-38: the 3-arg fold used to seed with the caller's init object ITSELF, so
+// an in-place `add` mutated it: the caller's `{}` filled up, and a second view
+// built from the same `{}` started from the first one's totals.
+test('reduce 3-arg: an object init is cloned — the caller\'s {} stays {}, two views are independent, a mid-batch read matches the oracle', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Row>(rt, rows())
+  const shared: Record<string, number> = {}
+  const v1 = reduce(src, foldAdd, foldRemove, shared)
+  const v2 = reduce(src, foldAdd, foldRemove, shared)
+  conformScalar(v1)
+  conformScalar(v2)
+  const oracle = foldOracle(src)
+  same(shared, {}) // the caller's object is untouched
+  same(v1.value(), { north: 4, south: 2 })
+  same(v2.value(), { north: 4, south: 2 }) // not doubled by v1's fold
+  src.write('a', ['nested', 'deep'], 9)
+  same(shared, {})
+  same(v1.value(), oracle())
+  same(v2.value(), oracle())
+  rt.batch(() => {
+    src.write('n1', [], { region: 'east', val: 1, nested: { deep: 5 } })
+    src.remove('b')
+    same(v1.value(), oracle()) // mid-batch read: a fresh fold from a fresh seed
+    same(v2.value(), oracle())
+    same(shared, {})
+  })
+  same(v1.value(), oracle())
+  same(v2.value(), oracle())
+  same(shared, {})
+})
+
 test('reduce 3-arg: prev-based remove+add on updates (nested paths, region moves, whole-row overwrites) ≡ 2-arg ≡ fresh fold', () => {
   const rt = new Runtime()
   const src = new SourceNode<Row>(rt, rows())
