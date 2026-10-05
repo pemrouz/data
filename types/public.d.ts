@@ -292,6 +292,8 @@ export interface Ops<T> {
 
   // ordered views — ARRAYS in rank order; window sizes are reactive slots
   az(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): OrderedData<T>
+  // za(cmp) is az(cmp) read backwards, so a tiebreak written INSIDE cmp reverses
+  // too; a tie cmp leaves open (returns 0) stays in arrival order, either way.
   za(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): OrderedData<T>
   top(n: Reactive<number>): OrderedData<T>
   limit(n: Reactive<number>): OrderedData<T>
