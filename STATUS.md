@@ -113,3 +113,7 @@ Run: `npm test` / `npm run typecheck` / `npm run perf`.
   `za(comparator)` reverses the tiebreak inside the comparator too: pinned by a
   test and a line on the type. Each fix has its red-then-green test in
   `ops/misc.test.ts` / `ops/ordered.test.ts`.
+  Review follow-ups: a cyclic `distinct()` row is caught on its first repeat
+  (the replacer keeps the path) instead of by a ~20 ms stack overflow; an
+  object `reduce` init is `structuredClone`d, so it must be cloneable and a
+  class instance comes back as a plain object (said on the type).

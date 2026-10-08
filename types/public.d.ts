@@ -319,6 +319,8 @@ export interface Ops<T> {
   some<C extends ColOf<T>>(col: C): Scalar<boolean>
   every<C extends ColOf<T>>(col: C): Scalar<boolean>
   // reduce's init is the fold's identity ELEMENT — a plain value, never a view.
+  // An object init is structuredClone'd for every fold, so it must be cloneable
+  // (a function inside it throws), and a class instance comes back as a plain object.
   reduce<A>(fn: (acc: A, row: RowOf<T>, key: RowKey) => A, init: A): Scalar<A>
   reduce<A>(
     add: (acc: A, row: RowOf<T>, key: RowKey) => A,
@@ -339,6 +341,8 @@ export interface Ops<T> {
   // with the keys sorted (arrays keep their order). Structural equality is for
   // JSON-safe rows only: an undefined field is ignored, and a value JSON cannot
   // write (a cycle, a BigInt) falls back to one shared "[object Object]" bucket.
+  // A string equal to an object's JSON text shares that object's bucket, and so
+  // do a Map and a Set (both write as {}).
   distinct(): ReadonlyData<Record<string, RowOf<T>>>
   distinct<U>(fn: (row: RowOf<T>) => U): ReadonlyData<Record<string, U>>
 
