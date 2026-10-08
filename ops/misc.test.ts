@@ -56,10 +56,26 @@ const distinctOracle = (parent: DataNode<any>, fn: (r: any) => unknown) => (): M
   const m = new Map<RowKey, unknown>()
   for (const row of parent.snapshot().values()) {
     const v = fn(row)
-    const dk = String(v)
+    const dk = oracleKey(v)
     if (!m.has(dk)) m.set(dk, v)
   }
   return m
+}
+
+// An independent statement of the bucket rule (NOT ops/misc.ts's bucketKey):
+// a primitive buckets by String(v); a non-null object by its structure —
+// recursively key-sorted JSON, arrays in order.
+const oracleKey = (v: unknown): string => {
+  const norm = (x: any): any =>
+    x === null || typeof x !== 'object' ? x
+    : Array.isArray(x) ? x.map(norm)
+    : Object.fromEntries(Object.keys(x).sort().map((k) => [k, norm(x[k])]))
+  if (v === null || typeof v !== 'object') return String(v)
+  try {
+    return JSON.stringify(norm(v))
+  } catch {
+    return '[object Object]' // a cycle (norm overflows the stack) cannot serialize
+  }
 }
 
 // Bucketed-sum fold used across the reduce tests: region → Σ nested.deep.
@@ -426,6 +442,93 @@ test('distinct: equal-value promotion is silent; projection moves via update; id
   same(di.snapshot(), new Map<RowKey, unknown>([['2', 2], ['3', 3]]))
   asrc.insert(1, 0) // 1 re-enters (mid-insert)
   same(di.snapshot().size, 3)
+})
+
+// I-37: distinct() with no function used to key every object row by
+// String(row) === "[object Object]", so ALL object rows shared one bucket.
+// Object values now bucket by structure (recursively key-sorted JSON).
+test('distinct(): object rows bucket by structure — equal rows share, a differing row has its own, an update moves it', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, {
+    a: { x: 1, y: 2 },
+    b: { y: 2, x: 1 }, // same fields, other key order
+    c: { x: 1, y: 3 },
+  })
+  const d = distinct(src)
+  conform(d)
+  const oracle = distinctOracle(src, (r) => r)
+  assertOracle(d, oracle, 'initial')
+  same(d.snapshot().size, 2) // a ≡ b share; c is alone (was 1 bucket before the fix)
+  same(d.snapshot().get('{"x":1,"y":2}'), { x: 1, y: 2 }) // a is the representative
+
+  const batches: CommitBatch<unknown>[] = []
+  d.connect({ wantsOrder: false, origin: null, apply: (b: CommitBatch<unknown>) => batches.push(b) })
+
+  src.write('c', ['y'], 2) // c moves into a/b's bucket: its own bucket empties
+  same(batches[0].rows, [{ op: 'remove', key: '{"x":1,"y":3}', prev: { x: 1, y: 3 } }])
+  assertOracle(d, oracle, 'c joined')
+  same(d.snapshot().size, 1)
+
+  src.write('b', ['x'], 9) // b leaves: a new bucket appears
+  same(batches[1].rows, [{ op: 'add', key: '{"x":9,"y":2}', row: { x: 9, y: 2 } }])
+  assertOracle(d, oracle, 'b moved')
+
+  src.remove('a') // a was the representative of {x:1,y:2}: c promotes (an equal but different object)
+  same(batches[2].rows, [{ op: 'update', key: '{"x":1,"y":2}', row: { x: 1, y: 2 }, prev: { x: 1, y: 2 }, path: [] }])
+  assertOracle(d, oracle, 'a removed')
+  src.remove('c') // last holder leaves
+  same(batches[3].rows, [{ op: 'remove', key: '{"x":1,"y":2}', prev: { x: 1, y: 2 } }])
+  assertOracle(d, oracle, 'c removed')
+
+  // a batch: the midBatch read recomputes with the same key rule
+  rt.batch(() => {
+    src.write('p', [], { x: 5 })
+    src.write('q', [], { x: 5 })
+    assertOracle(d, oracle, 'mid-batch')
+    same(d.snapshot().size, 2)
+  })
+  assertOracle(d, oracle, 'after batch')
+})
+
+test('distinct(): the bucket rule — nested objects, arrays, key order, undefined, cycles, primitives', () => {
+  const rt = new Runtime()
+  const cyc: any = { n: 1 }
+  cyc.self = cyc
+  const cyc2: any = { n: 2 }
+  cyc2.self = cyc2
+  const src = new SourceNode<any>(rt, {
+    n1: { a: { b: 1, c: [1, 2] }, z: 0 },
+    n2: { z: 0, a: { c: [1, 2], b: 1 } }, // nested key order is irrelevant
+    n3: { a: { b: 1, c: [2, 1] }, z: 0 }, // array ORDER is part of the value
+    u1: { x: 1, y: undefined }, // undefined fields are dropped (JSON rule) ...
+    u2: { x: 1 }, // ... so these two are equal
+    k1: cyc, // a cycle cannot serialize: falls back to [object Object]
+    k2: cyc2, // ... so every cyclic row shares that one bucket
+    s1: 1,
+    s2: '1', // primitives keep String(v): 1 and '1' still share
+    nul: null,
+  })
+  const d = distinct(src)
+  conform(d)
+  assertOracle(d, distinctOracle(src, (r) => r), 'rule')
+  const keys = new Set(d.snapshot().keys())
+  ok(keys.has('{"a":{"b":1,"c":[1,2]},"z":0}'))
+  ok(keys.has('{"a":{"b":1,"c":[2,1]},"z":0}'))
+  ok(keys.has('{"x":1}'))
+  ok(keys.has('[object Object]')) // the cyclic rows
+  ok(keys.has('1'))
+  ok(keys.has('null'))
+  same(keys.size, 6) // {n1,n2}, n3, {u1,u2}, {k1,k2}, {1,'1'}, null
+  same(d.snapshot().get('1'), 1) // the number arrived first and stays the representative
+})
+
+test('distinct(fn): an fn that returns objects buckets them structurally too', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { p: { k: 1 }, q: 1 }, b: { p: { k: 1 }, q: 2 }, c: { p: { k: 2 }, q: 3 } })
+  const d = distinct(src, (r: any) => r.p)
+  conform(d)
+  assertOracle(d, distinctOracle(src, (r) => r.p), 'fn → objects')
+  same(d.snapshot().size, 2)
 })
 
 // ── tap ──────────────────────────────────────────────────────────────────────

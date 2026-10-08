@@ -334,6 +334,11 @@ export interface Ops<T> {
 
   // buckets
   group(fn: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<Record<string, Record<string, RowOf<T>>>>
+  // distinct buckets a primitive by String(v) (so 1 and '1' share a bucket) and
+  // an object by structure: two objects are one value when their JSON is equal
+  // with the keys sorted (arrays keep their order). Structural equality is for
+  // JSON-safe rows only: an undefined field is ignored, and a value JSON cannot
+  // write (a cycle, a BigInt) falls back to one shared "[object Object]" bucket.
   distinct(): ReadonlyData<Record<string, RowOf<T>>>
   distinct<U>(fn: (row: RowOf<T>) => U): ReadonlyData<Record<string, U>>
 

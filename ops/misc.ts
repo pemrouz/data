@@ -445,6 +445,31 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
 // against the pre-batch view, so N source deltas touching one distinct key
 // consolidate to ≤1 output delta per key.
 
+// The distinct key. A primitive buckets by String(v) (so 1 and '1' share one
+// bucket, as pinned since v3). A non-null object buckets by STRUCTURE: JSON
+// with every object's keys sorted, arrays kept in order. So { x: 1, y: 2 } and
+// { y: 2, x: 1 } are one value, [1, 2] and [2, 1] are two. The rule is JSON's,
+// for JSON-safe rows: an `undefined` field is dropped ({ a: undefined } equals
+// {}), a Date is its ISO string, a Map or Set is `{}` (so all of them look
+// alike). A value JSON cannot write (a cycle, a BigInt) cannot be told apart:
+// it falls back to "[object Object]", the old key, and shares that one bucket
+// instead of throwing from inside settle.
+const byKey = (_k: string, x: unknown): unknown => {
+  if (x === null || typeof x !== 'object' || Array.isArray(x)) return x
+  const sorted = Object.create(null) as Record<string, unknown>
+  for (const k of Object.keys(x).sort()) sorted[k] = (x as Record<string, unknown>)[k]
+  return sorted
+}
+
+function bucketKey(v: unknown): string {
+  if (v === null || typeof v !== 'object') return String(v)
+  try {
+    return JSON.stringify(v, byKey) ?? Object.prototype.toString.call(v)
+  } catch {
+    return Object.prototype.toString.call(v)
+  }
+}
+
 export class DistinctNode<T> extends DataNode<unknown> {
   declare fn: (row: T) => unknown
   declare pos: Map<RowKey, number> // source key → arrival counter
@@ -469,7 +494,7 @@ export class DistinctNode<T> extends DataNode<unknown> {
 
   private _admit(k: RowKey, row: T): string {
     const v = this.fn(row)
-    const dk = String(v)
+    const dk = bucketKey(v)
     this.pos.set(k, this.counter++)
     this.projOf.set(k, v)
     this.dkOf.set(k, dk)
@@ -513,7 +538,7 @@ export class DistinctNode<T> extends DataNode<unknown> {
       const m = new Map<RowKey, unknown>()
       for (const row of this.parents[0].snapshot().values()) {
         const v = this.fn(row as T)
-        const dk = String(v)
+        const dk = bucketKey(v)
         if (!m.has(dk)) m.set(dk, v)
       }
       return m
@@ -546,7 +571,7 @@ export class DistinctNode<T> extends DataNode<unknown> {
         case 'update': {
           const oldDk = this.dkOf.get(d.key)!
           const v = this.fn(d.row)
-          const dk = String(v)
+          const dk = bucketKey(v)
           if (dk === oldDk) {
             // Same distinct key: only mark touched when the projected value
             // itself changed — an update that leaves the projection alone
