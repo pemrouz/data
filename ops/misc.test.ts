@@ -522,6 +522,27 @@ test('distinct(): the bucket rule — nested objects, arrays, key order, undefin
   same(d.snapshot().get('1'), 1) // the number arrived first and stays the representative
 })
 
+// A cycle must be CAUGHT, not run into a stack overflow (about 20 ms and 8000
+// frames per row). Count how often the row's own getter is read: a caught cycle
+// reads it a handful of times, an overflow reads it thousands of times.
+test('distinct(): a cyclic row is caught on the first repeat, not by a stack overflow', () => {
+  let reads = 0
+  const cyc: any = { n: 1 }
+  Object.defineProperty(cyc, 'self', { enumerable: true, get() { reads++; return cyc } })
+  const arr: any[] = [1]
+  arr.push(arr)
+  const viaArr: any = { list: arr }
+  const shared = { s: 1 } // the same child twice is NOT a cycle
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { c: cyc, a: viaArr, p: { l: shared, r: shared }, q: { r: { s: 1 }, l: { s: 1 } } })
+  const d = distinct(src)
+  ok(reads < 10, `a cycle is read ${reads} times (an overflow reads thousands)`)
+  const keys = [...d.snapshot().keys()]
+  same(keys.filter((k) => k === '[object Object]').length, 1) // c and a share the fallback bucket
+  ok(keys.includes('{"l":{"s":1},"r":{"s":1}}')) // p and q are one value
+  same(d.snapshot().size, 2)
+})
+
 test('distinct(fn): an fn that returns objects buckets them structurally too', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { p: { k: 1 }, q: 1 }, b: { p: { k: 1 }, q: 2 }, c: { p: { k: 2 }, q: 3 } })
