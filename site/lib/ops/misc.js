@@ -379,8 +379,13 @@ export class ReduceIncrementalNode     extends ScalarNode     {
     this.cur = this.publishable()
   }
 
+  // A thunk fires per fresh fold; an object init is cloned per fold (like
+  // seedAcc above) so an in-place `add` never mutates the caller's object,
+  // never leaks into a second view built from it, and a midBatch recompute
+  // starts from a clean seed instead of compounding.
           seed()      {
-    return typeof this.init === 'function' ? this.init() : this.init
+    if (typeof this.init === 'function') return this.init()
+    return this.init !== null && typeof this.init === 'object' ? structuredClone(this.init) : this.init
   }
 
           publishable()          {
@@ -426,7 +431,7 @@ export class ReduceIncrementalNode     extends ScalarNode     {
 
 // ── distinct ─────────────────────────────────────────────────────────────────
 //
-// Keyed first-seen-values view: output key = String(projected value); the
+// Keyed first-seen-values view: output key = bucketKey(projected value) (below); the
 // exposed row is the projected value of the distinct key's REPRESENTATIVE —
 // deterministically the holder earliest in SOURCE key-insertion order (a
 // monotonic per-node arrival counter; an update keeps a key's position, a
@@ -439,6 +444,60 @@ export class ReduceIncrementalNode     extends ScalarNode     {
 // values is silent — no phantom updates). Per-batch emission is diffed
 // against the pre-batch view, so N source deltas touching one distinct key
 // consolidate to ≤1 output delta per key.
+
+// The distinct key. A primitive buckets by String(v) (so 1 and '1' share one
+// bucket, as pinned since v3). A non-null object buckets by STRUCTURE: JSON
+// with every object's keys sorted, arrays kept in order. So { x: 1, y: 2 } and
+// { y: 2, x: 1 } are one value, [1, 2] and [2, 1] are two. The rule is JSON's,
+// for JSON-safe rows: an `undefined` field is dropped ({ a: undefined } equals
+// {}), a Date is its ISO string, a Map or Set is `{}` (so all of them look
+// alike), NaN, Infinity and null inside an object are all `null`, and -0 is 0.
+// A value JSON cannot write (a cycle, a BigInt) cannot be told apart: it falls
+// back to "[object Object]", the old key, and shares that one bucket instead of
+// throwing from inside settle. A STRING equal to an object's JSON text shares
+// that object's bucket.
+//
+// A cycle is caught on its first repeat, not by a stack overflow (that costs
+// about 20 ms a row). JSON.stringify cannot see the repeat for us, because the
+// replacer returns a NEW object at every level. So the replacer keeps the path
+// itself: `pathOut` holds what it returned for each open ancestor, `pathIn` the
+// original. JSON.stringify calls it with `this` = the holder of the value, so
+// popping back to `this` gives the open ancestors without any exit signal.
+const pathIn            = []
+const pathOut            = []
+const CYCLE = Symbol('cycle')
+
+function byKey(               _k        , x         )          {
+  if (x === null || typeof x !== 'object') return x
+  while (pathOut.length > 0 && pathOut[pathOut.length - 1] !== this) {
+    pathOut.pop()
+    pathIn.pop()
+  }
+  if (pathIn.includes(x)) throw CYCLE
+  let out          = x
+  if (!Array.isArray(x)) {
+    const sorted = Object.create(null)                           
+    for (const k of Object.keys(x).sort()) sorted[k] = (x                           )[k]
+    out = sorted
+  }
+  pathIn.push(x)
+  pathOut.push(out)
+  return out
+}
+
+function bucketKey(v         )         {
+  if (v === null || typeof v !== 'object') return String(v)
+  pathIn.length = 0
+  pathOut.length = 0
+  try {
+    return JSON.stringify(v, byKey) ?? Object.prototype.toString.call(v)
+  } catch {
+    return Object.prototype.toString.call(v)
+  } finally {
+    pathIn.length = 0
+    pathOut.length = 0
+  }
+}
 
 export class DistinctNode    extends DataNode          {
                                  
@@ -464,7 +523,7 @@ export class DistinctNode    extends DataNode          {
 
           _admit(k        , row   )         {
     const v = this.fn(row)
-    const dk = String(v)
+    const dk = bucketKey(v)
     this.pos.set(k, this.counter++)
     this.projOf.set(k, v)
     this.dkOf.set(k, dk)
@@ -508,7 +567,7 @@ export class DistinctNode    extends DataNode          {
       const m = new Map                 ()
       for (const row of this.parents[0].snapshot().values()) {
         const v = this.fn(row     )
-        const dk = String(v)
+        const dk = bucketKey(v)
         if (!m.has(dk)) m.set(dk, v)
       }
       return m
@@ -541,7 +600,7 @@ export class DistinctNode    extends DataNode          {
         case 'update': {
           const oldDk = this.dkOf.get(d.key) 
           const v = this.fn(d.row)
-          const dk = String(v)
+          const dk = bucketKey(v)
           if (dk === oldDk) {
             // Same distinct key: only mark touched when the projected value
             // itself changed — an update that leaves the projection alone
