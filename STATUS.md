@@ -102,3 +102,14 @@ Run: `npm test` / `npm run typecheck` / `npm run perf`.
   `npm run pack:check`. In-repo consumers stay source-served (fero's
   `../../data/api/index.ts`, the suite, perf, the site's strip). README /
   CLAUDE.md / the site's install copy now say `npm i data` + `from 'data'`.
+- 2026-10-05 — two operator fixes from fero's work plan, no SCHEDULE clause
+  touched, `SCHEDULE_VERSION` stays 4. `reduce(add, remove, init)` now clones
+  an object `init` per fold (`seed()` mirrors the 2-arg `seedAcc`): an
+  in-place `add` no longer fills the caller's `{}` or leaks into a second view
+  built from it (I-38). `distinct()` with no function buckets an object row by
+  structure — JSON with sorted keys, arrays in order, primitives still
+  `String(v)` so `1` and `'1'` share — instead of every object being
+  `"[object Object]"`; a cyclic value falls back to that old bucket (I-37).
+  `za(comparator)` reverses the tiebreak inside the comparator too: pinned by a
+  test and a line on the type. Each fix has its red-then-green test in
+  `ops/misc.test.ts` / `ops/ordered.test.ts`.
