@@ -5,7 +5,7 @@
 // independent graphs per page, per-test isolated runtimes, worker-hosted
 // graphs by construction.
 
-import type { CommitBatch, OriginToken } from '../contract/delta.ts'
+import type { CommitBatch, OriginToken, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, SourceNode } from './node.ts'
 
 export interface CommitInfo {
@@ -37,6 +37,12 @@ export class Runtime {
   private defaultOrigin: OriginToken = Symbol('user')
   private hooks = new Set<(c: CommitInfo) => void>()
   private registry = new Set<WeakRef<DataNode<any>>>()
+  // Views that failed during the current flush (clause 4, VERSION 5): the count
+  // that names them in the flush's AggregateError, and this commit's rows a row
+  // operator left out (node → the keys its function threw on + the first error),
+  // reported once per view per commit.
+  private viewFailures = 0
+  private rowFaults: Map<DataNode<any>, { keys: RowKey[]; first: unknown }> | null = null
 
   // True during the apply phase of an open batch() — derived reads must
   // recompute pure (flush-on-read) rather than trust materialized state.
@@ -104,6 +110,17 @@ export class Runtime {
       const n = ref.deref()
       if (n !== undefined && n.id >= mark && !n.disposed) n.dispose()
     }
+  }
+
+  // A row operator's function threw on one row during settle (filter/map —
+  // clause 4, VERSION 5). The operator leaves the row out and carries on; the
+  // runtime names it once per view per commit in the flush's AggregateError.
+  // Outside a flush (a mid-batch read, a construction) nothing calls this.
+  rowThrew(node: DataNode<any>, key: RowKey, e: unknown): void {
+    if (!this.flushing) throw e
+    const f = (this.rowFaults ??= new Map()).get(node)
+    if (f === undefined) this.rowFaults.set(node, { keys: [key], first: e })
+    else f.keys.push(key)
   }
 
   graph(): GraphNodeInfo[] {
@@ -192,13 +209,22 @@ export class Runtime {
 
   private flush(): void {
     this.flushing = true
+    this.viewFailures = 0
     const errors: unknown[] = []
     try {
       let rounds = 0
       while (this.dirty.length > 0 || this.queue.length > 0) {
-        if (++rounds > REENTRANCY_CAP)
-          throw new Error(`data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits — cycle?`)
+        ++rounds
         if (this.dirty.length === 0) {
+          // The cycle cap (clause 5) fires only here, between commits: every
+          // write so far has committed, so dropping the rest of the cascade
+          // leaves nothing behind. It used to fire with the source still dirty
+          // and the queue full, and the next write — on ANY source — resumed
+          // the cycle and threw the same error.
+          if (rounds > REENTRANCY_CAP) {
+            this.queue.length = 0
+            throw new Error(`data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits — cycle?`)
+          }
           // Drain ONE queued re-entrant write per commit, FIFO (v2's transact
           // discipline: each queued write runs its own cascade).
           const q = this.queue.shift()!
@@ -221,8 +247,16 @@ export class Runtime {
     } finally {
       this.flushing = false
     }
-    if (errors.length > 0)
-      throw new AggregateError(errors, `data: ${errors.length} effect(s) failed during commit`)
+    if (errors.length > 0) {
+      const views = this.viewFailures
+      const fx = errors.length - views
+      throw new AggregateError(
+        errors,
+        views === 0
+          ? `data: ${fx} effect(s) failed during commit`
+          : `data: ${views} view(s)${fx > 0 ? ` and ${fx} effect(s)` : ''} failed during commit`,
+      )
+    }
   }
 
   // Reused per-commit scratch (cleared after each commit; commits never nest).
@@ -247,7 +281,9 @@ export class Runtime {
     // with the scratch below still full — the next commit, on ANY source,
     // re-settled the stale agenda (re-running the function that threw) and
     // re-delivered the stale emit lists: one bad filter stopped every later
-    // write in the process. `done` keeps the cleanup off the hot path.
+    // write in the process. Views and effects are isolated below, so only an
+    // internal fault can still unwind this far; `done` keeps the cleanup off
+    // the hot path.
     let done = false
     try {
       // Settle sources first (height 0), seeding the agenda with children.
@@ -281,7 +317,19 @@ export class Runtime {
         if (n.settledSeq === seq) continue
         n.settledSeq = seq
         const t0 = measure ? performance.now() : 0
-        const out = n.settle(seq, origin)
+        let out: CommitBatch<any> | null
+        try {
+          out = n.settle(seq, origin)
+        } catch (e) {
+          // Operators are exception-isolated like effects (clause 4, VERSION
+          // 5). A view whose settle threw stopped mid-update, so its state
+          // can't be trusted: it stops for good (disposed, as if its owner had
+          // called dispose()). Every other node still settles, every effect
+          // still runs, and the failure joins the flush's AggregateError.
+          n.clearInputs()
+          this.stopView(n, e, errors)
+          continue
+        }
         n.clearInputs()
         if (out === null) continue
         if (stats) stats.push({ id: n.id, deltas: countDeltas(out), ms: performance.now() - t0 })
@@ -300,6 +348,8 @@ export class Runtime {
           }
         }
       }
+      // Rows a filter/map left out this commit: one error per view.
+      if (this.rowFaults !== null) this.reportRows(errors)
 
       // Mid-batch attaches (clause 7): run after settle, before effects — the
       // init snapshot is this commit's settled state, connectSeq() stamps
@@ -364,13 +414,50 @@ export class Runtime {
     }
   }
 
-  // The cleanup for a commit that unwound mid-way. Its sources leave the dirty
-  // list (pending deltas they did not settle ride their next write) and every
-  // node still holding this commit's input lets it go.
+  // A view whose settle threw: name it in the flush's errors and stop it.
+  private stopView(n: DataNode<any>, e: unknown, errors: unknown[]): void {
+    this.viewFailures++
+    errors.push(
+      new Error(
+        `data: ${n.opName} view threw during a commit and is stopped (disposed) — the other views and effects still updated`,
+        { cause: e },
+      ),
+    )
+    try {
+      n.dispose()
+    } catch (d) {
+      errors.push(d)
+    }
+  }
+
+  // One error per view whose function threw on rows this commit: which rows,
+  // and that they stay out until they change. `cause` is the first throw.
+  private reportRows(errors: unknown[]): void {
+    for (const [n, f] of this.rowFaults!) {
+      this.viewFailures++
+      const k = f.keys
+      const shown = k.slice(0, 3).map((x) => JSON.stringify(x)).join(', ') + (k.length > 3 ? `, and ${k.length - 3} more` : '')
+      errors.push(
+        new Error(
+          k.length === 1
+            ? `data: ${n.opName} threw on row ${shown} — left out of that view until the row changes`
+            : `data: ${n.opName} threw on ${k.length} rows (${shown}) — left out of that view until they change`,
+          { cause: f.first },
+        ),
+      )
+    }
+    this.rowFaults = null
+  }
+
+  // The cleanup for a commit that unwound mid-way (an internal fault — views
+  // and effects never unwind it). Its sources leave the dirty list (pending
+  // deltas they did not settle ride their next write) and every node still
+  // holding this commit's input lets it go.
   private abandon(): void {
     for (const s of this.dirty) s.inDirty = false
     this.dirty.length = 0
     for (const n of this._agenda) n.clearInputs()
+    this.rowFaults = null
   }
 }
 

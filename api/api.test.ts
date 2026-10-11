@@ -418,6 +418,28 @@ test('W14: deep-scalar mode — leaf-scoped subscription sees only its leaf; opt
   same(box.rate, 100)
 })
 
+// The fero site's café (2026-10-09): one cat's mood set to null made a filter's
+// predicate throw, and from then on EVERY lane() call in the process rethrew it —
+// later writes to the same source, a brand-new source and filter, even a source
+// with no filter at all (they share the module's default runtime).
+test('one throwing filter never stops later writes — the café repro (SCHEDULE clause 4, VERSION 5)', () => {
+  const isHungry = (cat: any) => cat.mood === 'hungry'
+  const a = $({}), la = lane(a), fa = a.filter(isHungry)
+  la([{ type: 0, key: ['luna'], value: { mood: 'hungry' } }])
+  assert.throws(() => la([{ type: 0, key: ['mochi'], value: null }]), (e: any) => e instanceof AggregateError && e.errors[0].cause instanceof TypeError)
+  same(a[value], { luna: { mood: 'hungry' }, mochi: null }) // the write committed
+  la([{ type: 0, key: ['luna'], value: { mood: 'sleepy' } }])
+  same(fa[value], {})
+  const b = $({}), lb = lane(b), fb = b.filter(isHungry)
+  lb([{ type: 0, key: ['biscuit'], value: { mood: 'hungry' } }])
+  same(fb[value], { biscuit: { mood: 'hungry' } })
+  const c = $({})
+  lane(c)([{ type: 0, key: ['x'], value: 1 }])
+  same(c[value], { x: 1 })
+  la([{ type: 0, key: ['mochi'], value: { mood: 'hungry' } }]) // the left-out row comes back
+  same(fa[value], { mochi: { mood: 'hungry' } })
+})
+
 // DataNode attaches to its parents before the subclass seeds, so a view whose
 // function threw while seeding stayed attached with nobody holding it: it
 // settled on every later commit and re-ran the function that threw.

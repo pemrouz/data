@@ -275,7 +275,9 @@ export interface CountBucket {
 }
 
 export interface Ops<T> {
-  // row ops (keyed output — no order channel)
+  // row ops (keyed output — no order channel). A row the pred/fn THROWS on is
+  // left out of the view until that row changes; the write that brought it
+  // throws an AggregateError naming the row, after the commit (SCHEDULE 4).
   filter(pred: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<KeyedOf<T>>
   // W10: dep = the explicit re-scope subscription — its commits re-evaluate
   // the predicate over every row (O(moved) deltas, no teardown/rebuild).

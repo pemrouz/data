@@ -759,3 +759,14 @@ test('a commit that unwinds mid-way leaves nothing behind for the next one', () 
   same(seen, [rt.seq]) // this commit, once — the failed one is not redelivered
   assert.ok(f.hasRow('b'))
 })
+
+test('a commit where a view AND an effect throw names both in the AggregateError', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, {})
+  filter(src, (r: any) => r.x > 0)
+  src.connect({ wantsOrder: false, origin: null, apply() { throw new Error('sink boom') } })
+  assert.throws(
+    () => src.write('a', [], null),
+    (e: any) => e instanceof AggregateError && e.message === 'data: 1 view(s) and 1 effect(s) failed during commit' && e.errors.length === 2,
+  )
+})
