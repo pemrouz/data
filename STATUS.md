@@ -117,3 +117,37 @@ Run: `npm test` / `npm run typecheck` / `npm run perf`.
   (the replacer keeps the path) instead of by a ~20 ms stack overflow; an
   object `reduce` init is `structuredClone`d, so it must be cloneable and a
   class instance comes back as a plain object (said on the type).
+- 2026-10-11 — one throwing function no longer stops the runtime
+  (`SCHEDULE_VERSION` 4 → 5). Found by the fero site's café demo: a
+  filter's predicate threw on a row set to `null`, the throw escaped the
+  commit half-way, and from then on EVERY later commit in the runtime — the
+  same source, a brand-new source and filter, a source with no filter at
+  all — rethrew it (the stale agenda re-settled the filter; the stale emit
+  lists would have redelivered the failed batch). The commit itself had
+  also starved its siblings: the source's sinks never saw the write, later
+  sibling views never settled. Now each node's settle is exception-isolated
+  like an effect (clause 4): `filter`, `map` and the compare filters leave
+  the row their function throws on OUT of the view until that row changes
+  (MapNode keeps membership: removing a left-out row is a no-op, updating
+  one is an add); any other operator that throws mid-settle is stopped
+  (disposed); every other node settles, every effect runs, and the failures
+  join the flush's `AggregateError` — "data: N view(s) [and M effect(s)]
+  failed during commit", one error per view per commit naming its rows,
+  the original throw as `cause` (effects-only commits keep the old
+  message). A commit that unwinds anyway (an internal fault) now empties
+  its scratch. Two more of the same class: the cycle cap (clause 5) fired
+  with the source dirty and the queue full, so the next write on ANY source
+  resumed the cycle and threw again — it now fires between commits and
+  drops the rest of the cascade; and a view whose function threw while it
+  was being BUILT stayed attached to its parents, unheld, re-running that
+  function on every later commit — `operatorCall` now disposes what it
+  built. Tests: conformance clauses 4 and 5 extended (still 18 tests), plus
+  rowops/api/kernel cases (suite 338 → 347); every new test is red on the
+  old code, and five deliberate breakages of the fix each turn one red.
+  Gates: typecheck clean; perf m1–m4 green, the same within noise run back
+  to back against the old tree and in ONE process with both runtimes
+  interleaved (B4's suppressed/sink-free ratio 1.23–1.28 on both); fero on
+  the fixed tree 798/798 + contract 18/18, perf 50/50; the site's in-tab
+  proofs 18/18, audit 0 problems. Not done: group, distinct, sort
+  comparators, reduce, to() and the function forms of some/every/max/min
+  still STOP on a throw rather than leaving the row out.
