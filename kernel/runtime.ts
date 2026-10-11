@@ -241,105 +241,116 @@ export class Runtime {
     const emitN = this._emitN
     const emitB = this._emitB
     const agenda = this._agenda
-
-    // Settle sources first (height 0), seeding the agenda with children.
-    // (settledSeq doubles as the enqueued-marker: enqueue sets it to -seq.)
-    const dirty = this.dirty
-    for (let di = 0; di < dirty.length; di++) {
-      const s = dirty[di]
-      s.inDirty = false
-      const t0 = measure ? performance.now() : 0
-      const batch = s.settle(seq, origin)
-      if (batch === null) continue
-      if (stats) stats.push({ id: s.id, deltas: countDeltas(batch), ms: performance.now() - t0 })
-      emitN.push(s)
-      emitB.push(batch)
-      const kids = s.children
-      for (let ki = 0; ki < kids.length; ki++) {
-        const c = kids[ki]
-        c.ingest(s, batch)
-        if (c.settledSeq !== seq && c.settledSeq !== -seq) {
-          c.settledSeq = -seq
-          agenda.push(c)
-        }
-      }
-    }
-    dirty.length = 0
-
-    // Propagate in topological order by height (stable for equal heights).
-    agenda.sort(byHeight)
-    for (let i = 0; i < agenda.length; i++) {
-      const n = agenda[i]
-      if (n.settledSeq === seq) continue
-      n.settledSeq = seq
-      const t0 = measure ? performance.now() : 0
-      const out = n.settle(seq, origin)
-      n.clearInputs()
-      if (out === null) continue
-      if (stats) stats.push({ id: n.id, deltas: countDeltas(out), ms: performance.now() - t0 })
-      emitN.push(n)
-      emitB.push(out)
-      const kids = n.children
-      for (let ki = 0; ki < kids.length; ki++) {
-        const c = kids[ki]
-        c.ingest(n, out)
-        if (c.settledSeq !== seq && c.settledSeq !== -seq) {
-          c.settledSeq = -seq
-          // Insert maintaining height order beyond the current cursor.
-          let j = agenda.length
-          while (j > i + 1 && agenda[j - 1].height > c.height) j--
-          agenda.splice(j, 0, c)
-        }
-      }
-    }
-
-    // Mid-batch attaches (clause 7): run after settle, before effects — the
-    // init snapshot is this commit's settled state, connectSeq() stamps
-    // bornSeq = seq so the effect loop below skips this batch for them.
-    // Exception-isolated like effects (clause 4).
-    if (this.attaches !== null) this.drainAttaches(errors)
-
-    // Effect phase: after ALL operator state is settled (clause 4), in
-    // topological order, exception-isolated. Each node's effects run off a
-    // SNAPSHOT (reused scratch): an effect that disposes a sibling
-    // subscription splices the live array, and pre-snapshot that shifted the
-    // cursor so the next sink silently skipped the commit. Tombstoned
-    // (dead) entries are skipped; entries born THIS commit (bornSeq === seq)
-    // are skipped too — their init snapshot already contains it.
     const fx = this._fx
-    for (let i = 0; i < emitN.length; i++) {
-      const effects = emitN[i].effects
-      if (effects.length === 0) continue
-      const batch = emitB[i]
-      fx.length = 0
-      // Filter AT PUSH time (W8/B4): dead, born-this-commit, and
-      // origin-suppressed entries never enter the snapshot — a fully
-      // suppressed fan-out (a replication peer applying its own origin with
-      // N subscribers) costs N identity compares and ZERO pushes, the
-      // clause-6 "one compare per sink" promise made literal. These three
-      // predicates are immutable for the duration of the batch; only `dead`
-      // can change mid-phase (an effect disposing a sibling), so it alone is
-      // re-checked in the run loop below.
-      for (let ei = 0; ei < effects.length; ei++) {
-        const entry = effects[ei]
-        if (entry.dead === true || entry.bornSeq === seq) continue
-        if (entry.origin !== null && entry.origin === batch.origin) continue // echo suppression
-        fx.push(entry)
-      }
-      for (let ei = 0; ei < fx.length; ei++) {
-        const entry = fx[ei]
-        if (entry.dead === true) continue // tombstoned by an earlier effect this phase
-        try {
-          entry.apply(batch)
-        } catch (e) {
-          errors.push(e)
+
+    // A commit leaves nothing behind, however it ends. A throw used to escape
+    // with the scratch below still full — the next commit, on ANY source,
+    // re-settled the stale agenda (re-running the function that threw) and
+    // re-delivered the stale emit lists: one bad filter stopped every later
+    // write in the process. `done` keeps the cleanup off the hot path.
+    let done = false
+    try {
+      // Settle sources first (height 0), seeding the agenda with children.
+      // (settledSeq doubles as the enqueued-marker: enqueue sets it to -seq.)
+      const dirty = this.dirty
+      for (let di = 0; di < dirty.length; di++) {
+        const s = dirty[di]
+        s.inDirty = false
+        const t0 = measure ? performance.now() : 0
+        const batch = s.settle(seq, origin)
+        if (batch === null) continue
+        if (stats) stats.push({ id: s.id, deltas: countDeltas(batch), ms: performance.now() - t0 })
+        emitN.push(s)
+        emitB.push(batch)
+        const kids = s.children
+        for (let ki = 0; ki < kids.length; ki++) {
+          const c = kids[ki]
+          c.ingest(s, batch)
+          if (c.settledSeq !== seq && c.settledSeq !== -seq) {
+            c.settledSeq = -seq
+            agenda.push(c)
+          }
         }
       }
+      dirty.length = 0
+
+      // Propagate in topological order by height (stable for equal heights).
+      agenda.sort(byHeight)
+      for (let i = 0; i < agenda.length; i++) {
+        const n = agenda[i]
+        if (n.settledSeq === seq) continue
+        n.settledSeq = seq
+        const t0 = measure ? performance.now() : 0
+        const out = n.settle(seq, origin)
+        n.clearInputs()
+        if (out === null) continue
+        if (stats) stats.push({ id: n.id, deltas: countDeltas(out), ms: performance.now() - t0 })
+        emitN.push(n)
+        emitB.push(out)
+        const kids = n.children
+        for (let ki = 0; ki < kids.length; ki++) {
+          const c = kids[ki]
+          c.ingest(n, out)
+          if (c.settledSeq !== seq && c.settledSeq !== -seq) {
+            c.settledSeq = -seq
+            // Insert maintaining height order beyond the current cursor.
+            let j = agenda.length
+            while (j > i + 1 && agenda[j - 1].height > c.height) j--
+            agenda.splice(j, 0, c)
+          }
+        }
+      }
+
+      // Mid-batch attaches (clause 7): run after settle, before effects — the
+      // init snapshot is this commit's settled state, connectSeq() stamps
+      // bornSeq = seq so the effect loop below skips this batch for them.
+      // Exception-isolated like effects (clause 4).
+      if (this.attaches !== null) this.drainAttaches(errors)
+
+      // Effect phase: after ALL operator state is settled (clause 4), in
+      // topological order, exception-isolated. Each node's effects run off a
+      // SNAPSHOT (reused scratch): an effect that disposes a sibling
+      // subscription splices the live array, and pre-snapshot that shifted the
+      // cursor so the next sink silently skipped the commit. Tombstoned
+      // (dead) entries are skipped; entries born THIS commit (bornSeq === seq)
+      // are skipped too — their init snapshot already contains it.
+      for (let i = 0; i < emitN.length; i++) {
+        const effects = emitN[i].effects
+        if (effects.length === 0) continue
+        const batch = emitB[i]
+        fx.length = 0
+        // Filter AT PUSH time (W8/B4): dead, born-this-commit, and
+        // origin-suppressed entries never enter the snapshot — a fully
+        // suppressed fan-out (a replication peer applying its own origin with
+        // N subscribers) costs N identity compares and ZERO pushes, the
+        // clause-6 "one compare per sink" promise made literal. These three
+        // predicates are immutable for the duration of the batch; only `dead`
+        // can change mid-phase (an effect disposing a sibling), so it alone is
+        // re-checked in the run loop below.
+        for (let ei = 0; ei < effects.length; ei++) {
+          const entry = effects[ei]
+          if (entry.dead === true || entry.bornSeq === seq) continue
+          if (entry.origin !== null && entry.origin === batch.origin) continue // echo suppression
+          fx.push(entry)
+        }
+        for (let ei = 0; ei < fx.length; ei++) {
+          const entry = fx[ei]
+          if (entry.dead === true) continue // tombstoned by an earlier effect this phase
+          try {
+            entry.apply(batch)
+          } catch (e) {
+            errors.push(e)
+          }
+        }
+      }
+      done = true
+    } finally {
+      if (!done) this.abandon()
+      fx.length = 0
+      emitN.length = 0
+      emitB.length = 0
+      agenda.length = 0
     }
-    fx.length = 0
-    emitN.length = 0
-    emitB.length = 0
-    agenda.length = 0
 
     if (stats) {
       const info: CommitInfo = { seq, origin, nodes: stats }
@@ -351,6 +362,15 @@ export class Runtime {
         }
       }
     }
+  }
+
+  // The cleanup for a commit that unwound mid-way. Its sources leave the dirty
+  // list (pending deltas they did not settle ride their next write) and every
+  // node still holding this commit's input lets it go.
+  private abandon(): void {
+    for (const s of this.dirty) s.inDirty = false
+    this.dirty.length = 0
+    for (const n of this._agenda) n.clearInputs()
   }
 }
 

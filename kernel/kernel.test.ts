@@ -724,3 +724,38 @@ test('M6 P3: virtual order — tail appends synthesize orderInserts (key ≡ ind
   assert.ok(bigSrc.store.ident && bigSrc.rowCount() === 231_000)
   assert.ok(dt < 5, `231k array adoption took ${dt.toFixed(2)} ms — must be ~0 (O(1), no per-row walk)`)
 })
+
+// Views and effects are exception-isolated (SCHEDULE clause 4, VERSION 5), so only
+// a fault in the runtime's own fan-out can still unwind a commit. Whatever unwinds
+// it, the next commit must start clean: the stale agenda and emit lists used to
+// ride into it — a filter re-processed the failed commit's batch instead of the new
+// one, and the source's sinks got the failed commit delivered late, twice over.
+test('a commit that unwinds mid-way leaves nothing behind for the next one', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, {})
+  const seen: number[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b: CommitBatch<any>) => seen.push(b.seq) })
+  const f = filter(src, () => true)
+  conform(f)
+  class FaultyChild extends DataNode<any> {
+    armed = true
+    ingest(from: DataNode<any>, b: CommitBatch<any>): void {
+      if (this.armed) {
+        this.armed = false
+        throw new Error('fan-out fault')
+      }
+      super.ingest(from, b)
+    }
+    settle() {
+      return null
+    }
+    snapshot() {
+      return new Map()
+    }
+  }
+  new FaultyChild(rt, 'operator', 'faulty', [src])
+  assert.throws(() => src.write('a', [], 1), /fan-out fault/)
+  src.write('b', [], 2)
+  same(seen, [rt.seq]) // this commit, once — the failed one is not redelivered
+  assert.ok(f.hasRow('b'))
+})
