@@ -94,6 +94,18 @@ export class Runtime {
     this.registry.add(new WeakRef(node))
   }
 
+  // Undo a construction that threw: dispose every node of this runtime built at
+  // or after `mark` (an id watermark, nextNodeIdMark() in node.ts). DataNode's
+  // constructor attaches to the parents BEFORE the subclass seeds, so a view
+  // whose function threw while seeding stayed attached with nobody holding it:
+  // it settled on every later commit and ran that function again.
+  disposeSince(mark: number): void {
+    for (const ref of this.registry) {
+      const n = ref.deref()
+      if (n !== undefined && n.id >= mark && !n.disposed) n.dispose()
+    }
+  }
+
   graph(): GraphNodeInfo[] {
     const out: GraphNodeInfo[] = []
     for (const ref of this.registry) {

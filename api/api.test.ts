@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, value, node, batch } from './index.ts'
+import { $, value, node, batch, lane } from './index.ts'
 import { conform } from '../conformance/harness.ts'
 
 const same = assert.deepStrictEqual
@@ -416,4 +416,17 @@ test('W14: deep-scalar mode — leaf-scoped subscription sees only its leaf; opt
   same(box.rate, 99)
   d.get('cfg').get('limits').get('rate').update(100)
   same(box.rate, 100)
+})
+
+// DataNode attaches to its parents before the subclass seeds, so a view whose
+// function threw while seeding stayed attached with nobody holding it: it
+// settled on every later commit and re-ran the function that threw.
+test('a view whose function throws while it is built fails loudly and leaves nothing attached', () => {
+  const cats = $({ mochi: null, pip: null } as Record<string, any>)
+  assert.throws(() => cats.filter((c: any) => c.mood === 'hungry'), TypeError)
+  assert.throws(() => cats.map((c: any) => c.mood), TypeError)
+  assert.throws(() => cats.za((x: any, y: any) => x.n - y.n), TypeError)
+  same(cats[node].children.length, 0)
+  lane(cats)([{ type: 0, key: ['nori'], value: null }]) // nothing hidden runs those functions again
+  same(cats[value], { mochi: null, pip: null, nori: null })
 })

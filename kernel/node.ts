@@ -35,6 +35,12 @@ export interface SubscriptionHandle {
 
 let nextNodeId = 1
 
+// The id the NEXT node will take: a watermark — every node built after this
+// read has an id >= it (Runtime.disposeSince undoes a construction that threw).
+export function nextNodeIdMark(): number {
+  return nextNodeId
+}
+
 export abstract class DataNode<Out> {
   readonly id: number
   readonly kind: 'source' | 'operator' | 'scalar'

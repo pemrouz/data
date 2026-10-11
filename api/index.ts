@@ -20,7 +20,7 @@ import '../ops/quantile.ts'
 
 import { registry } from '../ops/registry.ts'
 import { Runtime } from '../kernel/runtime.ts'
-import { DataNode, SourceNode, attachSettled, leafAt } from '../kernel/node.ts'
+import { DataNode, SourceNode, attachSettled, leafAt, nextNodeIdMark } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
 import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
 import type { Path, RowKey } from '../contract/delta.ts'
@@ -503,8 +503,20 @@ function operatorCall(state: HandleState, prop: string, def: any): (...args: any
         else return hit
       }
     }
+    // A view whose function throws while it seeds fails to build, loudly — and
+    // leaves nothing behind: DataNode attaches to its parents before the
+    // subclass seeds, so the half-built node stayed attached, unheld, settling
+    // on every later commit and re-running the function that threw.
+    const mark = nextNodeIdMark()
+    let made: DataNode<any>
+    try {
+      made = def2.create(state.node, ...args)
+    } catch (e) {
+      state.node.runtime.disposeSince(mark)
+      throw e
+    }
     const out = wrap({
-      node: def2.create(state.node, ...args),
+      node: made,
       source: null,
       path: [],
       children: null,
