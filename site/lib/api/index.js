@@ -20,7 +20,7 @@ import '../ops/quantile.js'
 
 import { registry } from '../ops/registry.js'
 import { Runtime } from '../kernel/runtime.js'
-import { DataNode, SourceNode, attachSettled, leafAt } from '../kernel/node.js'
+import { DataNode, SourceNode, attachSettled, leafAt, nextNodeIdMark } from '../kernel/node.js'
                                                            
 import { RESERVED,                     } from '../contract/index.js'
                                                         
@@ -503,8 +503,20 @@ function operatorCall(state             , prop        , def     )               
         else return hit
       }
     }
+    // A view whose function throws while it seeds fails to build, loudly — and
+    // leaves nothing behind: DataNode attaches to its parents before the
+    // subclass seeds, so the half-built node stayed attached, unheld, settling
+    // on every later commit and re-running the function that threw.
+    const mark = nextNodeIdMark()
+    let made               
+    try {
+      made = def2.create(state.node, ...args)
+    } catch (e) {
+      state.node.runtime.disposeSince(mark)
+      throw e
+    }
     const out = wrap({
-      node: def2.create(state.node, ...args),
+      node: made,
       source: null,
       path: [],
       children: null,

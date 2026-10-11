@@ -18,7 +18,11 @@ export const SCHEMA_VERSION = 3
 // v2: clause 10 (the deep-path law: nested-field removal, absent-path
 // idempotence, vivify-under-null/scalar, per-record ingest isolation — W3).
 // v3: clause 11 (the value-domain portability table — W15).
-export const SCHEDULE_VERSION = 4         
+// v4: clause 7 (an attach inside an open batch() observes the batch boundary).
+// v5: clause 4 (operators are exception-isolated like effects: a filter/map
+// leaves the row its function throws on out, any other operator that throws
+// is stopped) and clause 5 (the cycle cap leaves nothing behind).
+export const SCHEDULE_VERSION = 5         
 
 // ── Wire profiles ────────────────────────────────────────────────────────────
 // Native profile (SCHEMA_VERSION 3): stable keys, prev, path, move-with-key.

@@ -35,6 +35,12 @@ import { Scope, currentScope } from './scope.js'
 
 let nextNodeId = 1
 
+// The id the NEXT node will take: a watermark — every node built after this
+// read has an id >= it (Runtime.disposeSince undoes a construction that threw).
+export function nextNodeIdMark()         {
+  return nextNodeId
+}
+
 export          class DataNode      {
            id        
            kind                                  
