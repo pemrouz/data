@@ -781,6 +781,35 @@ test('reduce 3-arg: a key that moves while its value stays undefined re-emits', 
   same(seen.length, 1, 'the same keys: silent')
 })
 
+// A computed key in a literal makes an OWN "__proto__" key. Reading that name
+// on an object that lacks it gives Object.prototype, which looked like an
+// empty {}: so { __proto__: {} } used to equal { y: {} }.
+test('reduce 3-arg: an own "__proto__" key compares like any other key', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { tag: '__proto__' } })
+  // The tags in use, each held as a key whose value is {}, made the immutable way.
+  const tags = reduce(
+    src,
+    (acc: any, r: any) => ({ ...acc, [r.tag]: {} }),
+    (acc: any, r: any) => {
+      const o = { ...acc }
+      delete o[r.tag]
+      return o
+    },
+    () => ({}),
+  )
+  conformScalar(tags)
+  const seen = nexts(tags)
+  ok(Object.hasOwn(tags.value() as object, '__proto__'), 'an own key')
+
+  src.write('a', ['n'], 1) // a field the fold does not read
+  same(seen.length, 0, 'the same keys: silent')
+
+  src.write('a', ['tag'], 'y')
+  same(seen.length, 1, 're-emits')
+  same(Object.keys(tags.value() as object), ['y'])
+})
+
 // Array.prototype.every skips holes, so [, 1] used to equal [2, 1]: a fold
 // that fills an array by index (a [] seed grows holes) missed a new slot.
 test('reduce 3-arg: an array accumulator with a hole re-emits when the hole fills', () => {

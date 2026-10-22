@@ -282,8 +282,9 @@ function assertPlainInit(init: unknown): void {
 // compares its contents:
 // - an array item by item, where a hole is not an undefined;
 // - a plain object by its own keys, in any order, where a missing key is not
-//   an undefined one; any other kind with own keys by those keys too, which
-//   for a typed array are its items;
+//   an undefined one, and an own "__proto__" key is not the prototype that
+//   reading that name on the other side gives; any other kind with own keys
+//   by those keys too, which for a typed array are its items;
 // - a Map by its entries and a Set by its members, in any order. A key or a
 //   member that is an object has a new identity in every clone, so a Map or a
 //   Set that holds one is walked in insertion order instead: the same entries
@@ -305,9 +306,10 @@ function assertPlainInit(init: unknown): void {
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
-// differs are the prototypes read. In a clone only a plain object can have an
-// own `constructor` key, and its value is never a function, so the same
-// `constructor` on both sides means the same kind. A Map, a Set and a Date have
+// differs are the prototypes read. In a clone only a plain object or an array
+// can have an own `constructor` key (and an array leaves deepEq before this
+// check), and its value is never a function, so the same `constructor` on both
+// sides means the same kind. A Map, a Set and a Date have
 // no own keys once cloned, so their kind is looked at only after Object.keys
 // comes back empty.
 
@@ -356,8 +358,11 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   if (ka.length === 0) return noKeysEq(a, b, depth, seen)
   for (const k of ka) {
     const bv = (b as any)[k]
-    // A key that b lacks reads as undefined: { x: undefined } is not { y: undefined }.
-    if (bv === undefined && !Object.hasOwn(b as object, k)) return false
+    // A key that b lacks reads as undefined there ({ x: undefined } is not
+    // { y: undefined }), or for "__proto__" as b's prototype, which looks like
+    // an empty {}. On a plain object any other name b lacks reads as undefined
+    // or as a function, and no cloned value equals a function.
+    if ((bv === undefined || k === '__proto__') && !Object.hasOwn(b as object, k)) return false
     if (!deepEq((a as any)[k], bv, depth, seen)) return false
   }
   return true
