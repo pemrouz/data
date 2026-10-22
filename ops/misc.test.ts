@@ -627,6 +627,30 @@ test('reduce 3-arg: a Map keyed by objects re-emits when only the last value, or
   same(byRow.value(), new Map([[{ cat: 'x', n: 1 }, 1], [{ cat: 'y', n: 9 }, 1]]))
 })
 
+// A Map that holds an object key is walked in insertion order, and that holds
+// for the entries with a primitive key before the first object key too.
+test('reduce 3-arg: a Map with primitive keys before an object key re-emits when only their order moves', () => {
+  const rt = new Runtime()
+  const K = { name: 'k' }
+  const src = new SourceNode<any>(rt, { a: { first: 'a' } })
+  const mixed = reduce(
+    src,
+    (_m: Map<unknown, number>, r: any) =>
+      r.first === 'a'
+        ? new Map<unknown, number>([['a', 1], ['b', 2], [K, 3]])
+        : new Map<unknown, number>([['b', 2], ['a', 1], [K, 3]]),
+    (m: Map<unknown, number>) => m,
+    () => new Map(),
+  )
+  conformScalar(mixed)
+  const seen = nexts(mixed)
+  src.write('a', ['tag'], 'p') // a field the fold does not read
+  same(seen.length, 0, 'the same entries in the same order: silent')
+  src.write('a', ['first'], 'b') // 'a' and 'b' swap places, K stays last
+  same(seen.length, 1, 're-emits')
+  same([...(mixed.value() as Map<unknown, number>).keys()].slice(0, 2), ['b', 'a'])
+})
+
 // The most common array fold: push a row's id, filter it out on remove.
 test('reduce 3-arg: an array accumulator that grows by push re-emits', () => {
   const rt = new Runtime()
