@@ -303,18 +303,33 @@ function assertPlainInit(init: unknown): void {
 //   them, so it counts as changed: the cut-off may emit an unchanged one, never
 //   hide a change.
 //
-// A clone keeps a cycle (a tree whose nodes link back to their parent), and a
-// plain walk would follow it until the stack overflows. So the first walk
-// gives up once it is more than DEEP levels down, and sameClone walks again
-// with a note of every pair of objects it has started to compare. Meeting a
-// noted pair again counts as equal. That is sound because the first meeting
-// compares the pair in full, and any difference anywhere makes the whole
-// answer false (every function below returns false as soon as one inner
-// comparison does). So a cycle ends, an unchanged cyclic fold stays silent,
-// and a fold deeper than DEEP pays a second walk. A clone can also be deeper
-// than any walk here can follow: structuredClone copies a chain of 4000
-// nested Maps, and a walk overflows the stack below 2000. Then the cut-off
-// counts the fold as changed, so it never stops the view.
+// What "the same" means. The first walk keeps no note of the objects it has
+// met, so it says the same when every path through the two clones reads the
+// same, as util.isDeepStrictEqual does on data with no cycle. It does not see
+// a change only in which objects are shared: { l: c, r: c } and
+// { l: c1, r: c2 }, with c1 and c2 equal to c, read the same on every path.
+//
+// A clone keeps a cycle (a tree whose nodes link back to their parent), and the
+// first walk would follow it until the stack overflows. So it gives up once it
+// is more than DEEP levels down, and sameClone walks again. The second walk
+// pairs each object of either clone with the one object of the other clone it
+// is first compared with. Meeting that pair again counts as equal, and meeting
+// one of the two with another partner counts as changed. So when the second
+// walk says the same, its pairs match each object of one clone with exactly
+// one object of the other, link for link: the two clones are the same graph
+// with the same contents. A pair met again while its first comparison is
+// still running cannot hide a difference: any difference anywhere makes the
+// whole answer false, because every function below returns false as soon as
+// one inner comparison does. So a cycle ends, an unchanged cyclic fold stays
+// silent, and a ring of one node that becomes a ring of two equal nodes
+// re-emits, though every path reads the same. A fold with a cycle, or more
+// than DEEP levels deep, is compared as a graph, then, and any other fold by
+// its paths.
+//
+// A clone can also be deeper than any walk here can follow: structuredClone
+// copies a chain of 4000 nested Maps, and a walk overflows the stack below
+// 2000. Then the cut-off counts the fold as changed, so it never stops the
+// view.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
@@ -331,9 +346,10 @@ function assertPlainInit(init: unknown): void {
 // rarely more than a few levels deep, and a stack of DEEP levels is small.
 const DEEP = 100
 const TOO_DEEP = Symbol('deepEq: deeper than DEEP')
-// For each object of the first clone, the objects of the second one it has
-// been compared with on the second walk.
-type Seen = Map<object, Set<object>>
+// On the second walk, each object of either clone and the one object of the
+// other clone it was first compared with: ab for the first clone's objects, ba
+// for the second's.
+type Seen = { ab: Map<object, object>; ba: Map<object, object> }
 
 // The cut-off: are two clones of the accumulator the same value? A walk that
 // overflows the stack (a RangeError) says no: that may emit an unchanged value,
@@ -346,7 +362,7 @@ function sameClone(a: unknown, b: unknown): boolean {
     } catch (e) {
       if (e !== TOO_DEEP) throw e
     }
-    return deepEq(a, b, DEEP + 1, new Map())
+    return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map() })
   } catch (e) {
     if (e instanceof RangeError) return false
     throw e
@@ -356,7 +372,10 @@ function sameClone(a: unknown, b: unknown): boolean {
 function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (depth > DEEP && metBefore(a, b, seen)) return true
+  if (depth > DEEP) {
+    const met = metBefore(a, b, seen)
+    if (met !== undefined) return met
+  }
   depth++
   const isArray = Array.isArray(a)
   if (isArray !== Array.isArray(b)) return false
@@ -421,15 +440,20 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 }
 
 // More than DEEP levels down. On the first walk, give up: sameClone walks again
-// with a note. On that walk, say whether this pair was met before, and note it
-// if not.
-function metBefore(a: object, b: object, seen: Seen | null): boolean {
+// with a note. On that walk: true when this pair was met before (it counts as
+// equal), false when one of the two was met with another partner (the shape
+// changed), and undefined when both are new (noted now, to compare in full).
+function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined {
   if (seen === null) throw TOO_DEEP
-  const met = seen.get(a)
-  if (met === undefined) seen.set(a, new Set([b]))
-  else if (met.has(b)) return true
-  else met.add(b)
-  return false
+  const pa = seen.ab.get(a)
+  const pb = seen.ba.get(b)
+  if (pa === undefined && pb === undefined) {
+    seen.ab.set(a, b)
+    seen.ba.set(b, a)
+    return undefined
+  }
+  // The two notes are made together, so pa === b means pb === a.
+  return pa === b
 }
 
 // Two objects of the same kind, neither with own keys.

@@ -1162,12 +1162,15 @@ test('reduce 3-arg: an accumulator deeper than the stack still follows its chang
   same(bottom(deep.value() as Link).get('n'), 6)
 })
 
-// The second walk notes PAIRS. One object of the first clone can meet two
-// objects of the second one: here x and y share one object, then y gets its
-// own. A note of the first clone's object alone would call (X, Y) met.
-test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two re-emits', () => {
+// The second walk pairs each object of one clone with one object of the
+// other. Here x and y share one object, then y gets its own: first with the
+// same contents, so only the sharing changes, then with other contents. Then
+// they share one again. A note of pairs alone would call the first split the
+// same, and a note of the first clone's objects alone would also miss the
+// merge. A cyclic fold is compared as a graph, so each of these re-emits.
+test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two, or two that merge, re-emit', () => {
   const rt = new Runtime()
-  const src = new SourceNode<any>(rt, { a: { share: true, n: 2 } })
+  const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
   const acc = reduce(
     src,
     (o: any, r: any) => {
@@ -1187,9 +1190,57 @@ test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two 
   ok(now().x === now().y, 'x and y share one object')
   src.write('a', ['tag'], 'p')
   same(seen.length, 0, 'the same value: silent')
-  src.write('a', ['share'], false) // y is { n: 2 } now, x is still { n: 1 }
+
+  src.write('a', ['share'], false) // y is its own { n: 1 } now: only the sharing changed
   same(seen.length, 1, 're-emits')
+  ok(now().x !== now().y)
+  same([now().x.n, now().y.n], [1, 1])
+
+  src.write('a', ['tag'], 'q')
+  same(seen.length, 1, 'the same value: silent')
+
+  src.write('a', ['n'], 2) // y is { n: 2 } now
+  same(seen.length, 2, 're-emits')
   same([now().x.n, now().y.n], [1, 2])
+
+  src.write('a', ['share'], true) // x and y share one object again
+  same(seen.length, 3, 're-emits')
+  ok(now().x === now().y)
+})
+
+// A ring of one seat and a ring of two equal seats read the same on every
+// path, but walking next until you come back counts 1 and 2. Growing, a seat
+// of the old ring meets a second seat of the new one; shrinking, two seats of
+// the old ring meet one seat of the new one. Both count as changed.
+test('reduce 3-arg: a ring that grows or shrinks by an equal node re-emits', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { size: 1 } })
+  type Seat = { taken: boolean; next?: Seat }
+  const ring = (n: number) => {
+    const seats: Seat[] = Array.from({ length: n }, () => ({ taken: false }))
+    seats.forEach((s, i) => (s.next = seats[(i + 1) % n]))
+    return { first: seats[0] }
+  }
+  const seats = reduce(src, (_acc: any, r: any) => ring(r.size), (acc: any) => acc, () => ring(1))
+  const seen = nexts(seats)
+  const count = () => {
+    const { first } = seats.value() as { first: Seat }
+    let n = 1
+    for (let s = first.next!; s !== first; s = s.next!) n++
+    return n
+  }
+  same(count(), 1)
+  src.write('a', ['tag'], 'p')
+  same(seen.length, 0, 'the same ring: silent')
+
+  const sizes = [2, 3, 2, 1]
+  for (const [i, size] of sizes.entries()) {
+    src.write('a', ['size'], size)
+    same(seen.length, i + 1, `a ring of ${size} now: re-emits`)
+    same(count(), size)
+  }
+  src.write('a', ['tag'], 'q')
+  same(seen.length, sizes.length, 'the same ring: silent')
 })
 
 // ── distinct ─────────────────────────────────────────────────────────────────
