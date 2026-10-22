@@ -898,6 +898,28 @@ test('reduce 3-arg: a sparse array accumulator compares the items it holds and w
   ok(9999 in at())
 })
 
+// Before it walks into a pair, the cut-off compares the two with Object.is,
+// the same rule it applies to a number on its own: so 0 and -0 still differ.
+test('reduce 3-arg: a 0 that turns -0 inside an array, an object or a Map re-emits', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  const kept = (acc: any) => acc
+  const views = [
+    reduce(src, (_acc: any, r: any) => [r.n * 0], kept, () => []),
+    reduce(src, (_acc: any, r: any) => ({ n: r.n * 0 }), kept, () => ({})),
+    reduce(src, (_acc: any, r: any) => new Map([['n', r.n * 0]]), kept, () => new Map()),
+  ]
+  const seens = views.map((v) => {
+    conformScalar(v)
+    return nexts(v)
+  })
+  src.write('a', ['n'], 2) // still 0
+  same(seens.map((s) => s.length), [0, 0, 0], 'the same 0: silent')
+  src.write('a', ['n'], -1) // 0 * -1 is -0
+  same(seens.map((s) => s.length), [1, 1, 1], 're-emits')
+  ok(Object.is((views[0].value() as number[])[0], -0))
+})
+
 // A clone keeps a cycle. The first walk used to follow one until the stack
 // overflowed: the settle threw, and the view was stopped for good.
 type Node = { id: string; kids: Node[]; n: number; parent?: Node }

@@ -351,7 +351,8 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
         if (!(i in aa)) return holeyEq(aa, bb, depth, seen)
         if (!(i in bb)) return false
       }
-      if (!deepEq(x, bb[i], depth, seen)) return false
+      const y = bb[i]
+      if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
     }
     return true
   }
@@ -368,7 +369,8 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     // an empty {}. On a plain object any other name b lacks reads as undefined
     // or as a function, and no cloned value equals a function.
     if ((bv === undefined || k === '__proto__') && !Object.hasOwn(b as object, k)) return false
-    if (!deepEq((a as any)[k], bv, depth, seen)) return false
+    const av = (a as any)[k]
+    if (!Object.is(av, bv) && !deepEq(av, bv, depth, seen)) return false
   }
   return true
 }
@@ -420,7 +422,8 @@ function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number
   if (a.size !== b.size) return false
   for (const [k, v] of a) {
     if (!b.has(k)) return typeof k === 'object' && k !== null && sameOrder(a, b, depth, seen)
-    if (!deepEq(v, b.get(k), depth, seen)) return false
+    const w = b.get(k)
+    if (!Object.is(v, w) && !deepEq(v, w, depth, seen)) return false
   }
   return true
 }
