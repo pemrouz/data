@@ -311,7 +311,10 @@ function assertPlainInit(init: unknown): void {
 // compares the pair in full, and any difference anywhere makes the whole
 // answer false (every function below returns false as soon as one inner
 // comparison does). So a cycle ends, an unchanged cyclic fold stays silent,
-// and a fold deeper than DEEP pays a second walk.
+// and a fold deeper than DEEP pays a second walk. A clone can also be deeper
+// than any walk here can follow: structuredClone copies a chain of 4000
+// nested Maps, and a walk overflows the stack below 2000. Then the cut-off
+// counts the fold as changed, so it never stops the view.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
@@ -332,14 +335,22 @@ const TOO_DEEP = Symbol('deepEq: deeper than DEEP')
 // been compared with on the second walk.
 type Seen = Map<object, Set<object>>
 
-// The cut-off: are two clones of the accumulator the same value?
+// The cut-off: are two clones of the accumulator the same value? A walk that
+// overflows the stack (a RangeError) says no: that may emit an unchanged value,
+// never hide a change. deepEq runs no user code (a clone holds no getters), so
+// a stack overflow is the only RangeError it can meet.
 function sameClone(a: unknown, b: unknown): boolean {
   try {
-    return deepEq(a, b, 0, null)
+    try {
+      return deepEq(a, b, 0, null)
+    } catch (e) {
+      if (e !== TOO_DEEP) throw e
+    }
+    return deepEq(a, b, DEEP + 1, new Map())
   } catch (e) {
-    if (e !== TOO_DEEP) throw e
+    if (e instanceof RangeError) return false
+    throw e
   }
-  return deepEq(a, b, DEEP + 1, new Map())
 }
 
 function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boolean {

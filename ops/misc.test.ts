@@ -1061,6 +1061,46 @@ test('reduce 3-arg: an accumulator deeper than the first walk goes compares to t
   same(bottom(deep.value() as Link).n, 4)
 })
 
+// structuredClone, which is native code, copies a chain deeper than a walk in
+// JavaScript can follow: here 3000 nested Maps. The walk overflowed the stack,
+// the settle threw, and the view was stopped for good. Now such a walk counts
+// as changed: it may emit an unchanged fold, and it follows every change.
+test('reduce 3-arg: an accumulator deeper than the stack still follows its changes', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  type Link = Map<string, any>
+  const bottom = (l: Link): Link => {
+    while (l.has('next')) l = l.get('next')
+    return l
+  }
+  const chain = (): Link => {
+    let l: Link = new Map([['n', 0]])
+    for (let i = 0; i < 3000; i++) l = new Map([['next', l]])
+    return l
+  }
+  const deep = reduce(
+    src,
+    (l: Link, r: any) => {
+      const b = bottom(l)
+      b.set('n', b.get('n') + r.n)
+      return l
+    },
+    (l: Link, r: any) => {
+      const b = bottom(l)
+      b.set('n', b.get('n') - r.n)
+      return l
+    },
+    chain,
+  )
+  const seen = nexts(deep)
+  src.write('a', ['n'], 4)
+  same(seen.length, 1, 're-emits')
+  same(bottom(deep.value() as Link).get('n'), 4)
+  src.write('a', ['n'], 6)
+  same(seen.length, 2, 're-emits')
+  same(bottom(deep.value() as Link).get('n'), 6)
+})
+
 // The second walk notes PAIRS. One object of the first clone can meet two
 // objects of the second one: here x and y share one object, then y gets its
 // own. A note of the first clone's object alone would call (X, Y) met.
