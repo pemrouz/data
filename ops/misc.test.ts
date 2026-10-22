@@ -853,6 +853,51 @@ test('reduce 3-arg: an array accumulator with a hole re-emits when the hole fill
   ok(0 in at())
 })
 
+// Once a hole shows up, the cut-off walks only the items each side holds.
+test('reduce 3-arg: a sparse array accumulator compares the items it holds and where they sit', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { i: 1, v: undefined } })
+  // Each row's v at its index i, as above.
+  const slots = reduce(
+    src,
+    (h: unknown[], r: any) => {
+      h[r.i] = r.v
+      return h
+    },
+    (h: unknown[], r: any) => {
+      delete h[r.i]
+      return h
+    },
+    () => [],
+  )
+  conformScalar(slots)
+  const seen = nexts(slots)
+  const at = () => slots.value() as unknown[]
+  same([0 in at(), 1 in at()], [false, true])
+
+  src.write('a', ['tag'], 'p') // a field the fold does not read
+  same(seen.length, 0, 'the same slots: silent')
+
+  src.write('a', ['i'], 0) // the undefined moves from slot 1 to slot 0
+  same(seen.length, 1, 're-emits')
+  same([0 in at(), 1 in at()], [true, false])
+
+  src.write('b', [], { i: 9999, v: 1 }) // ten thousand slots, two items
+  same(seen.length, 2, 're-emits')
+  same(at().length, 10000)
+
+  src.write('b', ['tag'], 'q')
+  same(seen.length, 2, 'the same slots: silent')
+
+  src.write('b', ['v'], 2)
+  same(seen.length, 3, 're-emits')
+  same(at()[9999], 2)
+
+  src.write('b', ['v'], undefined) // the slot holds undefined now: not the 2 it held
+  same(seen.length, 4, 're-emits')
+  ok(9999 in at())
+})
+
 // A clone keeps a cycle. The first walk used to follow one until the stack
 // overflowed: the settle threw, and the view was stopped for good.
 type Node = { id: string; kids: Node[]; n: number; parent?: Node }

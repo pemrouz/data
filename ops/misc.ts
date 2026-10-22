@@ -280,7 +280,9 @@ function assertPlainInit(init: unknown): void {
 // the clone throw). Two objects of different kinds never match: a Map never
 // equals a plain object, an Int8Array never equals a Uint8Array. Then each kind
 // compares its contents:
-// - an array item by item, where a hole is not an undefined;
+// - an array item by item, where a hole is not an undefined, and only the
+//   items count once a hole shows up (a sparse array costs its items, not
+//   every slot of its length);
 // - a plain object by its own keys, in any order, where a missing key is not
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives; any other kind with own keys
@@ -344,8 +346,11 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     if (aa.length !== bb.length) return false
     for (let i = 0; i < aa.length; i++) {
       const x = aa[i]
-      // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
-      if (x === undefined && (i in aa) !== (i in bb)) return false
+      if (x === undefined) {
+        // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
+        if (!(i in aa)) return holeyEq(aa, bb, depth, seen)
+        if (!(i in bb)) return false
+      }
       if (!deepEq(x, bb[i], depth, seen)) return false
     }
     return true
@@ -366,6 +371,27 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     if (!deepEq((a as any)[k], bv, depth, seen)) return false
   }
   return true
+}
+
+// Two arrays of the same length, the first with a hole. A fold that sets h[id]
+// from a [] seed can leave most slots empty, and a step of the loop above costs
+// about three times what a hole costs every() or forEach(), which skip holes.
+// So walk only the items: each item of a must sit at the same index of b and
+// match, and b must hold no more items than a.
+function holeyEq(a: unknown[], b: unknown[], depth: number, seen: Seen | null): boolean {
+  let na = 0
+  const each = a.every((x, i) => {
+    na++
+    const y = b[i]
+    if (y === undefined) return x === undefined && i in b
+    return Object.is(x, y) || deepEq(x, y, depth, seen)
+  })
+  if (!each) return false
+  let nb = 0
+  b.forEach(() => {
+    nb++
+  })
+  return na === nb
 }
 
 // More than DEEP levels down. On the first walk, give up: sameClone walks again
