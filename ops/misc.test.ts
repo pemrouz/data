@@ -751,6 +751,39 @@ test('reduce 3-arg: an own "constructor" key compares like any other key, and tw
   ok(items.value() instanceof Uint8Array)
 })
 
+// An empty typed array has no own keys, like a RegExp, and so it used to count
+// as changed on every settle. A DataView keeps its bytes where Object.keys
+// cannot see them, so it still does.
+test('reduce 3-arg: an empty typed array that stays empty is silent, and a DataView counts as changed', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 0 } })
+  const bins = reduce(src, (_h: any, r: any) => new Float64Array(r.n), (h: any) => h, () => new Float64Array(0))
+  conformScalar(bins)
+  const seen = nexts(bins)
+  src.write('a', ['tag'], 'p') // a field the fold does not read
+  src.write('a', ['tag'], 'q')
+  same(seen.length, 0, 'still empty: silent')
+  src.write('a', ['n'], 2)
+  same(seen.length, 1, 're-emits')
+  same(Array.from(bins.value() as Float64Array), [0, 0])
+
+  const bytes = reduce(
+    src,
+    (_v: any, r: any) => {
+      const v = new DataView(new ArrayBuffer(1))
+      v.setUint8(0, r.n)
+      return v
+    },
+    (v: any) => v,
+    () => new DataView(new ArrayBuffer(1)),
+  )
+  conformScalar(bytes)
+  const seenBytes = nexts(bytes)
+  src.write('a', ['n'], 3)
+  same(seenBytes.length, 1, 're-emits')
+  same((bytes.value() as DataView).getUint8(0), 3)
+})
+
 // A key that one side lacks reads as undefined there, so { x: undefined }
 // used to equal { y: undefined }: the key moved and nothing was emitted.
 test('reduce 3-arg: a key that moves while its value stays undefined re-emits', () => {

@@ -286,7 +286,8 @@ function assertPlainInit(init: unknown): void {
 // - a plain object by its own keys, in any order, where a missing key is not
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives; any other kind with own keys
-//   by those keys too, which for a typed array are its items;
+//   by those keys too, which for a typed array are its items (so two empty
+//   ones of the same kind are equal);
 // - a Map by its entries and a Set by its members, in any order. A key or a
 //   member that is an object has a new identity in every clone, so a Map or a
 //   Set that holds one is walked in insertion order instead: the same entries
@@ -415,7 +416,9 @@ function noKeysEq(a: object, b: object, depth: number, seen: Seen | null): boole
   if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>, depth, seen)
   if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>, depth, seen)
   if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
-  return false
+  // A typed array keeps its items as own keys, so one with none is empty, and
+  // so is the other (of the same kind). A DataView keeps its bytes out of sight.
+  return ArrayBuffer.isView(a) && !(a instanceof DataView)
 }
 
 function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number, seen: Seen | null): boolean {
