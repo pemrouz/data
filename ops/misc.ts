@@ -343,17 +343,23 @@ function assertPlainInit(init: unknown): void {
 // its paths shares, a typed array's offset and the bytes outside its view,
 // and the items of a typed array on a SharedArrayBuffer.
 //
-// What it costs. The first walk keeps no note, so it pays again for every
-// path to an object it has met: a shared object is compared once for each
-// path to it, and a fold that links one object twice at each level costs 2
-// to the power of its depth. On a cycle it goes round until it is DEEP levels
-// down, comparing everything before the back link at each turn: a Map of
-// 10000 numbers that links to itself costs about 100 times the same Map with
-// no link. A budget of compared values, past which the second walk takes
-// over, would end both costs, but a large fold with no cycle would then pay
-// for both walks: with a budget of 10000 or of 100000 values, it measured 2.5
-// to 3.6 times as much on a Map of 100000 small objects. So the first walk is
-// bounded by its depth only.
+// What it costs. On a fold with no shared object and no cycle, under DEEP
+// levels deep, each item and entry is compared once. On a deeper one, the
+// second walk compares again all that the first walk compared before it gave
+// up, so each is compared at most twice. The first walk keeps no note, so it
+// pays again for every path to an object it has met: a shared object is
+// compared once for each path to it, and a fold that links one object twice
+// at each level costs 2 to the power of its depth. On a cycle it goes round
+// until it is DEEP levels down, comparing everything before the back link at
+// each turn: a Map of 10000 numbers that links to itself costs about 100
+// times the same Map with no link. A budget of compared values, past which
+// the second walk takes over, would end both costs. But a large fold with no
+// cycle would then be compared by the noted walk, and the note is what costs:
+// on its own, the noted walk measured 2.5 to 3 times the first walk on a Map
+// of 10000 or of 100000 small objects (about 1.5 times on an object of 100
+// small objects). Where the budget runs out late, as on a Map of 100 Maps
+// of 100 numbers, the first walk's wasted work adds about 1 time more. So
+// the first walk is bounded by its depth only.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
