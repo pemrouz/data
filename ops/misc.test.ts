@@ -586,6 +586,70 @@ test('reduce 3-arg: a Map keyed by objects is compared in insertion order', () =
   same(seen.length, 1, 'the same entries in the same order: silent')
 })
 
+// When a Map's keys are objects, the walk in insertion order must compare both
+// the keys and the values. Each case changes only the LAST entry, so the order
+// stays the same and only that half of the pair differs.
+test('reduce 3-arg: a Map keyed by objects re-emits when only the last value, or only the last key, changes', () => {
+  const rt = new Runtime()
+  // One stable key object per category, so a write moves no entry.
+  const K: Record<string, object> = { x: { name: 'x' }, y: { name: 'y' } }
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1 }, b: { cat: 'y', n: 2 } })
+  const byKey = reduce(
+    src,
+    (m: Map<object, number>, r: Item) => m.set(K[r.cat], r.n),
+    (m: Map<object, number>, r: Item) => {
+      m.delete(K[r.cat])
+      return m
+    },
+    () => new Map(),
+  )
+  conformScalar(byKey)
+  const seen = nexts(byKey)
+  src.write('b', ['n'], 9) // y is deleted and set again: still last, a new value
+  same(seen.length, 1, 're-emits')
+  same(byKey.value(), new Map([[{ name: 'x' }, 1], [{ name: 'y' }, 9]]))
+
+  // Each row object as a key, the same value for all.
+  const src2 = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1 }, b: { cat: 'y', n: 2 } })
+  const byRow = reduce(
+    src2,
+    (m: Map<Item, number>, r: Item) => m.set(r, 1),
+    (m: Map<Item, number>, r: Item) => {
+      m.delete(r)
+      return m
+    },
+    () => new Map(),
+  )
+  conformScalar(byRow)
+  const seen2 = nexts(byRow)
+  src2.write('b', ['n'], 9) // the last key's contents change, its value stays 1
+  same(seen2.length, 1, 're-emits')
+  same(byRow.value(), new Map([[{ cat: 'x', n: 1 }, 1], [{ cat: 'y', n: 9 }, 1]]))
+})
+
+// The most common array fold: push a row's id, filter it out on remove.
+test('reduce 3-arg: an array accumulator that grows by push re-emits', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { id: 'a' } })
+  const ids = reduce(
+    src,
+    (xs: string[], r: any) => {
+      xs.push(r.id)
+      return xs
+    },
+    (xs: string[], r: any) => xs.filter((x) => x !== r.id),
+    () => [],
+  )
+  conformScalar(ids)
+  const seen = nexts(ids)
+  src.write('b', [], { id: 'b' }) // [a] becomes [a, b]: a longer array
+  same(seen.length, 1, 're-emits')
+  same(ids.value(), ['a', 'b'])
+  src.remove('b') // and back to [a]: a shorter one
+  same(seen.length, 2, 're-emits')
+  same(ids.value(), ['a'])
+})
+
 test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, other built-ins count as changed', () => {
   const rt = new Runtime()
 
