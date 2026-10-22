@@ -1349,17 +1349,21 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
 // by its paths). Past it, an unrelated write stays silent and that change
 // re-emits (compared as a graph: the shared object holds an object that holds
 // an object, so the second walk notes it). A count that left out any one kind,
-// or counted each
-// object once, would put both folds under the budget.
+// or counted each object once, would put both folds under the budget. The
+// fold's last key, t, is a plain object, so the walk reaches the budget as it
+// counts an object's keys (the next test reaches it as the walk enters an
+// array, a typed array, a Map or a Set): a walk that gave up at the budget,
+// not past it, fails here.
 test('reduce 3-arg: a fold that counts more than a million values is compared as a graph, and one that counts a million by its paths', () => {
   const BUDGET = 1_000_000
   const K = 100 // how many times one array sits in bulk
   const S = 9000 // how many numbers it holds
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
-  // { bulk, m, s, extra, l, r }: its 6 keys, the K items of bulk, K times the
-  // array's S items, 10 entries in m, 10 members in s, the items of extra, and
-  // 4 values in each of l and r ({ n, kid }, kid's m and m's one item).
-  const counted = (extra: number) => 6 + K + K * S + 10 + 10 + extra + 8
+  // { bulk, m, s, extra, l, r, t }: its 7 keys, the K items of bulk, K times
+  // the array's S items, 10 entries in m, 10 members in s, the items of extra,
+  // 4 values in each of l and r ({ n, kid }, kid's m and m's one item), and
+  // t's one key, counted last.
+  const counted = (extra: number) => 7 + K + K * S + 10 + 10 + extra + 8 + 1
   for (const over of [0, 1]) {
     const extra = BUDGET - counted(0) + over
     const what = `${counted(extra)} values`
@@ -1375,6 +1379,7 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
         extra: nums(extra),
         l: c,
         r: r.share ? c : { n: 1, kid: { m: [1] } },
+        t: { u: 1 },
       }
     }
     const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
@@ -1564,7 +1569,8 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
 // a fold compared as a graph, a change only in which small objects it shares
 // is silent, as on a fold compared by its paths. One value more, here or in a
 // value that is an object, or a value that holds an object that holds an
-// object, and the walk notes the object, so the same split re-emits. The fold
+// object, and the walk notes the object, so the same split re-emits. Each
+// limit is pinned at the top and one level down, for each kind. The fold
 // links to itself first, so the first walk gives up and the second one
 // compares it. The last cases are a fold past the budget instead, with no
 // cycle.
@@ -1602,6 +1608,11 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
     ['an array that holds a typed array of 16 items', () => [new Float64Array(FLAT)], 0, cyclic],
     ['an array that holds a typed array of 17 items', () => [new Float64Array(FLAT + 1)], 1, cyclic],
     ['an array that holds a Set of 17 members', () => [new Set(nums(FLAT + 1))], 1, cyclic],
+    ['an object that holds an array of 16 numbers', () => ({ kid: nums(FLAT) }), 0, cyclic],
+    ['an object that holds a Map of 16 entries', () => ({ kid: new Map(nums(FLAT).map((i) => [i, i])) }), 0, cyclic],
+    ['an object that holds a Set of 16 members', () => ({ kid: new Set(nums(FLAT)) }), 0, cyclic],
+    ['an object that holds a Date', () => ({ at: new Date(5) }), 0, cyclic],
+    ['an object that holds a Map whose key is a flat object', () => ({ kid: new Map([[{ k: 1 }, 1]]) }), 1, cyclic],
     ['an object that holds an object that holds an object', () => ({ n: 1, kid: { m: {} } }), 1, cyclic],
     ['an array that holds an array that holds an array', () => [1, [[2]]], 1, cyclic],
     ['a Map whose value holds an object', () => new Map([['a', { n: [1] }]]), 1, cyclic],
@@ -1787,6 +1798,25 @@ test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or 
     ['a shared small [[2], 1] splits', (v) => { const c = [[2], 1]; return { x: c, y: v ? [[2], 1] : c } }, 0],
     ['a shared { a: null } splits', (v) => { const c = { a: null }; return { x: c, y: v ? { a: null } : c } }, 0],
     ['a shared { a: { b: null } } splits', (v) => { const c = { a: { b: null } }; return { x: c, y: v ? { a: { b: null } } : c } }, 0],
+  ])
+})
+
+// An object that holds an object which is not flat is not small, so the walk
+// notes it, even when the object it holds is noted by itself: an object of 17
+// keys, a typed array of 17 items, or a deep object the walk met before, on
+// another path. Here a shared holder splits into two that still share that
+// object, so only the holder's sharing changed: that re-emits. A walk that took
+// the held object for flat (by its kind alone, without its size, or because
+// the walk had noted it) would leave the holder unnoted, compare the two
+// copies in full, find the one shared object on both paths, and stay silent.
+test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or a noted object is noted, even when its copies share that object', () => {
+  const keyed = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => ['k' + i, i]))
+  graphCases([
+    ['two holders of one object of 17 keys', (v) => { const k = keyed(17); const c = { kid: k }; return { x: c, y: v ? { kid: k } : c } }, 1],
+    ['two holders of one typed array of 17 items', (v) => { const t = new Float64Array(17); const c = [t]; return { x: c, y: v ? [t] : c } }, 1],
+    ['two holders of one Map of 17 entries', (v) => { const m = new Map(Object.entries(keyed(17))); const c = { m }; return { x: c, y: v ? { m } : c } }, 1],
+    ['two holders of one deep object met before', (v) => { const d = { m: { n: [1] } }; const c = { kid: d }; return { first: d, x: c, y: v ? { kid: d } : c } }, 1],
+    ['two holders of one object of 16 keys', (v) => { const k = keyed(16); const c = { kid: k }; return { x: c, y: v ? { kid: k } : c } }, 0],
   ])
 })
 
