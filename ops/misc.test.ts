@@ -561,6 +561,31 @@ test('reduce 3-arg: a Set of objects is compared in insertion order', () => {
   same(seen.length, 1, 'the same members in the same order: silent')
 })
 
+test('reduce 3-arg: a Map keyed by objects is compared in insertion order', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1 }, b: { cat: 'y', n: 2 } })
+  // Each row object as a key, its n doubled as the value.
+  const byRow = reduce(
+    src,
+    (m: Map<Item, number>, r: Item) => m.set(r, r.n * 2),
+    (m: Map<Item, number>, r: Item) => {
+      m.delete(r)
+      return m
+    },
+    () => new Map(),
+  )
+  conformScalar(byRow)
+  const seen = nexts(byRow)
+  same(byRow.value(), new Map([[{ cat: 'x', n: 1 }, 2], [{ cat: 'y', n: 2 }, 4]]))
+
+  src.write('a', ['n'], 5) // a key's contents change
+  same(seen.length, 1, 're-emits')
+  same(byRow.value(), new Map([[{ cat: 'y', n: 2 }, 4], [{ cat: 'x', n: 5 }, 10]]))
+
+  src.write('a', [], { cat: 'x', n: 5 }) // the last entry again, as it was
+  same(seen.length, 1, 'the same entries in the same order: silent')
+})
+
 test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, other built-ins count as changed', () => {
   const rt = new Runtime()
 
