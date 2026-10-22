@@ -347,8 +347,10 @@ function assertPlainInit(init: unknown): void {
 //
 // A clone can also be deeper than any walk here can follow: structuredClone
 // copies a chain of 4800 nested Maps, while the walk overflows the stack
-// after about 1300. Then the cut-off counts the fold as changed, so it never
-// stops the view.
+// after about 1300. Or it can hold more objects that are not small than the
+// note can: a Map holds at most 2^24 entries (16777216), and the walk's note
+// is two Maps, each with one entry for every pair it notes. Then the cut-off
+// counts the fold as changed, so it never stops the view.
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
@@ -415,9 +417,10 @@ const GIVE_UP = Symbol('deepEq: the first walk gives up')
 type Seen = { ab: Map<object, object>; ba: Map<object, object> }
 
 // The cut-off: are two clones of the accumulator the same value? A walk that
-// overflows the stack (a RangeError) says no: that may emit an unchanged value,
-// never hide a change. deepEq runs no user code (a clone holds no getters), so
-// a stack overflow is the only RangeError it can meet.
+// overflows the stack, or whose note outgrows a Map (both a RangeError), says
+// no: that may emit an unchanged value, never hide a change. deepEq runs no
+// user code (a clone holds no getters), so those are the only RangeErrors it
+// can meet.
 function sameClone(a: unknown, b: unknown): boolean {
   try {
     try {
