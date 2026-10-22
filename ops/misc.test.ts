@@ -1224,6 +1224,37 @@ test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two,
   ok(now().x === now().y)
 })
 
+// The same, with the shared object above the cycle, not on it. The second
+// walk notes objects from the top, so it pairs x and y's objects before it
+// goes round the ring. A second walk that noted only the objects more than
+// DEEP levels down would meet them once each, by their paths, and miss it.
+test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycle re-emits when it splits or merges', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { share: true } })
+  const build = (r: any) => {
+    const ring: any = { seat: 1 }
+    ring.next = ring
+    const c = { n: 1 }
+    return { x: c, y: r.share ? c : { n: 1 }, ring }
+  }
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
+  const seen = nexts(acc)
+  const now = () => acc.value() as any
+  src.write('a', ['tag'], 'p')
+  same(seen.length, 0, 'the same value: silent')
+
+  src.write('a', ['share'], false) // y gets its own { n: 1 }: only the sharing changed
+  same(seen.length, 1, 're-emits')
+  ok(now().x !== now().y)
+
+  src.write('a', ['tag'], 'q')
+  same(seen.length, 1, 'the same value: silent')
+
+  src.write('a', ['share'], true) // x and y share one object again
+  same(seen.length, 2, 're-emits')
+  ok(now().x === now().y)
+})
+
 // A ring of one seat and a ring of two equal seats read the same on every
 // path, but walking next until you come back counts 1 and 2. Growing, a seat
 // of the old ring meets a second seat of the new one; shrinking, two seats of
