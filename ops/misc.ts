@@ -371,16 +371,37 @@ function assertPlainInit(init: unknown): void {
 // of 10000 numbers that links to itself costs about 100 times the same Map
 // with no link. BUDGET bounds these repeats: once the first walk has counted
 // BUDGET values (about 0.1 s of work here), the noted walk takes over, and it
-// goes into each object that is not small once. A fold that counts more than
-// BUDGET pays for that wasted first walk and then for the noted walk, which
-// looks in its note for each object it meets and notes the ones that are not
-// small. Just past BUDGET, on arrays, Sets and Maps of small objects or of
-// small arrays and on a plain object of a million keys, the cut-off alone
-// costs 1.6 to 4.3 times what it would with no budget (1.8 to 3.1 times in one
-// process), and 1.2 to 2.0 times at twice BUDGET. A whole settle, where
-// structuredClone takes most of the time, costs 0.8 to 1.1 times what it did
-// before this cut-off looked inside a Map on those arrays, and 1.2 to 1.5
-// times on a Map or a Set of small objects, which it never looked inside then.
+// goes into each object that is not small once.
+//
+// The price of a fold past BUDGET. One with no shared object and no cycle
+// pays for the wasted first walk and then for the noted walk. For each object
+// it meets, the noted walk adds two lookups in its note and the small check,
+// which reads no more than comparing the object does. For each object it
+// notes, it adds two writes to the note: the dearest part, and dearer as the
+// note grows. So the price rises with the share of objects noted and, where
+// that share is high, with the fold's size. It is highest where nearly every
+// object is noted and is the cheapest kind to compare: a chain of one-slot
+// arrays. Measured at about BUDGET values, the cut-off alone, against this
+// code with no budget, in one process (one tree per process in brackets):
+// - folds of flat or small objects ({}, [], { a }, [i, i], { a, kid: { b } },
+//   [i, [i]], a Map of { id, tags }, a Set of { a }): 1.5 to 3.1 times
+//   (1.5 to 4.1);
+// - objects of 17 values, each noted: 2.6 to 3.6 (2.2 to 3.9);
+// - rows one level deeper, { a, kid: { b, kid: { c } } }, each noted: 3.7 to
+//   4.9 (3.9 to 4.2);
+// - chains of 30 or 95 one-slot arrays or one-key objects, nearly every
+//   object noted: 11 to 13 (12 to 19).
+// Bigger folds waste less of the first walk but fill a bigger note: at four
+// times BUDGET the small rows cost 2.1 times and the chains 17 (one tree per
+// process: 17 to 24, and 21 to 24 at eight times, where the cut-off alone
+// takes 8 to 10 s). A whole unchanged settle, where structuredClone takes most
+// of the time, at about BUDGET values, against the old code (6b86b80), in one
+// process (one tree per process in brackets): 0.87 to 1.14 times (0.90 to
+// 1.34) on arrays of flat or small objects; 1.25 to 1.6 (1.06 to 1.67) on Maps
+// and Sets of them and on objects of 17 values (the old code never looked
+// inside a Map or a Set); 1.5 to 1.7 (1.3 to 1.6) on rows one level deeper;
+// and 1.9 to 2.4 (1.4 to 2.5) on the chains. At four and eight times BUDGET,
+// one tree per process: 0.90 on the small rows and 2.0 to 2.2 on the chains.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
