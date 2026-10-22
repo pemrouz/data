@@ -698,6 +698,10 @@ test('reduce 3-arg: an array accumulator with a hole re-emits when the hole fill
   src.remove('b') // the slot goes back to a hole
   same(seen.length, 3, 're-emits')
   ok(!(0 in at()))
+
+  src.write('b', [], { i: 0, v: undefined }) // the hole holds undefined again
+  same(seen.length, 4, 're-emits')
+  ok(0 in at())
 })
 
 // ── distinct ─────────────────────────────────────────────────────────────────
