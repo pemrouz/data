@@ -282,16 +282,21 @@ function assertPlainInit(init: unknown): void {
 // compares its contents:
 // - an array item by item, where a hole is not an undefined, and only the
 //   items count once a hole shows up (a sparse array costs its items, not
-//   every slot of its length);
+//   every slot of its length). A named key on an array (h.total = 3) is NOT
+//   compared, so a change to one alone is not emitted: seeing it would take
+//   Object.keys of every array, which made a dense one cost 4 to 5 times as
+//   much as the old keys-only code;
 // - a plain object by its own keys, in any order, where a missing key is not
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives; any other kind with own keys
 //   by those keys too, which for a typed array are its items (so two empty
 //   ones of the same kind are equal);
-// - a Map by its entries and a Set by its members, in any order. A key or a
-//   member that is an object has a new identity in every clone, so a Map or a
-//   Set that holds one is walked in insertion order instead: the same entries
-//   in a new order then count as changed;
+// - a Map by its entries and a Set by its members, in any order (so when only
+//   the order moves, nothing is emitted, and value() keeps the old order until
+//   the next real change). A key or a member that is an object has a new
+//   identity in every clone, so a Map or a Set that holds one is walked in
+//   insertion order instead: the same entries in a new order then count as
+//   changed;
 // - a Date by its time (two invalid Dates are equal, as NaN is to NaN here);
 // - any other kind with no own keys (a RegExp, an ArrayBuffer, a DataView, an
 //   Error, a boxed number) keeps its contents where Object.keys cannot see
@@ -301,20 +306,23 @@ function assertPlainInit(init: unknown): void {
 // A clone keeps a cycle (a tree whose nodes link back to their parent), and a
 // plain walk would follow it until the stack overflows. So the first walk
 // gives up once it is more than DEEP levels down, and sameClone walks again
-// with a note of every pair of objects it has started to compare. Meeting a noted pair again counts
-// as equal. That is sound because the first meeting compares the pair in full,
-// and any difference anywhere makes the whole answer false (every call below
-// returns false as soon as one inner call does). So a cycle ends, an unchanged
-// cyclic fold stays silent, and a fold just deeper than DEEP pays a second walk.
+// with a note of every pair of objects it has started to compare. Meeting a
+// noted pair again counts as equal. That is sound because the first meeting
+// compares the pair in full, and any difference anywhere makes the whole
+// answer false (every function below returns false as soon as one inner
+// comparison does). So a cycle ends, an unchanged cyclic fold stays silent,
+// and a fold deeper than DEEP pays a second walk.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
 // differs are the prototypes read. In a clone only a plain object or an array
 // can have an own `constructor` key (and an array leaves deepEq before this
 // check), and its value is never a function, so the same `constructor` on both
-// sides means the same kind. A Map, a Set and a Date have
-// no own keys once cloned, so their kind is looked at only after Object.keys
-// comes back empty.
+// sides means the same kind. A Map, a Set and a Date have no own keys once
+// cloned, so their kind is looked at only after Object.keys comes back empty.
+// Before it walks into a pair of values, each loop compares them with
+// Object.is, the rule deepEq starts with: most of an accumulator is numbers
+// and strings, and that skips a call for each equal one.
 
 // How many levels the first walk goes down before it gives up. A fold is
 // rarely more than a few levels deep, and a stack of DEEP levels is small.
