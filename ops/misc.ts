@@ -292,10 +292,12 @@ function assertPlainInit(init: unknown): void {
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives; any other kind with own keys
 //   by those keys too, which for a typed array are its items (so two empty
-//   ones of the same kind are equal). A typed array on a SharedArrayBuffer
-//   shares its memory with every clone, so two clones of it always hold the
-//   same items: a change to them is never emitted, though value() shows it
-//   at once;
+//   ones of the same kind are equal). A typed array is compared by its items
+//   only: its offset into its buffer and the bytes outside its view are not
+//   compared, as util.isDeepStrictEqual does not compare them. A typed array
+//   on a SharedArrayBuffer shares its memory with every clone, so two clones
+//   of it always hold the same items: a change to them is never emitted,
+//   though value() shows it at once;
 // - a Map by its entries and a Set by its members, in any order (so when only
 //   the order moves, nothing is emitted, and value() keeps the old order until
 //   the next real change). A key or a member that is an object has a new
@@ -332,13 +334,26 @@ function assertPlainInit(init: unknown): void {
 // its paths.
 //
 // A clone can also be deeper than any walk here can follow: structuredClone
-// copies a chain of 4000 nested Maps, and a walk overflows the stack below
-// 2000. Then the cut-off counts the fold as changed, so it never stops the
-// view.
+// copies a chain of 4800 nested Maps, while the walk overflows the stack
+// after about 1300. Then the cut-off counts the fold as changed, so it never
+// stops the view.
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
-// its paths shares, and the items of a typed array on a SharedArrayBuffer.
+// its paths shares, a typed array's offset and the bytes outside its view,
+// and the items of a typed array on a SharedArrayBuffer.
+//
+// What it costs. The first walk keeps no note, so it pays again for every
+// path to an object it has met: a shared object is compared once for each
+// path to it, and a fold that links one object twice at each level costs 2
+// to the power of its depth. On a cycle it goes round until it is DEEP levels
+// down, comparing everything before the back link at each turn: a Map of
+// 10000 numbers that links to itself costs about 100 times the same Map with
+// no link. A budget of compared values, past which the second walk takes
+// over, would end both costs, but a large fold with no cycle would then pay
+// for both walks: with a budget of 10000 or of 100000 values, it measured 2.5
+// to 3.6 times as much on a Map of 100000 small objects. So the first walk is
+// bounded by its depth only.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
