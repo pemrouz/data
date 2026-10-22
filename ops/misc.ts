@@ -277,46 +277,53 @@ function assertPlainInit(init: unknown): void {
 // array or a built-in, with this realm's own prototype for its kind (a class
 // instance or an object with no prototype comes back as a plain object, a
 // subclass of Array or Map as a plain Array or Map; a function or a symbol made
-// the clone throw). Two objects must share a prototype: a Map never equals a
-// plain object, an Int8Array never equals a Uint8Array. Then each kind
+// the clone throw). Two objects of different kinds never match: a Map never
+// equals a plain object, an Int8Array never equals a Uint8Array. Then each kind
 // compares its contents:
-// - a plain object by its own keys, in any order; an array item by item,
-//   where a hole is not an undefined;
+// - an array item by item, where a hole is not an undefined;
+// - a plain object by its own keys, in any order, where a missing key is not
+//   an undefined one; any other kind with own keys by those keys too, which
+//   for a typed array are its items;
 // - a Map by its entries and a Set by its members, in any order. A key or a
 //   member that is an object has a new identity in every clone, so a Map or a
 //   Set that holds one is walked in insertion order instead: the same entries
 //   in a new order then count as changed;
 // - a Date by its time (two invalid Dates are equal, as NaN is to NaN here);
-// - any other kind by its own keys, which for a typed array are its items. A
-//   kind with no own keys (a RegExp, an ArrayBuffer, a DataView, an Error, a
-//   boxed number) keeps its contents where Object.keys cannot see them, so it
-//   counts as changed: the cut-off may emit an unchanged one, never hide a change.
+// - any other kind with no own keys (a RegExp, an ArrayBuffer, a DataView, an
+//   Error, a boxed number) keeps its contents where Object.keys cannot see
+//   them, so it counts as changed: the cut-off may emit an unchanged one, never
+//   hide a change.
+//
+// The kind check is cheap on purpose (this runs on every settle, over the whole
+// accumulator). `constructor` is an inherited, cached read; only when it
+// differs are the prototypes read. In a clone only a plain object can have an
+// own `constructor` key, and its value is never a function, so the same
+// `constructor` on both sides means the same kind. A Map, a Set and a Date have
+// no own keys once cloned, so their kind is looked at only after Object.keys
+// comes back empty.
 function deepEq(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  const proto = Object.getPrototypeOf(a)
-  if (proto !== Object.getPrototypeOf(b)) return false
-  if (proto !== Object.prototype) {
-    if (proto === Array.prototype) {
-      const aa = a as unknown[]
-      const bb = b as unknown[]
-      if (aa.length !== bb.length) return false
-      for (let i = 0; i < aa.length; i++) {
-        const x = aa[i]
-        // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
-        if (x === undefined && (i in aa) !== (i in bb)) return false
-        if (!deepEq(x, bb[i])) return false
-      }
-      return true
+  const isArray = Array.isArray(a)
+  if (isArray !== Array.isArray(b)) return false
+  if (isArray) {
+    const aa = a as unknown[]
+    const bb = b as unknown[]
+    if (aa.length !== bb.length) return false
+    for (let i = 0; i < aa.length; i++) {
+      const x = aa[i]
+      // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
+      if (x === undefined && (i in aa) !== (i in bb)) return false
+      if (!deepEq(x, bb[i])) return false
     }
-    if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>)
-    if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>)
-    if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
+    return true
   }
+  if ((a as any).constructor !== (b as any).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b))
+    return false
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
-  if (ka.length === 0) return proto === Object.prototype
+  if (ka.length === 0) return noKeysEq(a, b)
   for (const k of ka) {
     const bv = (b as any)[k]
     // A key that b lacks reads as undefined: { x: undefined } is not { y: undefined }.
@@ -324,6 +331,16 @@ function deepEq(a: unknown, b: unknown): boolean {
     if (!deepEq((a as any)[k], bv)) return false
   }
   return true
+}
+
+// Two objects of the same kind, neither with own keys.
+function noKeysEq(a: object, b: object): boolean {
+  const proto = Object.getPrototypeOf(a)
+  if (proto === Object.prototype) return true
+  if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>)
+  if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>)
+  if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
+  return false
 }
 
 function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>): boolean {

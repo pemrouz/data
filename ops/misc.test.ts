@@ -631,6 +631,51 @@ test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, o
   same((re.value() as RegExp).source, 'cd')
 })
 
+// The kind check reads `constructor` first and the prototypes only when it
+// differs. A plain object can hold its own `constructor` key, so that key must
+// compare like any other; and two typed array kinds must still never match.
+test('reduce 3-arg: an own "constructor" key compares like any other key, and two typed array kinds never match', () => {
+  const rt = new Runtime()
+
+  // Word counts as { n } objects, and one of the words is "constructor".
+  const words = new SourceNode<any>(rt, { a: { w: 'constructor' }, b: { w: 'map' } })
+  const counts = reduce(
+    words,
+    (acc: any, r: any) => {
+      if (Object.hasOwn(acc, r.w)) acc[r.w].n++
+      else acc[r.w] = { n: 1 }
+      return acc
+    },
+    (acc: any, r: any) => {
+      if (--acc[r.w].n === 0) delete acc[r.w]
+      return acc
+    },
+    () => ({}),
+  )
+  conformScalar(counts)
+  const seen = nexts(counts)
+  same(counts.value(), { constructor: { n: 1 }, map: { n: 1 } })
+  words.write('a', ['tag'], 1) // a field the fold does not read
+  same(seen.length, 0, 'the same counts: silent')
+  words.write('c', [], { w: 'constructor' })
+  same(seen.length, 1, 're-emits')
+  same(counts.value(), { constructor: { n: 2 }, map: { n: 1 } })
+
+  // The same items, first in an Int8Array and then in a Uint8Array.
+  const flags = new SourceNode<any>(rt, { a: { signed: true } })
+  const items = reduce(
+    flags,
+    (_acc: any, r: any) => (r.signed ? new Int8Array([1, 2]) : new Uint8Array([1, 2])),
+    (acc: any) => acc,
+    () => new Int8Array(0),
+  )
+  conformScalar(items)
+  const itemsSeen = nexts(items)
+  flags.write('a', ['signed'], false)
+  same(itemsSeen.length, 1, 're-emits')
+  ok(items.value() instanceof Uint8Array)
+})
+
 // A key that one side lacks reads as undefined there, so { x: undefined }
 // used to equal { y: undefined }: the key moved and nothing was emitted.
 test('reduce 3-arg: a key that moves while its value stays undefined re-emits', () => {
