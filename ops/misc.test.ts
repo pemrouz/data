@@ -1549,7 +1549,7 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
 
 // The second walk does not note a flat object: an array, a plain object, a
 // Map, a Set or a typed array of 16 values or fewer, none of them an object,
-// or a Date. Noting a million small objects cost 10 to 25 times what
+// or a Date. Noting a million small objects cost 10 to 20 times what
 // comparing them cost. So on a fold compared as a graph, a change only in
 // which flat objects it shares is silent, as on a fold compared by its paths.
 // One value more, or a value that is an object, and the walk notes the

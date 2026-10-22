@@ -368,20 +368,26 @@ function assertPlainInit(init: unknown): void {
 // of 10000 numbers that links to itself costs about 100 times the same Map
 // with no link. BUDGET bounds these repeats: once the first walk has counted
 // BUDGET values (about 0.1 s of work here), the noted walk takes over, and it
-// meets each object once. A fold that counts more than BUDGET pays for that
-// wasted first walk and then for the noted walk, whose note costs 2.5 to 3
-// times the first walk on a Map of small objects (about 1.5 times on an object
-// of 100 small objects). Just past BUDGET, on a Map of 340000 or 400000
-// { sum, n }, the cut-off costs 2.7 to 3.8 times as much, and a whole settle,
-// where structuredClone takes most of the time, 1.3 to 1.5 times.
+// goes into each object that is not flat once. A fold that counts more than
+// BUDGET pays for that wasted first walk and then for the noted walk, which
+// looks in its note for each object it meets and notes the ones that are not
+// flat. Just past BUDGET, on arrays, Sets and Maps of small objects or of
+// small arrays and on a plain object of a million keys, the cut-off alone
+// costs 1.6 to 4.3 times what it would with no budget (1.8 to 3.1 times in one
+// process), and 1.2 to 2.0 times at twice BUDGET. A whole settle, where
+// structuredClone takes most of the time, costs 0.8 to 1.1 times what it did
+// before this cut-off looked inside a Map on those arrays, and 1.2 to 1.5
+// times on a Map or a Set of small objects, which it never looked inside then.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
 // differs are the prototypes read. In a clone only a plain object or an array
 // can have an own `constructor` key (and an array leaves deepEq before this
 // check), and its value is never a function, so the same `constructor` on both
-// sides means the same kind. A Map, a Set and a Date have no own keys once
-// cloned, so their kind is looked at only after Object.keys comes back empty.
+// sides means the same kind. A typed array goes to viewEq before Object.keys
+// (a plain object, whose constructor is Object, skips that check). A Map, a
+// Set and a Date have no own keys once cloned, so their kind is looked at only
+// after Object.keys comes back empty.
 // Before it walks into a pair of values, each loop compares them with
 // Object.is, the rule deepEq starts with: most of an accumulator is numbers
 // and strings, and that skips a call for each equal one.
@@ -402,9 +408,9 @@ const BUDGET = 1_000_000
 // of one object measured a little cheaper to write than a module `let`.
 const budget = { left: 0 }
 const GIVE_UP = Symbol('deepEq: the first walk gives up')
-// On the second walk, each object of either clone and the one object of the
-// other clone it was first compared with: ab for the first clone's objects, ba
-// for the second's.
+// On the second walk, each object of either clone that is not flat (see FLAT)
+// and the one object of the other clone it was first compared with: ab for
+// the first clone's objects, ba for the second's.
 type Seen = { ab: Map<object, object>; ba: Map<object, object> }
 
 // The cut-off: are two clones of the accumulator the same value? A walk that
@@ -545,7 +551,7 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 // of FLAT own keys, a Map of FLAT entries, a Set of FLAT members or a typed
 // array of FLAT items, or fewer, or any other kind (a Date, a RegExp, ...),
 // whose contents the cut-off does not walk into. The second walk does not
-// note a flat object, because a note costs 10 to 25 times what comparing a
+// note a flat object, because a note costs 10 to 20 times what comparing a
 // small object costs (two Maps that grow to a million objects each), and a
 // big fold is mostly small objects. That is safe:
 // - comparing a flat object never walks into another object, so a flat
