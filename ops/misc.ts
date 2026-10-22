@@ -280,7 +280,8 @@ function assertPlainInit(init: unknown): void {
 // the clone throw). Two objects must share a prototype: a Map never equals a
 // plain object, an Int8Array never equals a Uint8Array. Then each kind
 // compares its contents:
-// - a plain object by its own keys, in any order; an array item by item;
+// - a plain object by its own keys, in any order; an array item by item,
+//   where a hole is not an undefined;
 // - a Map by its entries and a Set by its members, in any order. A key or a
 //   member that is an object has a new identity in every clone, so a Map or a
 //   Set that holds one is walked in insertion order instead: the same entries
@@ -299,7 +300,14 @@ function deepEq(a: unknown, b: unknown): boolean {
     if (proto === Array.prototype) {
       const aa = a as unknown[]
       const bb = b as unknown[]
-      return aa.length === bb.length && aa.every((v, i) => deepEq(v, bb[i]))
+      if (aa.length !== bb.length) return false
+      for (let i = 0; i < aa.length; i++) {
+        const x = aa[i]
+        // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
+        if (x === undefined && (i in aa) !== (i in bb)) return false
+        if (!deepEq(x, bb[i])) return false
+      }
+      return true
     }
     if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>)
     if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>)

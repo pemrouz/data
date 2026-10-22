@@ -661,6 +661,45 @@ test('reduce 3-arg: a key that moves while its value stays undefined re-emits', 
   same(seen.length, 1, 'the same keys: silent')
 })
 
+// Array.prototype.every skips holes, so [, 1] used to equal [2, 1]: a fold
+// that fills an array by index (a [] seed grows holes) missed a new slot.
+test('reduce 3-arg: an array accumulator with a hole re-emits when the hole fills', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { i: 1, v: 1 } })
+  // Each row's v at its index i.
+  const slots = reduce(
+    src,
+    (h: unknown[], r: any) => {
+      h[r.i] = r.v
+      return h
+    },
+    (h: unknown[], r: any) => {
+      delete h[r.i]
+      return h
+    },
+    () => [],
+  )
+  conformScalar(slots)
+  const seen = nexts(slots)
+  const at = () => slots.value() as unknown[]
+  same([0 in at(), at()[1]], [false, 1])
+
+  src.write('b', [], { i: 0, v: 2 }) // the hole fills
+  same(seen.length, 1, 're-emits')
+  same([...at()], [2, 1])
+
+  src.write('a', ['tag'], 'p') // a field the fold does not read
+  same(seen.length, 1, 'the same slots: silent')
+
+  src.write('b', ['v'], undefined) // the slot holds undefined now: not a hole
+  same(seen.length, 2, 're-emits')
+  ok(0 in at())
+
+  src.remove('b') // the slot goes back to a hole
+  same(seen.length, 3, 're-emits')
+  ok(!(0 in at()))
+})
+
 // ── distinct ─────────────────────────────────────────────────────────────────
 
 test('distinct: representative determinism — first key in source insertion order; removal promotes the next holder', () => {
