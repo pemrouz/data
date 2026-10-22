@@ -368,7 +368,7 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
       const x = aa[i]
       if (x === undefined) {
         // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
-        if (!(i in aa)) return holeyEq(aa, bb, depth, seen)
+        if (!(i in aa)) return holeyEq(aa, bb, i, depth, seen)
         if (!(i in bb)) return false
       }
       const y = bb[i]
@@ -395,15 +395,19 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   return true
 }
 
-// Two arrays of the same length, the first with a hole. A fold that sets h[id]
-// from a [] seed can leave most slots empty, and a step of the loop above costs
-// about three times what a hole costs every() or forEach(), which skip holes.
-// So walk only the items: each item of a must sit at the same index of b and
-// match, and b must hold no more items than a.
-function holeyEq(a: unknown[], b: unknown[], depth: number, seen: Seen | null): boolean {
+// Two arrays of the same length, the first with its first hole at `from`. A
+// fold that sets h[id] from a [] seed can leave most slots empty, and a step of
+// the loop above costs about three times what a hole costs every() or
+// forEach(), which skip holes. So walk only the items: each item of a must sit
+// at the same index of b and match, and b must hold no more items than a. The
+// loop above has matched the items before `from` already, and both sides hold
+// every one of them, so they are counted and not compared again: comparing
+// them again would double the work at every level of a nested array.
+function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: Seen | null): boolean {
   let na = 0
   const each = a.every((x, i) => {
     na++
+    if (i < from) return true
     const y = b[i]
     if (y === undefined) return x === undefined && i in b
     return Object.is(x, y) || deepEq(x, y, depth, seen)
@@ -442,24 +446,54 @@ function noKeysEq(a: object, b: object, depth: number, seen: Seen | null): boole
 
 function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number, seen: Seen | null): boolean {
   if (a.size !== b.size) return false
+  let n = 0
   for (const [k, v] of a) {
-    if (!b.has(k)) return typeof k === 'object' && k !== null && sameOrder(a, b, depth, seen)
+    if (!b.has(k)) return typeof k === 'object' && k !== null && mapOrder(a, b, n, depth, seen)
     const w = b.get(k)
     if (!Object.is(v, w) && !deepEq(v, w, depth, seen)) return false
+    n++
+  }
+  return true
+}
+
+// Two Maps of the same size, side by side, where mapEq has matched the first n
+// entries of a by key already. Each of those keys is a primitive (b has it),
+// so the same entry sits at the same place in b exactly when the keys there
+// are the same, and its value is not compared again: comparing it again would
+// double the work at every level of nested Maps.
+function mapOrder(
+  a: Map<unknown, unknown>,
+  b: Map<unknown, unknown>,
+  n: number,
+  depth: number,
+  seen: Seen | null,
+): boolean {
+  const ib = b.entries()
+  let i = 0
+  for (const [k, v] of a) {
+    const [l, w] = ib.next().value!
+    if (i++ < n) {
+      if (!Object.is(k, l)) return false
+    } else if (!(Object.is(k, l) || deepEq(k, l, depth, seen)) || !(Object.is(v, w) || deepEq(v, w, depth, seen)))
+      return false
   }
   return true
 }
 
 function setEq(a: Set<unknown>, b: Set<unknown>, depth: number, seen: Seen | null): boolean {
   if (a.size !== b.size) return false
-  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && sameOrder(a, b, depth, seen)
+  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && setOrder(a, b, depth, seen)
   return true
 }
 
-// Two Maps (as [key, value] pairs) or two Sets of the same size, side by side.
-function sameOrder(a: Iterable<unknown>, b: Iterable<unknown>, depth: number, seen: Seen | null): boolean {
-  const ib = b[Symbol.iterator]()
-  for (const x of a) if (!deepEq(x, ib.next().value, depth, seen)) return false
+// Two Sets of the same size, side by side. The members setEq found in b
+// already are primitives, so comparing them again costs one Object.is each.
+function setOrder(a: Set<unknown>, b: Set<unknown>, depth: number, seen: Seen | null): boolean {
+  const ib = b.values()
+  for (const x of a) {
+    const y = ib.next().value
+    if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
+  }
   return true
 }
 

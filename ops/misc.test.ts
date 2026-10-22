@@ -953,6 +953,43 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, an object or a Map re-emi
   ok(Object.is((views[0].value() as number[])[0], -0))
 })
 
+// An array with an item before its first hole, or a Map with a primitive key
+// before an object key, used to be walked twice: once up to the hole or the
+// object key, then again from the start. Nested, that doubled the work at
+// every level: an unchanged settle of 24 such arrays took about 2 s, and of 22
+// such Maps about 2.3 s. Each item is compared once now (under 1 ms here), so
+// the 100 ms bound holds with a wide margin on this noisy box, and the old
+// walk misses it by about 20 times.
+test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an object key at each level, settles in linear time', () => {
+  const kept = (acc: any) => acc
+  const arrays = () => {
+    let x: any = 0
+    for (let i = 0; i < 24; i++) {
+      const a: any[] = []
+      a[0] = x // an item first
+      a[2] = i // then a hole at 1
+      x = a
+    }
+    return x
+  }
+  const maps = () => {
+    let x: any = 0
+    for (let i = 0; i < 22; i++) x = new Map<any, any>([['a', x], [{ k: i }, i]])
+    return x
+  }
+  for (const [name, init] of [['arrays', arrays], ['maps', maps]] as const) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 1 } })
+    const seen = nexts(reduce(src, kept, kept, init))
+    src.write('a', ['tag'], 0) // warm
+    const t0 = performance.now()
+    src.write('a', ['tag'], 1) // a field the fold does not read
+    const ms = performance.now() - t0
+    ok(ms < 100, `nested ${name}: an unchanged settle took ${ms.toFixed(1)} ms`)
+    same(seen.length, 0, 'the same value: silent')
+  }
+})
+
 // A clone keeps a cycle. The first walk used to follow one until the stack
 // overflowed: the settle threw, and the view was stopped for good.
 type Node = { id: string; kids: Node[]; n: number; parent?: Node }
