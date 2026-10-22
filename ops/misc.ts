@@ -386,9 +386,9 @@ const DEEP = 100
 // items of an array (every slot of a sparse one, since the walk steps over
 // each slot), the own keys of an object, the entries of a Map and the members
 // of a Set, as it enters each one, and again on each path it meets one by.
-// That is the walk's work, and a repeat is what makes it grow. Every fold with
-// no cycle this was measured on counts less: the biggest, a Map of 300000
-// numbers or of 100000 { sum, n }, counts 300000.
+// That is the walk's work, and a repeat is what makes it grow. Of the 19 folds
+// the cut-off's cost was measured on, every one with no cycle counts less:
+// the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
 const BUDGET = 1_000_000
 // What the first walk has left of BUDGET (only the first walk counts). A field
 // of one object measured a little cheaper to write than a module `let`.
