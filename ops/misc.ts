@@ -294,10 +294,11 @@ function assertPlainInit(init: unknown): void {
 //   by those keys too, which for a typed array are its items (so two empty
 //   ones of the same kind are equal). A typed array is compared by its items
 //   only: its offset into its buffer and the bytes outside its view are not
-//   compared, as util.isDeepStrictEqual does not compare them. A typed array
-//   on a SharedArrayBuffer shares its memory with every clone, so two clones
-//   of it always hold the same items: a change to them is never emitted,
-//   though value() shows it at once;
+//   compared, as util.isDeepStrictEqual does not compare them, and nor is its
+//   buffer, so not even a fold compared as a graph shows which typed arrays
+//   share one buffer. A typed array on a SharedArrayBuffer shares its memory
+//   with every clone, so two clones of it always hold the same items: a
+//   change to them is never emitted, though value() shows it at once;
 // - a Map by its entries and a Set by its members, in any order (so when only
 //   the order moves, nothing is emitted, and value() keeps the old order until
 //   the next real change). A key or a member that is an object has a new
@@ -344,7 +345,8 @@ function assertPlainInit(init: unknown): void {
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
 // its paths shares, a typed array's offset and the bytes outside its view,
-// and the items of a typed array on a SharedArrayBuffer.
+// which typed arrays share one buffer, and the items of a typed array on a
+// SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
 // levels deep and BUDGET values, each item and entry is compared once. On a
