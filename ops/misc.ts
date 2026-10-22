@@ -274,10 +274,12 @@ function assertPlainInit(init: unknown): void {
 // structuredClone and cut off on deep equality instead).
 //
 // Both sides are structuredClones, so every object here is a plain object, an
-// array or a built-in of this realm (a class instance came back as a plain
-// object; a function or a symbol made the clone throw). Two objects must share
-// a prototype: a Map never equals a plain object, an Int8Array never equals a
-// Uint8Array. Then each kind compares its contents:
+// array or a built-in, with this realm's own prototype for its kind (a class
+// instance or an object with no prototype comes back as a plain object, a
+// subclass of Array or Map as a plain Array or Map; a function or a symbol made
+// the clone throw). Two objects must share a prototype: a Map never equals a
+// plain object, an Int8Array never equals a Uint8Array. Then each kind
+// compares its contents:
 // - a plain object by its own keys, in any order; an array item by item;
 // - a Map by its entries and a Set by its members, in any order. A key or a
 //   member that is an object has a new identity in every clone, so a Map or a
@@ -293,10 +295,11 @@ function deepEq(a: unknown, b: unknown): boolean {
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
   const proto = Object.getPrototypeOf(a)
   if (proto !== Object.getPrototypeOf(b)) return false
-  if (proto !== Object.prototype && proto !== null) {
-    if (Array.isArray(a)) {
+  if (proto !== Object.prototype) {
+    if (proto === Array.prototype) {
+      const aa = a as unknown[]
       const bb = b as unknown[]
-      return Array.isArray(bb) && a.length === bb.length && a.every((v, i) => deepEq(v, bb[i]))
+      return aa.length === bb.length && aa.every((v, i) => deepEq(v, bb[i]))
     }
     if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>)
     if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>)
@@ -305,7 +308,7 @@ function deepEq(a: unknown, b: unknown): boolean {
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
-  if (ka.length === 0) return proto === Object.prototype || proto === null
+  if (ka.length === 0) return proto === Object.prototype
   for (const k of ka) {
     const bv = (b as any)[k]
     // A key that b lacks reads as undefined: { x: undefined } is not { y: undefined }.
