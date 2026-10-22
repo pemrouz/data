@@ -1067,13 +1067,15 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object
 // (the arrays, then the Maps), near or within the bound. But it would count
 // about 2 to the power of 24 values and hand the fold to the walk that
 // compares it as a graph, so a change only in the sharing at the bottom of
-// the nest would re-emit. That pins it by count.
+// the nest would re-emit. That pins it by count. (The shared object holds an
+// object, so the walk that compares a graph notes it: it does not note a flat
+// one.)
 test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an object key at each level, settles in linear time', () => {
   const kept = (acc: any) => acc
-  // At the bottom, l and r share one { n: 1 }, or r gets its own.
+  // At the bottom, l and r share one { n: 1, kid: { m: 1 } }, or r gets its own.
   const bottom = (r: any) => {
-    const c = { n: 1 }
-    return { l: c, r: r.share ? c : { n: 1 } }
+    const c = { n: 1, kid: { m: 1 } }
+    return { l: c, r: r.share ? c : { n: 1, kid: { m: 1 } } }
   }
   const arrays = (r: any) => {
     let x: any = bottom(r)
@@ -1298,8 +1300,8 @@ test('reduce 3-arg: an accumulator deeper than the stack still follows its chang
 // the first walk, which keeps no note: it compares what every path reads, as
 // util.isDeepStrictEqual does. So a change only in which objects it shares is
 // silent, and value() keeps the old sharing until the next real change. This
-// pins the cheap path: the noted second walk would see the split, and costs
-// about 1.5 times as much on an object of 100 small objects. The shared
+// pins the cheap path: the noted second walk would see the split (the shared
+// object holds an object, so it is not flat), and costs more. The shared
 // object sits 90 levels down, so a first walk that gave up sooner fails here.
 // (Small: the first walk also gives up past a million counted values; see the
 // next test.)
@@ -1307,8 +1309,8 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
   const build = (r: any) => {
-    const c = { n: 1 }
-    let l: any = { x: c, y: r.share ? c : { n: r.n } }
+    const c = { n: 1, kid: { m: 1 } }
+    let l: any = { x: c, y: r.share ? c : { n: r.n, kid: { m: 1 } } }
     for (let i = 0; i < 90; i++) l = { next: l }
     return l
   }
@@ -1319,7 +1321,7 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
   }
   const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
   const seen = nexts(acc)
-  src.write('a', ['share'], false) // y gets its own { n: 1 }: only the sharing changed
+  src.write('a', ['share'], false) // y gets its own copy: only the sharing changed
   same(seen.length, 0, 'every path reads the same: silent')
   ok(bottom().x === bottom().y, 'value() keeps the old sharing')
 
@@ -1337,8 +1339,9 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
 // and plain objects count too. The fold counts exactly the budget, then one
 // value more. At the budget, a change only in its sharing is silent (compared
 // by its paths). Past it, an unrelated write stays silent and that change
-// re-emits (compared as a graph). A count that left out any one kind, or
-// counted each object once, would put both folds under the budget.
+// re-emits (compared as a graph: the shared object holds an object, so the
+// second walk notes it). A count that left out any one kind, or counted each
+// object once, would put both folds under the budget.
 test('reduce 3-arg: a fold that counts more than a million values is compared as a graph, and one that counts a million by its paths', () => {
   const BUDGET = 1_000_000
   const K = 100 // how many times one array sits in bulk
@@ -1346,8 +1349,8 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   // { bulk, m, s, extra, l, r }: its 6 keys, the K items of bulk, K times the
   // array's S items, 10 entries in m, 10 members in s, the items of extra, and
-  // 1 key in each of l and r.
-  const counted = (extra: number) => 6 + K + K * S + 10 + 10 + extra + 2
+  // 3 keys in each of l and r ({ n, kid } and kid's m).
+  const counted = (extra: number) => 6 + K + K * S + 10 + 10 + extra + 6
   for (const over of [0, 1]) {
     const extra = BUDGET - counted(0) + over
     const what = `${counted(extra)} values`
@@ -1355,14 +1358,14 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
     const src = new SourceNode<any>(rt, { a: { share: true } })
     const build = (r: any) => {
       const q = nums(S)
-      const c = { n: 1 }
+      const c = { n: 1, kid: { m: 1 } }
       return {
         bulk: Array.from({ length: K }, () => q),
         m: new Map(nums(10).map((i) => [i, i])),
         s: new Set(nums(10)),
         extra: nums(extra),
         l: c,
-        r: r.share ? c : { n: 1 },
+        r: r.share ? c : { n: 1, kid: { m: 1 } },
       }
     }
     const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
@@ -1374,7 +1377,7 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
       src.write('a', ['tag'], 'p') // a field the fold does not read
       same(seen.length, 0, `${what}: the same value: silent`)
     }
-    src.write('a', ['share'], false) // r gets its own { n: 1 }: only the sharing changed
+    src.write('a', ['share'], false) // r gets its own copy: only the sharing changed
     if (over) {
       same(seen.length, 1, `${what}: compared as a graph, the split re-emits`)
       ok(now().l !== now().r)
@@ -1471,20 +1474,22 @@ test('reduce 3-arg: a Map of tasks that link the tasks they need settles in boun
 // they share one again. A note of pairs alone would call the first split the
 // same, and a note of the first clone's objects alone would also miss the
 // merge. A cyclic fold is compared as a graph, so each of these re-emits.
+// The shared object holds an object, so the walk notes it (it does not note
+// a flat one: see the test after the next).
 test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two, or two that merge, re-emit', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
   const acc = reduce(
     src,
     (o: any, r: any) => {
-      o.y = r.share ? o.x : { n: r.n }
+      o.y = r.share ? o.x : { n: r.n, kid: { m: 1 } }
       return o
     },
     (o: any) => o,
     () => {
       const o: any = {}
       o.self = o // first, so the first walk meets the cycle before x and y
-      o.x = { n: 1 }
+      o.x = { n: 1, kid: { m: 1 } }
       return o
     },
   )
@@ -1494,7 +1499,7 @@ test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two,
   src.write('a', ['tag'], 'p')
   same(seen.length, 0, 'the same value: silent')
 
-  src.write('a', ['share'], false) // y is its own { n: 1 } now: only the sharing changed
+  src.write('a', ['share'], false) // y is its own copy now: only the sharing changed
   same(seen.length, 1, 're-emits')
   ok(now().x !== now().y)
   same([now().x.n, now().y.n], [1, 1])
@@ -1521,8 +1526,8 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
   const build = (r: any) => {
     const ring: any = { seat: 1 }
     ring.next = ring
-    const c = { n: 1 }
-    return { x: c, y: r.share ? c : { n: 1 }, ring }
+    const c = { n: 1, kid: { m: 1 } }
+    return { x: c, y: r.share ? c : { n: 1, kid: { m: 1 } }, ring }
   }
   const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
   const seen = nexts(acc)
@@ -1530,7 +1535,7 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
   src.write('a', ['tag'], 'p')
   same(seen.length, 0, 'the same value: silent')
 
-  src.write('a', ['share'], false) // y gets its own { n: 1 }: only the sharing changed
+  src.write('a', ['share'], false) // y gets its own copy: only the sharing changed
   same(seen.length, 1, 're-emits')
   ok(now().x !== now().y)
 
@@ -1542,40 +1547,130 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
   ok(now().x === now().y)
 })
 
+// The second walk does not note a flat object: an array, a plain object, a
+// Map, a Set or a typed array of 16 values or fewer, none of them an object,
+// or a Date. Noting a million small objects cost 10 to 25 times what
+// comparing them cost. So on a fold compared as a graph, a change only in
+// which flat objects it shares is silent, as on a fold compared by its paths.
+// One value more, or a value that is an object, and the walk notes the
+// object, so the same split re-emits. The fold links to itself first, so the
+// first walk gives up and the second one compares it. The last case is a fold
+// past the budget instead, with no cycle.
+test('reduce 3-arg: a fold compared as a graph does not see which flat objects it shares', () => {
+  const FLAT = 16
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const keyed = (n: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i]))
+  const q = nums(10000)
+  const cyclic = (top: any) => {
+    top.self = top
+    return top
+  }
+  const past = (top: any) => ({ bulk: Array.from({ length: 101 }, () => q), ...top }) // 1010101 counted
+  const cases: [string, () => unknown, number, (top: any) => any][] = [
+    ['an array of 16 numbers', () => nums(FLAT), 0, cyclic],
+    ['an array of 17 numbers', () => nums(FLAT + 1), 1, cyclic],
+    ['an object of 16 keys', () => keyed(FLAT), 0, cyclic],
+    ['an object of 17 keys', () => keyed(FLAT + 1), 1, cyclic],
+    ['a Map of 16 entries', () => new Map(nums(FLAT).map((i) => [i, i])), 0, cyclic],
+    ['a Map of 17 entries', () => new Map(nums(FLAT + 1).map((i) => [i, i])), 1, cyclic],
+    ['a Set of 16 members', () => new Set(nums(FLAT)), 0, cyclic],
+    ['a Set of 17 members', () => new Set(nums(FLAT + 1)), 1, cyclic],
+    ['a typed array of 16 items', () => new Float64Array(FLAT), 0, cyclic],
+    ['a typed array of 17 items', () => new Float64Array(FLAT + 1), 1, cyclic],
+    ['a Date', () => new Date(5), 0, cyclic],
+    ['an object that holds an object', () => ({ n: 1, kid: {} }), 1, cyclic],
+    ['an array that holds an array', () => [1, [2]], 1, cyclic],
+    ['a Map whose value is an object', () => new Map([['a', { n: 1 }]]), 1, cyclic],
+    ['a Map whose key is an object', () => new Map([[{ k: 1 }, 1]]), 1, cyclic],
+    ['a Set whose member is an object', () => new Set([{ n: 1 }]), 1, cyclic],
+    ['past the budget, an object of one key', () => ({ n: 1 }), 0, past],
+  ]
+  for (const [what, mk, emits, wrap] of cases) {
+    const build = (r: any) => {
+      const c = mk()
+      return wrap({ x: c, y: r.share ? c : mk() })
+    }
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { share: true } })
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
+    const seen = nexts(acc)
+    src.write('a', ['tag'], 'p') // a field the fold does not read
+    same(seen.length, 0, `${what}: the same value: silent`)
+    src.write('a', ['share'], false) // y gets its own copy: only the sharing changed
+    same(seen.length, emits, `${what}: the split ${emits ? 're-emits' : 'is silent'}`)
+  }
+})
+
+// The second walk looks in its note before it asks whether an object is flat.
+// To ask, it runs a for-in, which can stop after 17 keys, but which first
+// lists every key of an object as big as this one (10000 keys): about 1 ms.
+// So here a big object that 2000 paths lead to is looked up 1999 times, not
+// listed 2000 times. The fold links to itself, so it is compared as a graph.
+test('reduce 3-arg: on a fold compared as a graph, a big object that many paths reach is compared once', () => {
+  const big = Object.fromEntries(Array.from({ length: 10000 }, (_, i) => ['k' + i, i]))
+  const build = (r: any) => {
+    const top: any = { n: r.n }
+    top.self = top
+    top.rows = Array.from({ length: 2000 }, () => big)
+    return top
+  }
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ n: 1 }))
+  const seen = nexts(acc)
+  src.write('a', ['tag'], 'p') // warm
+  const t0 = performance.now()
+  src.write('a', ['tag'], 'q') // a field the fold does not read
+  const ms = performance.now() - t0
+  ok(ms < 200, `an unchanged settle took ${ms.toFixed(1)} ms`)
+  same(seen.length, 0, 'the same value: silent')
+  src.write('a', ['n'], 2)
+  same(seen.length, 1, 're-emits')
+})
+
 // The second walk notes the top pair too. Here the top object links to
 // itself, then to an equal copy that links to itself, then to itself again.
 // Every path reads the same, but one object becomes two, and then two become
 // one. A second walk that began its notes one level down would not note the
 // top pair, so it would not see the old top meet two partners (the new top
-// and its copy), and it would miss both changes.
+// and its copy), and it would miss both changes. The top is a plain object, a
+// Map or an array, since the walk notes a plain object in deepEq, once it has
+// its keys, and the others in metBefore, before it goes into them.
 test('reduce 3-arg: a fold whose top object links to itself re-emits when the link moves to an equal copy, and back', () => {
-  const rt = new Runtime()
-  const src = new SourceNode<any>(rt, { a: { split: false } })
-  const build = (r: any) => {
-    const top: any = { n: 1 }
-    if (r.split) {
-      const copy: any = { n: 1 }
-      copy.self = copy
-      top.self = copy
-    } else top.self = top
-    return top
+  const kinds: [string, () => any, (o: any, to: any) => void, (o: any) => any][] = [
+    ['a plain object', () => ({ n: 1 }), (o, to) => (o.self = to), (o) => o.self],
+    ['a Map', () => new Map<string, any>([['n', 1]]), (o, to) => o.set('self', to), (o) => o.get('self')],
+    ['an array', () => [1], (o, to) => (o[1] = to), (o) => o[1]],
+  ]
+  for (const [kind, make, link, self] of kinds) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { split: false } })
+    const build = (r: any) => {
+      const top = make()
+      if (r.split) {
+        const copy = make()
+        link(copy, copy)
+        link(top, copy)
+      } else link(top, top)
+      return top
+    }
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ split: false }))
+    const seen = nexts(acc)
+    const now = () => acc.value() as any
+    src.write('a', ['tag'], 'p')
+    same(seen.length, 0, `${kind}: the same value: silent`)
+
+    src.write('a', ['split'], true)
+    same(seen.length, 1, `${kind}: one object became two: re-emits`)
+    ok(self(now()) !== now() && self(self(now())) === self(now()))
+
+    src.write('a', ['tag'], 'q')
+    same(seen.length, 1, `${kind}: the same value: silent`)
+
+    src.write('a', ['split'], false)
+    same(seen.length, 2, `${kind}: two objects became one: re-emits`)
+    ok(self(now()) === now())
   }
-  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ split: false }))
-  const seen = nexts(acc)
-  const now = () => acc.value() as any
-  src.write('a', ['tag'], 'p')
-  same(seen.length, 0, 'the same value: silent')
-
-  src.write('a', ['split'], true)
-  same(seen.length, 1, 'one object became two: re-emits')
-  ok(now().self !== now() && now().self.self === now().self)
-
-  src.write('a', ['tag'], 'q')
-  same(seen.length, 1, 'the same value: silent')
-
-  src.write('a', ['split'], false)
-  same(seen.length, 2, 'two objects became one: re-emits')
-  ok(now().self === now())
 })
 
 // A ring of one seat and a ring of two equal seats read the same on every

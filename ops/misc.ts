@@ -325,18 +325,24 @@ function assertPlainInit(init: unknown): void {
 // than DEEP levels down, or once it has counted more than BUDGET values (each
 // item, own key, entry or member, once for each path to it), and sameClone
 // walks again. The second walk pairs each object of either clone with the one
-// object of the other clone it is first compared with. Meeting that pair again
-// counts as equal, and meeting one of the two with another partner counts as
-// changed. So when the second walk says the same, its pairs match each object
-// of one clone with exactly one object of the other, link for link: the two
-// clones are the same graph with the same contents. A pair met again while its
-// first comparison is still running cannot hide a difference: any difference
-// anywhere makes the whole answer false, because every function below returns
-// false as soon as one inner comparison does. So a cycle ends, an unchanged
-// cyclic fold stays silent, and a ring of one node that becomes a ring of two
-// equal nodes re-emits, though every path reads the same. A fold with a cycle,
-// more than DEEP levels deep, or counting more than BUDGET values, is compared
-// as a graph, then, and any other fold by its paths.
+// object of the other clone it is first compared with, and notes the pair,
+// unless the object is flat: FLAT (16) values or fewer, none of them an
+// object (see FLAT). Meeting a noted pair again counts as equal, and meeting
+// one of the two with another partner counts as changed. A flat object is
+// compared in full each time the walk meets it. So when the second walk says
+// the same, its notes match each object of one clone that is not flat with
+// exactly one object of the other, link for link, and each flat object reads
+// the same on every path to it: the two clones are the same graph with the
+// same contents, except that the walk does not see which flat objects are
+// shared. A pair met again while its first comparison is still running cannot
+// hide a difference: any difference anywhere makes the whole answer false,
+// because every function below returns false as soon as one inner comparison
+// does. A cycle runs through objects that each hold the next one, so none of
+// them is flat, and the walk ends. So an unchanged cyclic fold stays silent,
+// and a ring of one node that becomes a ring of two equal nodes re-emits,
+// though every path reads the same. A fold with a cycle, more than DEEP
+// levels deep, or counting more than BUDGET values, is compared as a graph,
+// then, and any other fold by its paths.
 //
 // A clone can also be deeper than any walk here can follow: structuredClone
 // copies a chain of 4800 nested Maps, while the walk overflows the stack
@@ -345,9 +351,9 @@ function assertPlainInit(init: unknown): void {
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
-// its paths shares, a typed array's offset and the bytes outside its view,
-// which typed arrays share one buffer, and the items of a typed array on a
-// SharedArrayBuffer.
+// its paths shares, which flat objects a fold compared as a graph shares, a
+// typed array's offset and the bytes outside its view, which typed arrays
+// share one buffer, and the items of a typed array on a SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
 // levels deep and BUDGET values, each item and entry is compared once. On a
@@ -454,7 +460,13 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
-  if (seen === null && (budget.left -= ka.length) < 0) throw GIVE_UP
+  if (seen === null) {
+    if ((budget.left -= ka.length) < 0) throw GIVE_UP
+  } else if (ka.length > FLAT || holdsObject(a, ka)) {
+    // The second walk notes a plain object here, once it has its keys (see FLAT).
+    seen.ab.set(a, b)
+    seen.ba.set(b, a)
+  }
   if (ka.length === 0) {
     // The first walk counts a Map's entries and a Set's members here, not in
     // the functions below. V8 inlines noKeysEq and mapEq into deepEq only while
@@ -508,19 +520,85 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // More than DEEP levels down. On the first walk, give up: sameClone walks again
 // with a note. On that walk: true when this pair was met before (it counts as
 // equal), false when one of the two was met with another partner (the shape
-// changed), and undefined when both are new (noted now, to compare in full).
+// changed), and undefined when both are new, to compare in full. A new pair
+// is noted unless a is flat (see FLAT): here when a is an array, a Map, a Set
+// or a typed array, and in deepEq when a is a plain object. The note is
+// looked in first, so a noted object met again costs two lookups, however
+// big it is.
 function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined {
   if (seen === null) throw GIVE_UP
   const pa = seen.ab.get(a)
   const pb = seen.ba.get(b)
   if (pa === undefined && pb === undefined) {
-    seen.ab.set(a, b)
-    seen.ba.set(b, a)
+    if (noteNow(a)) {
+      seen.ab.set(a, b)
+      seen.ba.set(b, a)
+    }
     return undefined
   }
   // The two notes are made together, so pa === b means pb === a.
   return pa === b
 }
+
+// The most values a flat object holds. A flat object holds FLAT values or
+// fewer, and none of them is an object: an array of FLAT slots, a plain object
+// of FLAT own keys, a Map of FLAT entries, a Set of FLAT members or a typed
+// array of FLAT items, or fewer, or any other kind (a Date, a RegExp, ...),
+// whose contents the cut-off does not walk into. The second walk does not
+// note a flat object, because a note costs 10 to 25 times what comparing a
+// small object costs (two Maps that grow to a million objects each), and a
+// big fold is mostly small objects. That is safe:
+// - comparing a flat object never walks into another object, so a flat
+//   object cannot lead into a cycle, and the walk still ends;
+// - only the top and the objects the walk notes, which it goes into once each,
+//   lead to a flat object, so it is compared at most once for each of their
+//   values, and a repeat stays bounded;
+// - when two objects are equal, both are flat or neither is (the walk compares
+//   their sizes and every value), so the walk looks at a only.
+// What it gives up: on a fold compared as a graph, a change only in which flat
+// objects are shared is not seen, as on a fold compared by its paths.
+const FLAT = 16
+
+// Whether metBefore notes a new pair now: when a is an array, a Map, a Set or
+// a typed array that is not flat. A plain object is left to deepEq, since only
+// its keys tell, and a listing of the keys of a big one costs as much as
+// comparing it. Any other kind is flat.
+function noteNow(a: object): boolean {
+  if (Array.isArray(a)) {
+    if (a.length > FLAT) return true
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i]
+      if (typeof x === 'object' && x !== null) return true
+    }
+    return false
+  }
+  return Object.getPrototypeOf(a) !== Object.prototype && noteKind(a)
+}
+
+// noteNow for any kind but an array or a plain object: apart, so that noteNow
+// stays small enough for V8 to inline.
+function noteKind(a: object): boolean {
+  const proto = Object.getPrototypeOf(a)
+  if (proto === Map.prototype) {
+    if ((a as Map<unknown, unknown>).size > FLAT) return true
+    for (const [k, v] of a as Map<unknown, unknown>) if (isObject(k) || isObject(v)) return true
+    return false
+  }
+  if (proto === Set.prototype) {
+    if ((a as Set<unknown>).size > FLAT) return true
+    for (const v of a as Set<unknown>) if (isObject(v)) return true
+    return false
+  }
+  return ArrayBuffer.isView(a) && !(a instanceof DataView) && (a as Float64Array).length > FLAT
+}
+
+// Whether a plain object holds an object among the values of its keys ka.
+function holdsObject(a: object, ka: string[]): boolean {
+  for (let i = 0; i < ka.length; i++) if (isObject((a as any)[ka[i]])) return true
+  return false
+}
+
+const isObject = (x: unknown): boolean => typeof x === 'object' && x !== null
 
 // Two objects of the same kind, neither with own keys, and a's prototype.
 // Neither is an array or a typed array: deepEq compares those itself.
