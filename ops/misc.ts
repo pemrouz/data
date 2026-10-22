@@ -291,14 +291,15 @@ function assertPlainInit(init: unknown): void {
 // - a plain object by its own keys, in any order, where a missing key is not
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives; any other kind with own keys
-//   by those keys too, which for a typed array are its items (so two empty
-//   ones of the same kind are equal). A typed array is compared by its items
-//   only: its offset into its buffer and the bytes outside its view are not
-//   compared, as util.isDeepStrictEqual does not compare them, and nor is its
-//   buffer, so not even a fold compared as a graph shows which typed arrays
-//   share one buffer. A typed array on a SharedArrayBuffer shares its memory
-//   with every clone, so two clones of it always hold the same items: a
-//   change to them is never emitted, though value() shows it at once;
+//   by those keys too;
+// - a typed array by its items, by index (so two empty ones of the same kind
+//   are equal), and by them only: its offset into its buffer and the bytes
+//   outside its view are not compared, as util.isDeepStrictEqual does not
+//   compare them, and nor is its buffer, so not even a fold compared as a
+//   graph shows which typed arrays share one buffer. A typed array on a
+//   SharedArrayBuffer shares its memory with every clone, so two clones of it
+//   always hold the same items: a change to them is never emitted, though
+//   value() shows it at once;
 // - a Map by its entries and a Set by its members, in any order (so when only
 //   the order moves, nothing is emitted, and value() keeps the old order until
 //   the next real change). A key or a member that is an object has a new
@@ -384,8 +385,9 @@ function assertPlainInit(init: unknown): void {
 const DEEP = 100
 // How many values the first walk counts before it gives up too. It counts the
 // items of an array (every slot of a sparse one, since the walk steps over
-// each slot), the own keys of an object, the entries of a Map and the members
-// of a Set, as it enters each one, and again on each path it meets one by.
+// each slot) and of a typed array, the own keys of an object, the entries of
+// a Map and the members of a Set, as it enters each one, and again on each
+// path it meets one by.
 // That is the walk's work, and a repeat is what makes it grow. Of the 19 folds
 // the cut-off's cost was measured on, every one with no cycle counts less:
 // the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
@@ -445,8 +447,10 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     }
     return true
   }
-  if ((a as any).constructor !== (b as any).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b))
-    return false
+  const c = (a as any).constructor
+  if (c !== (b as any).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
+  // A plain object, the common case, skips this check.
+  if (c !== Object && ArrayBuffer.isView(a)) return viewEq(a, b as ArrayBufferView, seen)
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
@@ -519,14 +523,29 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 }
 
 // Two objects of the same kind, neither with own keys, and a's prototype.
+// Neither is an array or a typed array: deepEq compares those itself.
 function noKeysEq(a: object, b: object, proto: object | null, depth: number, seen: Seen | null): boolean {
   if (proto === Object.prototype) return true
   if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>, depth, seen)
   if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>, depth, seen)
   if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
-  // A typed array keeps its items as own keys, so one with none is empty, and
-  // so is the other (of the same kind). A DataView keeps its bytes out of sight.
-  return ArrayBuffer.isView(a) && !(a instanceof DataView)
+  return false
+}
+
+// Two typed arrays of the same kind, item by item, by index. Object.keys would
+// make a string of each index: that cost 20 to 60 times as much, on typed
+// arrays of 64 to a million items. A clone of a typed array holds no named
+// key, so its items are all there is to compare. A DataView keeps its bytes
+// where this cannot see them, so it counts as changed.
+function viewEq(a: ArrayBufferView, b: ArrayBufferView, seen: Seen | null): boolean {
+  if (a instanceof DataView) return false
+  const x = a as Float64Array
+  const y = b as Float64Array
+  const n = x.length
+  if (n !== y.length) return false
+  if (seen === null && (budget.left -= n) < 0) throw GIVE_UP
+  for (let i = 0; i < n; i++) if (!Object.is(x[i], y[i])) return false
+  return true
 }
 
 function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number, seen: Seen | null): boolean {

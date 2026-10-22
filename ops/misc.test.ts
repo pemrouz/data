@@ -790,6 +790,53 @@ test('reduce 3-arg: an own "constructor" key compares like any other key, and tw
   ok(items.value() instanceof Uint8Array)
 })
 
+// A typed array is compared item by item, by index, with Object.is, as the
+// rest of the cut-off compares numbers: -0 is not 0, NaN is NaN, and a
+// BigInt64Array compares its bigints. Comparing by Object.keys, as the cut-off
+// did before, makes a string of each index: an unchanged settle of this
+// Float64Array of 999000 items then took 0.19 to 0.23 s here, against about
+// 13 ms by index. The bound sits about four times from each.
+test('reduce 3-arg: a typed array compares by index: -0, NaN and bigints, and 999000 items settle fast', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { v: 0 } })
+  const kept = (acc: any) => acc
+  const floats = reduce(src, (_h: any, r: any) => new Float64Array([1, r.v, NaN]), kept, () => new Float64Array([1, 0, NaN]))
+  const bigs = reduce(src, (_h: any, r: any) => new BigInt64Array([1n, BigInt(r.v)]), kept, () => new BigInt64Array([1n, 0n]))
+  const seen = [floats, bigs].map(nexts)
+  src.write('a', ['tag'], 'p') // a field the folds do not read
+  same(seen.map((s) => s.length), [0, 0], 'NaN is NaN: silent')
+  src.write('a', ['v'], -0)
+  same(seen.map((s) => s.length), [1, 0], '-0 is not 0; a bigint has no -0')
+  ok(Object.is((floats.value() as Float64Array)[1], -0))
+  src.write('a', ['v'], 2)
+  same(seen.map((s) => s.length), [2, 1], 're-emits')
+  same((bigs.value() as BigInt64Array)[1], 2n)
+
+  const N = 999_000 // under the budget: the first walk compares it
+  const bins = reduce(
+    src,
+    (h: Float64Array, r: any) => {
+      h[0] = r.v
+      return h
+    },
+    kept,
+    () => new Float64Array(N),
+  )
+  const binsSeen = nexts(bins)
+  const times: number[] = []
+  for (let i = 0; i < 8; i++) {
+    const t0 = performance.now()
+    src.write('a', ['tag'], i) // a field the fold does not read
+    times.push(performance.now() - t0)
+  }
+  const ms = times.slice(3).sort((x, y) => x - y)[2] // the median of the last 5
+  ok(ms < 60, `an unchanged settle of ${N} items took ${ms.toFixed(1)} ms`)
+  same(binsSeen.length, 0, 'the same items: silent')
+  src.write('a', ['v'], 3)
+  same(binsSeen.length, 1, 're-emits')
+  same((bins.value() as Float64Array)[0], 3)
+})
+
 // An empty typed array has no own keys, like a RegExp, and so an earlier
 // version of this cut-off counted it as changed on every settle (the
 // keys-only cut-off before it called two empty ones equal). A DataView keeps
@@ -1339,21 +1386,22 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
 })
 
 // The test above crosses the budget at an object's own keys. The walk also
-// counts as it enters an array, a Map or a Set, so this one crosses it there:
-// the fold's last key, big, is an array, a Map or a Set that takes the count
-// to exactly the budget, then one value past it. Before big the fold counts
-// 900110: its 4 keys, the 100 items of bulk and 100 times the 9000 numbers of
-// the one array that sits in bulk, then l and r, each { n, kid } (2 keys) with
-// kid { m } (1 key). An unrelated write stays silent either way: the walk
-// past the budget gives up, it does not count the fold as changed. A change
-// only in the sharing of l and r is silent at the budget (compared by its
-// paths) and re-emits past it (compared as a graph).
-test('reduce 3-arg: the budget holds when the walk crosses it entering an array, a Map or a Set', () => {
+// counts as it enters an array, a typed array, a Map or a Set, so this one
+// crosses it there: the fold's last key, big, is one of those, and it takes
+// the count to exactly the budget, then one value past it. Before big the
+// fold counts 900110: its 4 keys, the 100 items of bulk and 100 times the
+// 9000 numbers of the one array that sits in bulk, then l and r, each
+// { n, kid } (2 keys) with kid { m } (1 key). An unrelated write stays silent
+// either way: the walk past the budget gives up, it does not count the fold
+// as changed. A change only in the sharing of l and r is silent at the
+// budget (compared by its paths) and re-emits past it (compared as a graph).
+test('reduce 3-arg: the budget holds when the walk crosses it entering an array, a typed array, a Map or a Set', () => {
   const BUDGET = 1_000_000
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const q = nums(9000)
   const kinds: [string, (n: number) => unknown][] = [
     ['an array', (n) => nums(n)],
+    ['a typed array', (n) => new Float64Array(n)],
     ['a Map', (n) => new Map(nums(n).map((i) => [i, i]))],
     ['a Set', (n) => new Set(nums(n))],
   ]
