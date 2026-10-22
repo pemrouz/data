@@ -628,8 +628,9 @@ test('reduce 3-arg: a Map keyed by objects re-emits when only the last value, or
 })
 
 // A Map that holds an object key is walked in insertion order, and that holds
-// for the entries with a primitive key before the first object key too.
-test('reduce 3-arg: a Map with primitive keys before an object key re-emits when only their order moves', () => {
+// for the entries with a primitive key before the first object key too. Those
+// keys are checked with Object.is, so a NaN key there matches itself.
+test('reduce 3-arg: a Map with primitive keys before an object key re-emits when only their order moves, and a NaN key there matches', () => {
   const rt = new Runtime()
   const K = { name: 'k' }
   const src = new SourceNode<any>(rt, { a: { first: 'a' } })
@@ -649,6 +650,20 @@ test('reduce 3-arg: a Map with primitive keys before an object key re-emits when
   src.write('a', ['first'], 'b') // 'a' and 'b' swap places, K stays last
   same(seen.length, 1, 're-emits')
   same([...(mixed.value() as Map<unknown, number>).keys()].slice(0, 2), ['b', 'a'])
+
+  const src2 = new SourceNode<any>(rt, { a: { n: 1 } })
+  const nan = reduce(
+    src2,
+    (_m: Map<unknown, number>, r: any) => new Map<unknown, number>([[NaN, 1], [K, r.n]]),
+    (m: Map<unknown, number>) => m,
+    () => new Map(),
+  )
+  conformScalar(nan)
+  const seen2 = nexts(nan)
+  src2.write('a', ['tag'], 'p') // a field the fold does not read
+  same(seen2.length, 0, 'the same entries in the same order: silent')
+  src2.write('a', ['n'], 2) // K's value changes
+  same(seen2.length, 1, 're-emits')
 })
 
 // The most common array fold: push a row's id, filter it out on remove.
