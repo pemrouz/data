@@ -1068,14 +1068,14 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object
 // about 2 to the power of 24 values and hand the fold to the walk that
 // compares it as a graph, so a change only in the sharing at the bottom of
 // the nest would re-emit. That pins it by count. (The shared object holds an
-// object, so the walk that compares a graph notes it: it does not note a flat
-// one.)
+// object that holds an object, so the walk that compares a graph notes it: it
+// does not note a small one.)
 test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an object key at each level, settles in linear time', () => {
   const kept = (acc: any) => acc
-  // At the bottom, l and r share one { n: 1, kid: { m: 1 } }, or r gets its own.
+  // At the bottom, l and r share one { n: 1, kid: { m: [1] } }, or r gets its own.
   const bottom = (r: any) => {
-    const c = { n: 1, kid: { m: 1 } }
-    return { l: c, r: r.share ? c : { n: 1, kid: { m: 1 } } }
+    const c = { n: 1, kid: { m: [1] } }
+    return { l: c, r: r.share ? c : { n: 1, kid: { m: [1] } } }
   }
   const arrays = (r: any) => {
     let x: any = bottom(r)
@@ -1301,7 +1301,8 @@ test('reduce 3-arg: an accumulator deeper than the stack still follows its chang
 // util.isDeepStrictEqual does. So a change only in which objects it shares is
 // silent, and value() keeps the old sharing until the next real change. This
 // pins the cheap path: the noted second walk would see the split (the shared
-// object holds an object, so it is not flat), and costs more. The shared
+// object holds an object that holds an object, so it is not small), and costs
+// more. The shared
 // object sits 90 levels down, so a first walk that gave up sooner fails here.
 // (Small: the first walk also gives up past a million counted values; see the
 // next test.)
@@ -1309,8 +1310,8 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
   const build = (r: any) => {
-    const c = { n: 1, kid: { m: 1 } }
-    let l: any = { x: c, y: r.share ? c : { n: r.n, kid: { m: 1 } } }
+    const c = { n: 1, kid: { m: [1] } }
+    let l: any = { x: c, y: r.share ? c : { n: r.n, kid: { m: [1] } } }
     for (let i = 0; i < 90; i++) l = { next: l }
     return l
   }
@@ -1339,8 +1340,9 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
 // and plain objects count too. The fold counts exactly the budget, then one
 // value more. At the budget, a change only in its sharing is silent (compared
 // by its paths). Past it, an unrelated write stays silent and that change
-// re-emits (compared as a graph: the shared object holds an object, so the
-// second walk notes it). A count that left out any one kind, or counted each
+// re-emits (compared as a graph: the shared object holds an object that holds
+// an object, so the second walk notes it). A count that left out any one kind,
+// or counted each
 // object once, would put both folds under the budget.
 test('reduce 3-arg: a fold that counts more than a million values is compared as a graph, and one that counts a million by its paths', () => {
   const BUDGET = 1_000_000
@@ -1349,8 +1351,8 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   // { bulk, m, s, extra, l, r }: its 6 keys, the K items of bulk, K times the
   // array's S items, 10 entries in m, 10 members in s, the items of extra, and
-  // 3 keys in each of l and r ({ n, kid } and kid's m).
-  const counted = (extra: number) => 6 + K + K * S + 10 + 10 + extra + 6
+  // 4 values in each of l and r ({ n, kid }, kid's m and m's one item).
+  const counted = (extra: number) => 6 + K + K * S + 10 + 10 + extra + 8
   for (const over of [0, 1]) {
     const extra = BUDGET - counted(0) + over
     const what = `${counted(extra)} values`
@@ -1358,14 +1360,14 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
     const src = new SourceNode<any>(rt, { a: { share: true } })
     const build = (r: any) => {
       const q = nums(S)
-      const c = { n: 1, kid: { m: 1 } }
+      const c = { n: 1, kid: { m: [1] } }
       return {
         bulk: Array.from({ length: K }, () => q),
         m: new Map(nums(10).map((i) => [i, i])),
         s: new Set(nums(10)),
         extra: nums(extra),
         l: c,
-        r: r.share ? c : { n: 1, kid: { m: 1 } },
+        r: r.share ? c : { n: 1, kid: { m: [1] } },
       }
     }
     const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
@@ -1392,9 +1394,10 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
 // counts as it enters an array, a typed array, a Map or a Set, so this one
 // crosses it there: the fold's last key, big, is one of those, and it takes
 // the count to exactly the budget, then one value past it. Before big the
-// fold counts 900110: its 4 keys, the 100 items of bulk and 100 times the
+// fold counts 900112: its 4 keys, the 100 items of bulk and 100 times the
 // 9000 numbers of the one array that sits in bulk, then l and r, each
-// { n, kid } (2 keys) with kid { m } (1 key). An unrelated write stays silent
+// { n, kid } (2 keys) with kid { m } (1 key) and m [1] (1 item). An unrelated
+// write stays silent
 // either way: the walk past the budget gives up, it does not count the fold
 // as changed. A change only in the sharing of l and r is silent at the
 // budget (compared by its paths) and re-emits past it (compared as a graph).
@@ -1410,12 +1413,12 @@ test('reduce 3-arg: the budget holds when the walk crosses it entering an array,
   ]
   for (const [kind, mk] of kinds) {
     for (const over of [0, 1]) {
-      const size = BUDGET - 900110 + over
-      const what = `${kind}, ${900110 + size} values`
+      const size = BUDGET - 900112 + over
+      const what = `${kind}, ${900112 + size} values`
       const big = mk(size)
       const build = (r: any) => {
-        const c = { n: 1, kid: { m: 1 } }
-        return { bulk: Array.from({ length: 100 }, () => q), l: c, r: r.share ? c : { n: 1, kid: { m: 1 } }, big }
+        const c = { n: 1, kid: { m: [1] } }
+        return { bulk: Array.from({ length: 100 }, () => q), l: c, r: r.share ? c : { n: 1, kid: { m: [1] } }, big }
       }
       const rt = new Runtime()
       const src = new SourceNode<any>(rt, { a: { share: true } })
@@ -1474,22 +1477,22 @@ test('reduce 3-arg: a Map of tasks that link the tasks they need settles in boun
 // they share one again. A note of pairs alone would call the first split the
 // same, and a note of the first clone's objects alone would also miss the
 // merge. A cyclic fold is compared as a graph, so each of these re-emits.
-// The shared object holds an object, so the walk notes it (it does not note
-// a flat one: see the test after the next).
+// The shared object holds an object that holds an object, so the walk notes
+// it (it does not note a small one: see the test after the next).
 test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two, or two that merge, re-emit', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
   const acc = reduce(
     src,
     (o: any, r: any) => {
-      o.y = r.share ? o.x : { n: r.n, kid: { m: 1 } }
+      o.y = r.share ? o.x : { n: r.n, kid: { m: [1] } }
       return o
     },
     (o: any) => o,
     () => {
       const o: any = {}
       o.self = o // first, so the first walk meets the cycle before x and y
-      o.x = { n: 1, kid: { m: 1 } }
+      o.x = { n: 1, kid: { m: [1] } }
       return o
     },
   )
@@ -1526,8 +1529,8 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
   const build = (r: any) => {
     const ring: any = { seat: 1 }
     ring.next = ring
-    const c = { n: 1, kid: { m: 1 } }
-    return { x: c, y: r.share ? c : { n: 1, kid: { m: 1 } }, ring }
+    const c = { n: 1, kid: { m: [1] } }
+    return { x: c, y: r.share ? c : { n: 1, kid: { m: [1] } }, ring }
   }
   const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
   const seen = nexts(acc)
@@ -1547,16 +1550,18 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
   ok(now().x === now().y)
 })
 
-// The second walk does not note a flat object: an array, a plain object, a
-// Map, a Set or a typed array of 16 values or fewer, none of them an object,
-// or a Date. Noting a million small objects cost 10 to 20 times what
-// comparing them cost. So on a fold compared as a graph, a change only in
-// which flat objects it shares is silent, as on a fold compared by its paths.
-// One value more, or a value that is an object, and the walk notes the
-// object, so the same split re-emits. The fold links to itself first, so the
-// first walk gives up and the second one compares it. The last case is a fold
-// past the budget instead, with no cycle.
-test('reduce 3-arg: a fold compared as a graph does not see which flat objects it shares', () => {
+// The second walk does not note a small object: an array, a plain object, a
+// Map, a Set or a typed array of 16 values or fewer, each of them that is an
+// object flat (16 values or fewer, none of them an object), or a Date. Noting
+// a million small objects cost 10 to 20 times what comparing them cost. So on
+// a fold compared as a graph, a change only in which small objects it shares
+// is silent, as on a fold compared by its paths. One value more, here or in a
+// value that is an object, or a value that holds an object that holds an
+// object, and the walk notes the object, so the same split re-emits. The fold
+// links to itself first, so the first walk gives up and the second one
+// compares it. The last cases are a fold past the budget instead, with no
+// cycle.
+test('reduce 3-arg: a fold compared as a graph does not see which small objects it shares', () => {
   const FLAT = 16
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const keyed = (n: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i]))
@@ -1578,12 +1583,26 @@ test('reduce 3-arg: a fold compared as a graph does not see which flat objects i
     ['a typed array of 16 items', () => new Float64Array(FLAT), 0, cyclic],
     ['a typed array of 17 items', () => new Float64Array(FLAT + 1), 1, cyclic],
     ['a Date', () => new Date(5), 0, cyclic],
-    ['an object that holds an object', () => ({ n: 1, kid: {} }), 1, cyclic],
-    ['an array that holds an array', () => [1, [2]], 1, cyclic],
-    ['a Map whose value is an object', () => new Map([['a', { n: 1 }]]), 1, cyclic],
-    ['a Map whose key is an object', () => new Map([[{ k: 1 }, 1]]), 1, cyclic],
-    ['a Set whose member is an object', () => new Set([{ n: 1 }]), 1, cyclic],
+    ['an object that holds a flat object', () => ({ n: 1, kid: {} }), 0, cyclic],
+    ['an array that holds a flat array', () => [1, [2]], 0, cyclic],
+    ['a Map whose value is a flat object', () => new Map([['a', { n: 1 }]]), 0, cyclic],
+    ['a Map whose key is a flat object', () => new Map([[{ k: 1 }, 1]]), 0, cyclic],
+    ['a Set whose member is a flat object', () => new Set([{ n: 1 }]), 0, cyclic],
+    ['an object of 16 flat objects', () => Object.fromEntries(nums(FLAT).map((i) => ['k' + i, { i }])), 0, cyclic],
+    ['an object of 17 flat objects', () => Object.fromEntries(nums(FLAT + 1).map((i) => ['k' + i, { i }])), 1, cyclic],
+    ['an object that holds an object of 16 keys', () => ({ kid: keyed(FLAT) }), 0, cyclic],
+    ['an object that holds an object of 17 keys', () => ({ kid: keyed(FLAT + 1) }), 1, cyclic],
+    ['an array that holds a typed array of 16 items', () => [new Float64Array(FLAT)], 0, cyclic],
+    ['an array that holds a typed array of 17 items', () => [new Float64Array(FLAT + 1)], 1, cyclic],
+    ['an array that holds a Set of 17 members', () => [new Set(nums(FLAT + 1))], 1, cyclic],
+    ['an object that holds an object that holds an object', () => ({ n: 1, kid: { m: {} } }), 1, cyclic],
+    ['an array that holds an array that holds an array', () => [1, [[2]]], 1, cyclic],
+    ['a Map whose value holds an object', () => new Map([['a', { n: [1] }]]), 1, cyclic],
+    ['a Map whose key holds an object', () => new Map([[{ k: [1] }, 1]]), 1, cyclic],
+    ['a Set whose member holds an object', () => new Set([{ n: [1] }]), 1, cyclic],
     ['past the budget, an object of one key', () => ({ n: 1 }), 0, past],
+    ['past the budget, an object that holds a flat object', () => ({ n: 1, kid: { m: 1 } }), 0, past],
+    ['past the budget, an object that holds an object that holds an object', () => ({ n: 1, kid: { m: [1] } }), 1, past],
   ]
   for (const [what, mk, emits, wrap] of cases) {
     const build = (r: any) => {
@@ -1598,6 +1617,51 @@ test('reduce 3-arg: a fold compared as a graph does not see which flat objects i
     same(seen.length, 0, `${what}: the same value: silent`)
     src.write('a', ['share'], false) // y gets its own copy: only the sharing changed
     same(seen.length, emits, `${what}: the split ${emits ? 're-emits' : 'is silent'}`)
+  }
+})
+
+// Past the budget, the second walk notes no small object, by count. Its note
+// is two Maps (one for each clone), so the number of Map.prototype.set calls
+// with an object key in one unrelated settle is twice the number of pairs it
+// notes (the runtime makes no such call in a settle: 0 under the budget).
+// Each fold below holds bulk (101 times one array of 10000 numbers, so it is
+// past the budget) and 1000 rows. The walk notes four pairs: the top object,
+// bulk, the one array in it (met 101 times), and rows. Rows of
+// { a, kid: { b } }, [i, [i]] or { id, tags: ['x', 'y'] } are small, so it
+// notes none of them: 8 sets. A row { a, kid: { b, kid: { c } } } holds an
+// object that holds an object, so it notes each row, but not the small kid
+// below it: 2008 sets. A walk that noted each object that holds an object
+// (the rule before this one) makes 2008 sets for the first three folds, and
+// 4008 for the last.
+test('reduce 3-arg: past the budget, the second walk notes no small object, by count', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const q = nums(10000)
+  const bulk = () => Array.from({ length: 101 }, () => q)
+  const folds: [string, () => unknown, number][] = [
+    ['under the budget', () => ({ rows: nums(1000).map((i) => ({ a: i, kid: { b: i } })) }), 0],
+    ['1000 { a, kid: { b } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i } })) }), 8],
+    ['1000 [i, [i]]', () => ({ bulk: bulk(), rows: nums(1000).map((i) => [i, [i]]) }), 8],
+    ['a Map of 1000 { id, tags }', () => ({ bulk: bulk(), rows: new Map(nums(1000).map((i) => ['r' + i, { id: i, tags: ['x', 'y'] }])) }), 8],
+    ['1000 { a, kid: { b, kid: { c } } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i, kid: { c: i } } })) }), 2008],
+  ]
+  const set = Map.prototype.set
+  for (const [what, build, sets] of folds) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 1 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    let n = 0
+    Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+      if (typeof k === 'object' && k !== null) n++
+      return set.call(this, k, v)
+    }
+    try {
+      src.write('a', ['tag'], 1) // a field the fold does not read
+    } finally {
+      Map.prototype.set = set
+    }
+    same(seen.length, 0, `${what}: the same value: silent`)
+    same(n, sets, `${what}: Map.prototype.set calls with an object key`)
   }
 })
 
@@ -1634,14 +1698,14 @@ function graphCases(cases: [string, (v: number) => unknown, number][]) {
   }
 }
 
-// The second walk compares a flat object in full each time it meets one, and
-// never counts one as equal unseen. So a change inside a flat array, plain
+// The second walk compares a small object in full each time it meets one,
+// and never counts one as equal unseen. So a change inside a flat array, plain
 // object, Map, Set, typed array or Date re-emits on a fold it compares, and
-// so does a 0 that turns -0 in each, and a change on either path to a shared
-// flat object. (Review 7 found that a second walk that took a flat Map, Set,
-// typed array, Date or array as equal, or a viewEq that did, passed the whole
-// suite.)
-test('reduce 3-arg: on a fold compared as a graph, a change inside a flat object re-emits', () => {
+// so does a 0 that turns -0 in each, a change on either path to a shared flat
+// object, and the same inside a small object, which holds flat ones. (Review
+// 7 found that a second walk that took a flat Map, Set, typed array, Date or
+// array as equal, or a viewEq that did, passed the whole suite.)
+test('reduce 3-arg: on a fold compared as a graph, a change inside a flat or a small object re-emits', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const keyed = (n: number, last: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i === n - 1 ? last : i]))
   graphCases([
@@ -1677,17 +1741,30 @@ test('reduce 3-arg: on a fold compared as a graph, a change inside a flat object
     ['a Set of flat objects: a member changes', (v) => new Set([{ a: 1 }, { a: v }]), 1],
     ['a flat array becomes one that holds an array', (v) => ({ x: v ? [1, [2]] : [1, 2] }), 1],
     ['a shared array that holds an array: one path gets a flat one', (v) => { const c = [1, [2]]; return { x: c, y: v ? [1, 2] : c } }, 1],
+    ['a small object: an item of its flat array changes', (v) => ({ id: 1, tags: ['x', v ? 'z' : 'y'] }), 1],
+    ['a small object: 0 turns -0 in its flat object', (v) => ({ a: 1, kid: { b: v ? -0 : 0 } }), 1],
+    ['a small object: an undefined value moves key in its flat object', (v) => ({ kid: v ? { y: undefined } : { x: undefined } }), 1],
+    ['a small object: a hole of its flat array takes an undefined', (v) => { const h: any[] = [1, , 3]; if (v) h[1] = undefined; return { h } }, 1],
+    ['a small object: its flat Date moves', (v) => ({ at: new Date(1000 + v) }), 1],
+    ['a small array: 0 turns -0 in its flat typed array', (v) => [1, new Float64Array([v ? -0 : 0])], 1],
+    ['a small Map: a value of its flat Map changes', (v) => new Map([['a', new Map([['b', v]])]]), 1],
+    ['a small Set: an item of its flat array changes', (v) => new Set([[1, v]]), 1],
+    ['a shared small object: the second path changes inside', (v) => { const c = { id: 1, tags: ['x'] }; return { x: c, y: v ? { id: 1, tags: ['z'] } : c } }, 1],
+    ['a shared small object: the first path changes inside', (v) => { const c = { id: 1, tags: ['x'] }; return { x: v ? { id: 1, tags: ['z'] } : c, y: c } }, 1],
+    ['a small object becomes one that holds an object that holds an object', (v) => ({ x: v ? { k: { m: [1] } } : { k: { m: 1 } } }), 1],
   ])
 })
 
 // A ring of one-key objects or of one-slot arrays: each node holds the next,
-// so none of them is flat, the second walk notes them, and the walk ends. A
-// noted walk that skipped an object's first key or an array's first slot when
-// it asked whether to note one would follow such a ring until the stack
-// overflows, and so count an unchanged fold as changed on every settle. The
-// same holds for a shared object whose object sits at its first key or slot:
-// the walk notes it, so its split re-emits. A shared { a: null } holds no
-// object (null is not one), so it is flat, and its split is silent.
+// which holds another, so none of them is small, the second walk notes them,
+// and the walk ends. A noted walk that skipped an object's first key or an
+// array's first slot when it asked whether to note one would follow such a
+// ring until the stack overflows, and so count an unchanged fold as changed
+// on every settle. The same holds for a shared object whose object that holds
+// an object sits at its first key, slot or entry: the walk notes it, so its
+// split re-emits. A shared small { kid, n } or [[2], 1] is not noted, so its
+// split is silent. A shared { a: null } holds no object (null is not one), so
+// it is flat, and its split is silent too, and so is { a: { b: null } }'s.
 test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or one-slot arrays, and a shared object whose object comes first', () => {
   graphCases([
     ['a ring of one-key objects, unchanged', () => { const a: any = {}; a.next = { next: a }; return a }, 0],
@@ -1695,37 +1772,51 @@ test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or 
     ['a ring of one-key objects grows by an equal node', (v) => { const a: any = {}; a.next = v ? { next: a } : a; return a }, 1],
     ['a ring of one-slot arrays grows by an equal node', (v) => { const a: any[] = []; a[0] = v ? [a] : a; return a }, 1],
     ['a ring of { s, next } grows by an equal node', (v) => { const a: any = { s: 1 }; a.next = v ? { s: 1, next: a } : a; return a }, 1],
-    ['a shared { kid, n } splits', (v) => { const c = { kid: { m: 1 }, n: 1 }; return { x: c, y: v ? { kid: { m: 1 }, n: 1 } : c } }, 1],
-    ['a shared [[2], 1] splits', (v) => { const c = [[2], 1]; return { x: c, y: v ? [[2], 1] : c } }, 1],
+    ['a shared { kid: { m: [1] }, n } splits', (v) => { const c = { kid: { m: [1] }, n: 1 }; return { x: c, y: v ? { kid: { m: [1] }, n: 1 } : c } }, 1],
+    ['a shared [[[2]], 1] splits', (v) => { const c = [[[2]], 1]; return { x: c, y: v ? [[[2]], 1] : c } }, 1],
+    ['a shared Map whose first value holds an object splits', (v) => { const mk = () => new Map<string, any>([['a', { m: [1] }], ['b', 1]]); const c = mk(); return { x: c, y: v ? mk() : c } }, 1],
+    ['a shared Set whose first member holds an object splits', (v) => { const mk = () => new Set<any>([{ m: [1] }, 1]); const c = mk(); return { x: c, y: v ? mk() : c } }, 1],
+    ['a shared small { kid: { m }, n } splits', (v) => { const c = { kid: { m: 1 }, n: 1 }; return { x: c, y: v ? { kid: { m: 1 }, n: 1 } : c } }, 0],
+    ['a shared small [[2], 1] splits', (v) => { const c = [[2], 1]; return { x: c, y: v ? [[2], 1] : c } }, 0],
     ['a shared { a: null } splits', (v) => { const c = { a: null }; return { x: c, y: v ? { a: null } : c } }, 0],
+    ['a shared { a: { b: null } } splits', (v) => { const c = { a: { b: null } }; return { x: c, y: v ? { a: { b: null } } : c } }, 0],
   ])
 })
 
-// The second walk looks in its note before it asks whether an object is flat.
-// To ask, it runs a for-in, which can stop after 17 keys, but which first
-// lists every key of an object as big as this one (10000 keys): about 1 ms.
-// So here a big object that 2000 paths lead to is looked up 1999 times, not
-// listed 2000 times. The fold links to itself, so it is compared as a graph.
+// The second walk looks in its note before it lists an object's keys. Listing
+// the keys of an object as big as this one (10000 keys) costs about as much as
+// comparing it. Here 2000 paths lead to one big object: the walk looks it up
+// 1999 times, and does not list it 2000 times. Then 2000 small rows each hold
+// that object: to tell whether a row is small, the walk asks whether the big
+// object is flat, and it looks in its note first there too, so it lists the
+// big object's keys once, not once for each row. The fold links to itself,
+// so it is compared as a graph.
 test('reduce 3-arg: on a fold compared as a graph, a big object that many paths reach is compared once', () => {
   const big = Object.fromEntries(Array.from({ length: 10000 }, (_, i) => ['k' + i, i]))
-  const build = (r: any) => {
-    const top: any = { n: r.n }
-    top.self = top
-    top.rows = Array.from({ length: 2000 }, () => big)
-    return top
+  const kinds: [string, () => unknown][] = [
+    ['2000 paths', () => big],
+    ['2000 rows that hold it', () => ({ big })],
+  ]
+  for (const [what, row] of kinds) {
+    const build = (r: any) => {
+      const top: any = { n: r.n }
+      top.self = top
+      top.rows = Array.from({ length: 2000 }, row)
+      return top
+    }
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 1 } })
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ n: 1 }))
+    const seen = nexts(acc)
+    src.write('a', ['tag'], 'p') // warm
+    const t0 = performance.now()
+    src.write('a', ['tag'], 'q') // a field the fold does not read
+    const ms = performance.now() - t0
+    ok(ms < 200, `${what}: an unchanged settle took ${ms.toFixed(1)} ms`)
+    same(seen.length, 0, `${what}: the same value: silent`)
+    src.write('a', ['n'], 2)
+    same(seen.length, 1, `${what}: re-emits`)
   }
-  const rt = new Runtime()
-  const src = new SourceNode<any>(rt, { a: { n: 1 } })
-  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ n: 1 }))
-  const seen = nexts(acc)
-  src.write('a', ['tag'], 'p') // warm
-  const t0 = performance.now()
-  src.write('a', ['tag'], 'q') // a field the fold does not read
-  const ms = performance.now() - t0
-  ok(ms < 200, `an unchanged settle took ${ms.toFixed(1)} ms`)
-  same(seen.length, 0, 'the same value: silent')
-  src.write('a', ['n'], 2)
-  same(seen.length, 1, 're-emits')
 })
 
 // The second walk notes the top pair too. Here the top object links to

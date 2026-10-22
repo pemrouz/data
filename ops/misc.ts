@@ -326,19 +326,20 @@ function assertPlainInit(init: unknown): void {
 // item, own key, entry or member, once for each path to it), and sameClone
 // walks again. The second walk pairs each object of either clone with the one
 // object of the other clone it is first compared with, and notes the pair,
-// unless the object is flat: FLAT (16) values or fewer, none of them an
-// object (see FLAT). Meeting a noted pair again counts as equal, and meeting
-// one of the two with another partner counts as changed. A flat object is
-// compared in full each time the walk meets it. So when the second walk says
-// the same, its notes match each object of one clone that is not flat with
-// exactly one object of the other, link for link, and each flat object reads
-// the same on every path to it: the two clones are the same graph with the
-// same contents, except that the walk does not see which flat objects are
-// shared. A pair met again while its first comparison is still running cannot
-// hide a difference: any difference anywhere makes the whole answer false,
-// because every function below returns false as soon as one inner comparison
-// does. A cycle runs through objects that each hold the next one, so none of
-// them is flat, and the walk ends. So an unchanged cyclic fold stays silent,
+// unless the object is small: FLAT (16) values or fewer, none of them an
+// object that holds an object or more than FLAT values (see FLAT). Meeting a
+// noted pair again counts as equal, and meeting one of the two with another
+// partner counts as changed. A small object is compared in full each time the
+// walk meets it. So when the second walk says the same, its notes match each
+// object of one clone that is not small with exactly one object of the other,
+// link for link, and each small object reads the same on every path to it:
+// the two clones are the same graph with the same contents, except that the
+// walk does not see which small objects are shared. A pair met again while
+// its first comparison is still running cannot hide a difference: any
+// difference anywhere makes the whole answer false, because every function
+// below returns false as soon as one inner comparison does. Each object on a
+// cycle holds the next one, which holds another, so none of them is small,
+// and the walk ends. So an unchanged cyclic fold stays silent,
 // and a ring of one node that becomes a ring of two equal nodes re-emits,
 // though every path reads the same. A fold with a cycle, more than DEEP
 // levels deep, or counting more than BUDGET values, is compared as a graph,
@@ -351,7 +352,7 @@ function assertPlainInit(init: unknown): void {
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
-// its paths shares, which flat objects a fold compared as a graph shares, a
+// its paths shares, which small objects a fold compared as a graph shares, a
 // typed array's offset and the bytes outside its view, which typed arrays
 // share one buffer, and the items of a typed array on a SharedArrayBuffer.
 //
@@ -368,10 +369,10 @@ function assertPlainInit(init: unknown): void {
 // of 10000 numbers that links to itself costs about 100 times the same Map
 // with no link. BUDGET bounds these repeats: once the first walk has counted
 // BUDGET values (about 0.1 s of work here), the noted walk takes over, and it
-// goes into each object that is not flat once. A fold that counts more than
+// goes into each object that is not small once. A fold that counts more than
 // BUDGET pays for that wasted first walk and then for the noted walk, which
 // looks in its note for each object it meets and notes the ones that are not
-// flat. Just past BUDGET, on arrays, Sets and Maps of small objects or of
+// small. Just past BUDGET, on arrays, Sets and Maps of small objects or of
 // small arrays and on a plain object of a million keys, the cut-off alone
 // costs 1.6 to 4.3 times what it would with no budget (1.8 to 3.1 times in one
 // process), and 1.2 to 2.0 times at twice BUDGET. A whole settle, where
@@ -408,7 +409,7 @@ const BUDGET = 1_000_000
 // of one object measured a little cheaper to write than a module `let`.
 const budget = { left: 0 }
 const GIVE_UP = Symbol('deepEq: the first walk gives up')
-// On the second walk, each object of either clone that is not flat (see FLAT)
+// On the second walk, each object of either clone that is not small (see FLAT)
 // and the one object of the other clone it was first compared with: ab for
 // the first clone's objects, ba for the second's.
 type Seen = { ab: Map<object, object>; ba: Map<object, object> }
@@ -468,8 +469,9 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   if (ka.length !== kb.length) return false
   if (seen === null) {
     if ((budget.left -= ka.length) < 0) throw GIVE_UP
-  } else if (ka.length > FLAT || holdsObject(a, ka)) {
-    // The second walk notes a plain object here, once it has its keys (see FLAT).
+  } else if (ka.length > FLAT || holdsDeep(a, ka, seen)) {
+    // The second walk notes a plain object here, once it has its keys, unless
+    // it is small (see FLAT).
     seen.ab.set(a, b)
     seen.ba.set(b, a)
   }
@@ -527,7 +529,7 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // with a note. On that walk: true when this pair was met before (it counts as
 // equal), false when one of the two was met with another partner (the shape
 // changed), and undefined when both are new, to compare in full. A new pair
-// is noted unless a is flat (see FLAT): here when a is an array, a Map, a Set
+// is noted unless a is small (see FLAT): here when a is an array, a Map, a Set
 // or a typed array, and in deepEq when a is a plain object. The note is
 // looked in first, so a noted object met again costs two lookups, however
 // big it is.
@@ -536,7 +538,7 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
   const pa = seen.ab.get(a)
   const pb = seen.ba.get(b)
   if (pa === undefined && pb === undefined) {
-    if (noteNow(a)) {
+    if (noteNow(a, seen)) {
       seen.ab.set(a, b)
       seen.ba.set(b, a)
     }
@@ -546,56 +548,105 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
   return pa === b
 }
 
-// The most values a flat object holds. A flat object holds FLAT values or
+// The most values a small object holds. A flat object holds FLAT values or
 // fewer, and none of them is an object: an array of FLAT slots, a plain object
 // of FLAT own keys, a Map of FLAT entries, a Set of FLAT members or a typed
 // array of FLAT items, or fewer, or any other kind (a Date, a RegExp, ...),
-// whose contents the cut-off does not walk into. The second walk does not
-// note a flat object, because a note costs 10 to 20 times what comparing a
-// small object costs (two Maps that grow to a million objects each), and a
-// big fold is mostly small objects. That is safe:
-// - comparing a flat object never walks into another object, so a flat
-//   object cannot lead into a cycle, and the walk still ends;
-// - only the top and the objects the walk notes, which it goes into once each,
-//   lead to a flat object, so it is compared at most once for each of their
-//   values, and a repeat stays bounded;
-// - when two objects are equal, both are flat or neither is (the walk compares
-//   their sizes and every value), so the walk looks at a only.
-// What it gives up: on a fold compared as a graph, a change only in which flat
-// objects are shared is not seen, as on a fold compared by its paths.
+// whose contents the cut-off does not walk into. A small object holds FLAT
+// values or fewer, and each of them that is an object is flat: a row
+// { id, tags: ['x', 'y'] }, a pair [i, [i]]. A flat object is small too. The
+// second walk does not note a small object, because a note costs 10 to 20
+// times what comparing a small object costs (two Maps that grow to a million
+// objects each), and a big fold is mostly small objects. That is safe:
+// - comparing a small object walks into flat objects only, and comparing a
+//   flat object walks into no object. An object on a cycle holds the next
+//   object of the cycle, which holds the one after it, so it is not small:
+//   the walk notes every object on a cycle, and it still ends. It goes into
+//   each noted object once, and below one it meets at most two levels of
+//   objects it does not note. (It steps through both clones at once, so when
+//   a is small and b is not, it stops within those two levels too, at a
+//   difference.)
+// - an object that holds a small object that is not flat is not small
+//   itself. So only the top and the objects the walk notes, which it goes
+//   into once each, lead to a small object that is not flat, and each value
+//   of theirs leads the walk to at most FLAT + FLAT * FLAT values (272) that
+//   it compares again on each path to them. A repeat stays bounded.
+// - when the walk says the same, each pair it compared holds the same values
+//   in the same places (any difference makes the whole answer false), so two
+//   objects it paired are both flat or neither, and both small or neither.
+//   So the walk asks a alone whether to note a pair.
+// What it gives up: on a fold compared as a graph, a change only in which
+// small objects are shared is not seen, as on a fold compared by its paths.
+// To tell whether a plain object that a holds is flat, the walk looks in its
+// note first (a noted object is not flat), so a big plain object that many
+// objects of a few values each hold has its keys listed once, not once for
+// each of them.
 const FLAT = 16
 
 // Whether metBefore notes a new pair now: when a is an array, a Map, a Set or
-// a typed array that is not flat. A plain object is left to deepEq, since only
+// a typed array that is not small. A plain object is left to deepEq, since only
 // its keys tell, and a listing of the keys of a big one costs as much as
 // comparing it. Any other kind is flat.
-function noteNow(a: object): boolean {
+function noteNow(a: object, seen: Seen): boolean {
   if (Array.isArray(a)) {
     if (a.length > FLAT) return true
-    for (let i = 0; i < a.length; i++) {
-      const x = a[i]
-      if (typeof x === 'object' && x !== null) return true
-    }
+    for (let i = 0; i < a.length; i++) if (!flatValue(a[i], seen)) return true
     return false
   }
-  return Object.getPrototypeOf(a) !== Object.prototype && noteKind(a)
+  return Object.getPrototypeOf(a) !== Object.prototype && noteKind(a, seen)
 }
 
 // noteNow for any kind but an array or a plain object: apart, so that noteNow
 // stays small enough for V8 to inline.
-function noteKind(a: object): boolean {
+function noteKind(a: object, seen: Seen): boolean {
   const proto = Object.getPrototypeOf(a)
   if (proto === Map.prototype) {
     if ((a as Map<unknown, unknown>).size > FLAT) return true
-    for (const [k, v] of a as Map<unknown, unknown>) if (isObject(k) || isObject(v)) return true
+    for (const [k, v] of a as Map<unknown, unknown>) if (!flatValue(k, seen) || !flatValue(v, seen)) return true
     return false
   }
   if (proto === Set.prototype) {
     if ((a as Set<unknown>).size > FLAT) return true
-    for (const v of a as Set<unknown>) if (isObject(v)) return true
+    for (const v of a as Set<unknown>) if (!flatValue(v, seen)) return true
     return false
   }
   return ArrayBuffer.isView(a) && !(a instanceof DataView) && (a as Float64Array).length > FLAT
+}
+
+// Whether a plain object holds, among the values of its keys ka, an object
+// that is not flat.
+function holdsDeep(a: object, ka: string[], seen: Seen): boolean {
+  for (let i = 0; i < ka.length; i++) if (!flatValue((a as any)[ka[i]], seen)) return true
+  return false
+}
+
+// Whether x is not an object, or a flat one (see FLAT). x is a value of the
+// first clone. A noted object is not flat, so a plain object is looked up
+// before its keys are listed.
+function flatValue(x: unknown, seen: Seen): boolean {
+  if (typeof x !== 'object' || x === null) return true
+  if (Array.isArray(x)) {
+    if (x.length > FLAT) return false
+    for (let i = 0; i < x.length; i++) if (isObject(x[i])) return false
+    return true
+  }
+  const proto = Object.getPrototypeOf(x)
+  if (proto === Object.prototype) {
+    if (seen.ab.has(x)) return false
+    const kx = Object.keys(x)
+    return kx.length <= FLAT && !holdsObject(x, kx)
+  }
+  if (proto === Map.prototype) {
+    if ((x as Map<unknown, unknown>).size > FLAT) return false
+    for (const [k, v] of x as Map<unknown, unknown>) if (isObject(k) || isObject(v)) return false
+    return true
+  }
+  if (proto === Set.prototype) {
+    if ((x as Set<unknown>).size > FLAT) return false
+    for (const v of x as Set<unknown>) if (isObject(v)) return false
+    return true
+  }
+  return !(ArrayBuffer.isView(x) && !(x instanceof DataView) && (x as Float64Array).length > FLAT)
 }
 
 // Whether a plain object holds an object among the values of its keys ka.
