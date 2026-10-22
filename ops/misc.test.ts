@@ -1235,14 +1235,16 @@ test('reduce 3-arg: an accumulator deeper than the stack still follows its chang
   same(bottom(deep.value() as Link).get('n'), 6)
 })
 
-// A fold with no cycle, less than DEEP (100) levels deep, is answered by the
-// first walk, which keeps no note: it compares what every path reads, as
+// A small fold with no cycle, less than DEEP (100) levels deep, is answered by
+// the first walk, which keeps no note: it compares what every path reads, as
 // util.isDeepStrictEqual does. So a change only in which objects it shares is
 // silent, and value() keeps the old sharing until the next real change. This
 // pins the cheap path: the noted second walk would see the split, and costs
 // about 1.5 times as much on an object of 100 small objects. The shared
 // object sits 90 levels down, so a first walk that gave up sooner fails here.
-test('reduce 3-arg: a fold with no cycle, under 100 levels deep, is compared by its paths: a change only in its sharing is silent', () => {
+// (Small: the first walk also gives up past a million counted values; see the
+// next test.)
+test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compared by its paths: a change only in its sharing is silent', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
   const build = (r: any) => {
@@ -1265,6 +1267,102 @@ test('reduce 3-arg: a fold with no cycle, under 100 levels deep, is compared by 
   src.write('a', ['n'], 2) // y is { n: 2 } now
   same(seen.length, 1, 're-emits')
   same([bottom().x.n, bottom().y.n], [1, 2])
+})
+
+// The first walk also gives up once it has counted more than a million values
+// (BUDGET in misc.ts), and the noted second walk takes over, so a fold that
+// big is compared as a graph. The walk counts the items of an array, the own
+// keys of an object, the entries of a Map and the members of a Set, as it
+// enters each one, and again on each path it meets one by. Here one array of
+// 9000 numbers sits 100 times in bulk, so it counts 900000, and a Map, a Set
+// and plain objects count too. The fold counts exactly the budget, then one
+// value more. At the budget, a change only in its sharing is silent (compared
+// by its paths). Past it, an unrelated write stays silent and that change
+// re-emits (compared as a graph). A count that left out any one kind, or
+// counted each object once, would put both folds under the budget.
+test('reduce 3-arg: a fold that counts more than a million values is compared as a graph, and one that counts a million by its paths', () => {
+  const BUDGET = 1_000_000
+  const K = 100 // how many times one array sits in bulk
+  const S = 9000 // how many numbers it holds
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  // { bulk, m, s, extra, l, r }: its 6 keys, the K items of bulk, K times the
+  // array's S items, 10 entries in m, 10 members in s, the items of extra, and
+  // 1 key in each of l and r.
+  const counted = (extra: number) => 6 + K + K * S + 10 + 10 + extra + 2
+  for (const over of [0, 1]) {
+    const extra = BUDGET - counted(0) + over
+    const what = `${counted(extra)} values`
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { share: true } })
+    const build = (r: any) => {
+      const q = nums(S)
+      const c = { n: 1 }
+      return {
+        bulk: Array.from({ length: K }, () => q),
+        m: new Map(nums(10).map((i) => [i, i])),
+        s: new Set(nums(10)),
+        extra: nums(extra),
+        l: c,
+        r: r.share ? c : { n: 1 },
+      }
+    }
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
+    const seen = nexts(acc)
+    const now = () => acc.value() as any
+    ok(now().bulk[0] === now().bulk[K - 1], 'the clone keeps one array')
+    if (over) {
+      // Past the budget the fold is not counted as changed: the noted walk compares it.
+      src.write('a', ['tag'], 'p') // a field the fold does not read
+      same(seen.length, 0, `${what}: the same value: silent`)
+    }
+    src.write('a', ['share'], false) // r gets its own { n: 1 }: only the sharing changed
+    if (over) {
+      same(seen.length, 1, `${what}: compared as a graph, the split re-emits`)
+      ok(now().l !== now().r)
+    } else {
+      same(seen.length, 0, `${what}: compared by its paths, the split is silent`)
+      ok(now().l === now().r, 'value() keeps the old sharing')
+    }
+  }
+})
+
+// A Map of tasks, where each task links the two tasks it needs (task i needs
+// tasks i-1 and i-2). It has no cycle and is under 100 levels deep, but the
+// first walk keeps no note, so it meets a task once for each path to it, and
+// the paths grow like 1.6 to the power of the number of tasks. Without the
+// budget, an unchanged settle of these 34 tasks took about 11 s here (the old
+// cut-off never looked inside a Map). With it, the first walk stops after a
+// million counted values, 0.1 to 0.2 s here, and the noted walk meets each
+// task once. The bound leaves five to ten times that, for a box that swings
+// two to three times.
+test('reduce 3-arg: a Map of tasks that link the tasks they need settles in bounded time', () => {
+  const N = 34
+  const rt = new Runtime()
+  const rows: Record<string, any> = {}
+  for (let i = 0; i < N; i++) {
+    const needs = [i - 1, i - 2].filter((j) => j >= 0).map((j) => 't' + j)
+    rows['t' + i] = { id: 't' + i, done: false, needs }
+  }
+  const src = new SourceNode<any>(rt, rows)
+  const add = (m: Map<string, any>, r: any) => {
+    let t = m.get(r.id)
+    if (!t) m.set(r.id, (t = { id: r.id }))
+    t.done = r.done
+    t.deps = r.needs.map((d: string) => m.get(d))
+    return m
+  }
+  const tasks = reduce(src, add, (m: Map<string, any>) => m, () => new Map())
+  const seen = nexts(tasks)
+  src.write('t3', ['note'], 'warm') // a field the fold does not read
+  const t0 = performance.now()
+  src.write('t3', ['note'], 'again')
+  const ms = performance.now() - t0
+  ok(ms < 1000, `an unchanged settle of ${N} tasks took ${ms.toFixed(1)} ms`)
+  same(seen.length, 0, 'the same tasks: silent')
+
+  src.write('t3', ['done'], true)
+  same(seen.length, 1, 're-emits')
+  ok((tasks.value() as Map<string, any>).get('t4').deps[0].done === true)
 })
 
 // The second walk pairs each object of one clone with one object of the

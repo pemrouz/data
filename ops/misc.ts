@@ -317,21 +317,24 @@ function assertPlainInit(init: unknown): void {
 // { l: c1, r: c2 }, with c1 and c2 equal to c, read the same on every path.
 //
 // A clone keeps a cycle (a tree whose nodes link back to their parent), and the
-// first walk would follow it until the stack overflows. So it gives up once it
-// is more than DEEP levels down, and sameClone walks again. The second walk
-// pairs each object of either clone with the one object of the other clone it
-// is first compared with. Meeting that pair again counts as equal, and meeting
-// one of the two with another partner counts as changed. So when the second
-// walk says the same, its pairs match each object of one clone with exactly
-// one object of the other, link for link: the two clones are the same graph
-// with the same contents. A pair met again while its first comparison is
-// still running cannot hide a difference: any difference anywhere makes the
-// whole answer false, because every function below returns false as soon as
-// one inner comparison does. So a cycle ends, an unchanged cyclic fold stays
-// silent, and a ring of one node that becomes a ring of two equal nodes
-// re-emits, though every path reads the same. A fold with a cycle, or more
-// than DEEP levels deep, is compared as a graph, then, and any other fold by
-// its paths.
+// first walk would follow it until the stack overflows. A clone also keeps a
+// shared object, and the first walk meets it once for each path to it, so the
+// paths can grow as 2 to the power of the depth. So it gives up once it is more
+// than DEEP levels down, or once it has counted more than BUDGET values (each
+// item, own key, entry or member, once for each path to it), and sameClone
+// walks again. The second walk pairs each object of either clone with the one
+// object of the other clone it is first compared with. Meeting that pair again
+// counts as equal, and meeting one of the two with another partner counts as
+// changed. So when the second walk says the same, its pairs match each object
+// of one clone with exactly one object of the other, link for link: the two
+// clones are the same graph with the same contents. A pair met again while its
+// first comparison is still running cannot hide a difference: any difference
+// anywhere makes the whole answer false, because every function below returns
+// false as soon as one inner comparison does. So a cycle ends, an unchanged
+// cyclic fold stays silent, and a ring of one node that becomes a ring of two
+// equal nodes re-emits, though every path reads the same. A fold with a cycle,
+// more than DEEP levels deep, or counting more than BUDGET values, is compared
+// as a graph, then, and any other fold by its paths.
 //
 // A clone can also be deeper than any walk here can follow: structuredClone
 // copies a chain of 4800 nested Maps, while the walk overflows the stack
@@ -344,22 +347,24 @@ function assertPlainInit(init: unknown): void {
 // and the items of a typed array on a SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
-// levels deep, each item and entry is compared once. On a deeper one, the
-// second walk compares again all that the first walk compared before it gave
-// up, so each is compared at most twice. The first walk keeps no note, so it
-// pays again for every path to an object it has met: a shared object is
-// compared once for each path to it, and a fold that links one object twice
-// at each level costs 2 to the power of its depth. On a cycle it goes round
-// until it is DEEP levels down, comparing everything before the back link at
-// each turn: a Map of 10000 numbers that links to itself costs about 100
-// times the same Map with no link. A budget of compared values, past which
-// the second walk takes over, would end both costs. But a large fold with no
-// cycle would then be compared by the noted walk, and the note is what costs:
-// on its own, the noted walk measured 2.5 to 3 times the first walk on a Map
-// of 10000 or of 100000 small objects (about 1.5 times on an object of 100
-// small objects). Where the budget runs out late, as on a Map of 100 Maps
-// of 100 numbers, the first walk's wasted work adds about 1 time more. So
-// the first walk is bounded by its depth only.
+// levels deep and BUDGET values, each item and entry is compared once. On a
+// deeper or a bigger one, the second walk compares again all that the first
+// walk compared before it gave up, so each is compared at most twice. The
+// first walk keeps no note, so it pays again for every path to an object it
+// has met: a shared object is compared once for each path to it, so a fold
+// that links one object twice at each level costs 2 to the power of its depth,
+// and a Map of tasks that each link the two tasks before them costs about 1.6
+// to the power of their number. On a cycle it goes round until it is DEEP
+// levels down, comparing everything before the back link at each turn: a Map
+// of 10000 numbers that links to itself costs about 100 times the same Map
+// with no link. BUDGET bounds these repeats: once the first walk has counted
+// BUDGET values (about 0.1 s of work here), the noted walk takes over, and it
+// meets each object once. A fold that counts more than BUDGET pays for that
+// wasted first walk and then for the noted walk, whose note costs 2.5 to 3
+// times the first walk on a Map of small objects (about 1.5 times on an object
+// of 100 small objects). Just past BUDGET, on a Map of 340000 or 400000
+// { sum, n }, the cut-off costs 2.7 to 3.8 times as much, and a whole settle,
+// where structuredClone takes most of the time, 1.3 to 1.5 times.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
@@ -375,7 +380,18 @@ function assertPlainInit(init: unknown): void {
 // How many levels the first walk goes down before it gives up. A fold is
 // rarely more than a few levels deep, and a stack of DEEP levels is small.
 const DEEP = 100
-const TOO_DEEP = Symbol('deepEq: deeper than DEEP')
+// How many values the first walk counts before it gives up too. It counts the
+// items of an array (every slot of a sparse one, since the walk steps over
+// each slot), the own keys of an object, the entries of a Map and the members
+// of a Set, as it enters each one, and again on each path it meets one by.
+// That is the walk's work, and a repeat is what makes it grow. Every fold with
+// no cycle this was measured on counts less: the biggest, a Map of 300000
+// numbers or of 100000 { sum, n }, counts 300000.
+const BUDGET = 1_000_000
+// What the first walk has left of BUDGET (only the first walk counts). A field
+// of one object measured a little cheaper to write than a module `let`.
+const budget = { left: 0 }
+const GIVE_UP = Symbol('deepEq: the first walk gives up')
 // On the second walk, each object of either clone and the one object of the
 // other clone it was first compared with: ab for the first clone's objects, ba
 // for the second's.
@@ -388,9 +404,10 @@ type Seen = { ab: Map<object, object>; ba: Map<object, object> }
 function sameClone(a: unknown, b: unknown): boolean {
   try {
     try {
+      budget.left = BUDGET
       return deepEq(a, b, 0, null)
     } catch (e) {
-      if (e !== TOO_DEEP) throw e
+      if (e !== GIVE_UP) throw e
     }
     return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map() })
   } catch (e) {
@@ -413,6 +430,7 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     const aa = a as unknown[]
     const bb = b as unknown[]
     if (aa.length !== bb.length) return false
+    if (seen === null && (budget.left -= aa.length) < 0) throw GIVE_UP
     for (let i = 0; i < aa.length; i++) {
       const x = aa[i]
       if (x === undefined) {
@@ -430,7 +448,19 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
-  if (ka.length === 0) return noKeysEq(a, b, depth, seen)
+  if (seen === null && (budget.left -= ka.length) < 0) throw GIVE_UP
+  if (ka.length === 0) {
+    // The first walk counts a Map's entries and a Set's members here, not in
+    // the functions below. V8 inlines noKeysEq and mapEq into deepEq only while
+    // they stay small (mapEq is 441 of the 460 bytes of bytecode it inlines),
+    // and a count in either made each level of nested Maps pay one more call.
+    // deepEq itself is too big to be inlined, so a count here costs no more.
+    const proto = Object.getPrototypeOf(a)
+    if (seen === null && (proto === Map.prototype || proto === Set.prototype)) {
+      if ((budget.left -= (a as Set<unknown>).size) < 0) throw GIVE_UP
+    }
+    return noKeysEq(a, b, proto, depth, seen)
+  }
   for (const k of ka) {
     const bv = (b as any)[k]
     // A key that b lacks reads as undefined there ({ x: undefined } is not
@@ -474,7 +504,7 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // equal), false when one of the two was met with another partner (the shape
 // changed), and undefined when both are new (noted now, to compare in full).
 function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined {
-  if (seen === null) throw TOO_DEEP
+  if (seen === null) throw GIVE_UP
   const pa = seen.ab.get(a)
   const pb = seen.ba.get(b)
   if (pa === undefined && pb === undefined) {
@@ -486,9 +516,8 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
   return pa === b
 }
 
-// Two objects of the same kind, neither with own keys.
-function noKeysEq(a: object, b: object, depth: number, seen: Seen | null): boolean {
-  const proto = Object.getPrototypeOf(a)
+// Two objects of the same kind, neither with own keys, and a's prototype.
+function noKeysEq(a: object, b: object, proto: object | null, depth: number, seen: Seen | null): boolean {
   if (proto === Object.prototype) return true
   if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>, depth, seen)
   if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>, depth, seen)
