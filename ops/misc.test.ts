@@ -1338,6 +1338,46 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
   }
 })
 
+// The test above crosses the budget at an object's own keys. The walk also
+// counts as it enters an array, a Map or a Set, so this one crosses it there:
+// the fold's last key, big, is an array, a Map or a Set that takes the count
+// to exactly the budget, then one value past it. Before big the fold counts
+// 900110: its 4 keys, the 100 items of bulk and 100 times the 9000 numbers of
+// the one array that sits in bulk, then l and r, each { n, kid } (2 keys) with
+// kid { m } (1 key). An unrelated write stays silent either way: the walk
+// past the budget gives up, it does not count the fold as changed. A change
+// only in the sharing of l and r is silent at the budget (compared by its
+// paths) and re-emits past it (compared as a graph).
+test('reduce 3-arg: the budget holds when the walk crosses it entering an array, a Map or a Set', () => {
+  const BUDGET = 1_000_000
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const q = nums(9000)
+  const kinds: [string, (n: number) => unknown][] = [
+    ['an array', (n) => nums(n)],
+    ['a Map', (n) => new Map(nums(n).map((i) => [i, i]))],
+    ['a Set', (n) => new Set(nums(n))],
+  ]
+  for (const [kind, mk] of kinds) {
+    for (const over of [0, 1]) {
+      const size = BUDGET - 900110 + over
+      const what = `${kind}, ${900110 + size} values`
+      const big = mk(size)
+      const build = (r: any) => {
+        const c = { n: 1, kid: { m: 1 } }
+        return { bulk: Array.from({ length: 100 }, () => q), l: c, r: r.share ? c : { n: 1, kid: { m: 1 } }, big }
+      }
+      const rt = new Runtime()
+      const src = new SourceNode<any>(rt, { a: { share: true } })
+      const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
+      const seen = nexts(acc)
+      src.write('a', ['tag'], 1) // a field the fold does not read
+      same(seen.length, 0, `${what}: the same value: silent`)
+      src.write('a', ['share'], false) // r gets its own copy: only the sharing changed
+      same(seen.length, over, `${what}: ${over ? 'compared as a graph, the split re-emits' : 'compared by its paths, the split is silent'}`)
+    }
+  }
+})
+
 // A Map of tasks, where each task links the two tasks it needs (task i needs
 // tasks i-1 and i-2). It has no cycle and is under 100 levels deep, but the
 // first walk keeps no note, so it meets a task once for each path to it, and
