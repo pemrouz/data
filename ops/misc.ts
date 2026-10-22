@@ -488,16 +488,26 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     return noKeysEq(a, b, proto, depth, seen)
   }
   for (const k of ka) {
-    const bv = (b as any)[k]
-    // A key that b lacks reads as undefined there ({ x: undefined } is not
-    // { y: undefined }), or for "__proto__" as b's prototype, which looks like
-    // an empty {}. On a plain object any other name b lacks reads as undefined
-    // or as a function, and no cloned value equals a function.
-    if ((bv === undefined || k === '__proto__') && !Object.hasOwn(b as object, k)) return false
     const av = (a as any)[k]
-    if (!Object.is(av, bv) && !deepEq(av, bv, depth, seen)) return false
+    const bv = (b as any)[k]
+    // A key that b lacks reads there as undefined, as a function b inherits,
+    // or for "__proto__" as b's prototype, Object.prototype. No cloned value is
+    // a function, and none equals Object.prototype (see noKeysEq). So only two
+    // values that are both undefined need b's own keys: { x: undefined } is
+    // not { y: undefined }.
+    if (Object.is(av, bv)) {
+      if (av === undefined && lacks(b as object, k)) return false
+    } else if (!deepEq(av, bv, depth, seen)) return false
   }
   return true
+}
+
+// Whether b lacks the own key k. A function of its own on purpose: with
+// Object.hasOwn called in deepEq's loop, though it ran only for two undefined
+// values, a tree of 511 small plain objects compared 1.11 to 1.13 times as
+// slowly as the old code did; with this, 1.03 to 1.05 (in one process).
+function lacks(b: object, k: string): boolean {
+  return !Object.hasOwn(b, k)
 }
 
 // Two arrays of the same length, the first with its first hole at `from`. A
@@ -659,8 +669,13 @@ const isObject = (x: unknown): boolean => typeof x === 'object' && x !== null
 
 // Two objects of the same kind, neither with own keys, and a's prototype.
 // Neither is an array or a typed array: deepEq compares those itself.
+// Object.prototype has the constructor of a plain object and no own keys
+// Object.keys lists, so an empty {} would equal it. deepEq meets it only where
+// it reads an own "__proto__" key that b lacks, and no cloned value is it, so
+// an empty {} never equals it. Every other kind differs from it before here:
+// by its type, by Array.isArray, by its keys, or by its prototype.
 function noKeysEq(a: object, b: object, proto: object | null, depth: number, seen: Seen | null): boolean {
-  if (proto === Object.prototype) return true
+  if (proto === Object.prototype) return b !== Object.prototype
   if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>, depth, seen)
   if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>, depth, seen)
   if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
