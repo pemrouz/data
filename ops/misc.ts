@@ -294,6 +294,15 @@ function assertPlainInit(init: unknown): void {
 //   them, so it counts as changed: the cut-off may emit an unchanged one, never
 //   hide a change.
 //
+// A clone keeps a cycle (a tree whose nodes link back to their parent), and a
+// plain walk would follow it until the stack overflows. So the first walk
+// gives up once it is more than DEEP levels down, and sameClone walks again
+// with a note of every pair of objects it has started to compare. Meeting a noted pair again counts
+// as equal. That is sound because the first meeting compares the pair in full,
+// and any difference anywhere makes the whole answer false (every call below
+// returns false as soon as one inner call does). So a cycle ends, an unchanged
+// cyclic fold stays silent, and a fold just deeper than DEEP pays a second walk.
+//
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
 // differs are the prototypes read. In a clone only a plain object can have an
@@ -301,9 +310,30 @@ function assertPlainInit(init: unknown): void {
 // `constructor` on both sides means the same kind. A Map, a Set and a Date have
 // no own keys once cloned, so their kind is looked at only after Object.keys
 // comes back empty.
-function deepEq(a: unknown, b: unknown): boolean {
+
+// How many levels the first walk goes down before it gives up. A fold is
+// rarely more than a few levels deep, and a stack of DEEP levels is small.
+const DEEP = 100
+const TOO_DEEP = Symbol('deepEq: deeper than DEEP')
+// For each object of the first clone, the objects of the second one it has
+// been compared with on the second walk.
+type Seen = Map<object, Set<object>>
+
+// The cut-off: are two clones of the accumulator the same value?
+function sameClone(a: unknown, b: unknown): boolean {
+  try {
+    return deepEq(a, b, 0, null)
+  } catch (e) {
+    if (e !== TOO_DEEP) throw e
+  }
+  return deepEq(a, b, DEEP + 1, new Map())
+}
+
+function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (depth > DEEP && metBefore(a, b, seen)) return true
+  depth++
   const isArray = Array.isArray(a)
   if (isArray !== Array.isArray(b)) return false
   if (isArray) {
@@ -314,7 +344,7 @@ function deepEq(a: unknown, b: unknown): boolean {
       const x = aa[i]
       // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
       if (x === undefined && (i in aa) !== (i in bb)) return false
-      if (!deepEq(x, bb[i])) return false
+      if (!deepEq(x, bb[i], depth, seen)) return false
     }
     return true
   }
@@ -323,45 +353,57 @@ function deepEq(a: unknown, b: unknown): boolean {
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
-  if (ka.length === 0) return noKeysEq(a, b)
+  if (ka.length === 0) return noKeysEq(a, b, depth, seen)
   for (const k of ka) {
     const bv = (b as any)[k]
     // A key that b lacks reads as undefined: { x: undefined } is not { y: undefined }.
     if (bv === undefined && !Object.hasOwn(b as object, k)) return false
-    if (!deepEq((a as any)[k], bv)) return false
+    if (!deepEq((a as any)[k], bv, depth, seen)) return false
   }
   return true
 }
 
+// More than DEEP levels down. On the first walk, give up: sameClone walks again
+// with a note. On that walk, say whether this pair was met before, and note it
+// if not.
+function metBefore(a: object, b: object, seen: Seen | null): boolean {
+  if (seen === null) throw TOO_DEEP
+  const met = seen.get(a)
+  if (met === undefined) seen.set(a, new Set([b]))
+  else if (met.has(b)) return true
+  else met.add(b)
+  return false
+}
+
 // Two objects of the same kind, neither with own keys.
-function noKeysEq(a: object, b: object): boolean {
+function noKeysEq(a: object, b: object, depth: number, seen: Seen | null): boolean {
   const proto = Object.getPrototypeOf(a)
   if (proto === Object.prototype) return true
-  if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>)
-  if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>)
+  if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>, depth, seen)
+  if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>, depth, seen)
   if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
   return false
 }
 
-function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>): boolean {
+function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number, seen: Seen | null): boolean {
   if (a.size !== b.size) return false
   for (const [k, v] of a) {
-    if (!b.has(k)) return typeof k === 'object' && k !== null && sameOrder(a, b)
-    if (!deepEq(v, b.get(k))) return false
+    if (!b.has(k)) return typeof k === 'object' && k !== null && sameOrder(a, b, depth, seen)
+    if (!deepEq(v, b.get(k), depth, seen)) return false
   }
   return true
 }
 
-function setEq(a: Set<unknown>, b: Set<unknown>): boolean {
+function setEq(a: Set<unknown>, b: Set<unknown>, depth: number, seen: Seen | null): boolean {
   if (a.size !== b.size) return false
-  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && sameOrder(a, b)
+  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && sameOrder(a, b, depth, seen)
   return true
 }
 
 // Two Maps (as [key, value] pairs) or two Sets of the same size, side by side.
-function sameOrder(a: Iterable<unknown>, b: Iterable<unknown>): boolean {
+function sameOrder(a: Iterable<unknown>, b: Iterable<unknown>, depth: number, seen: Seen | null): boolean {
   const ib = b[Symbol.iterator]()
-  for (const x of a) if (!deepEq(x, ib.next().value)) return false
+  for (const x of a) if (!deepEq(x, ib.next().value, depth, seen)) return false
   return true
 }
 
@@ -500,7 +542,7 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     if (input === null) return null
     for (const d of input.rows as readonly RowDelta<In>[]) this.applyDelta(d)
     const next = this.publishable()
-    if (deepEq(this.cur, next)) return null // deep cut-off (clone ≠ ref equality)
+    if (sameClone(this.cur, next)) return null // deep cut-off (clone ≠ ref equality)
     const prev = this.cur
     this.cur = next
     return { seq, origin, rows: [], order: undefined, scalar: { prev, next } }

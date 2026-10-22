@@ -824,6 +824,144 @@ test('reduce 3-arg: an array accumulator with a hole re-emits when the hole fill
   ok(0 in at())
 })
 
+// A clone keeps a cycle. The first walk used to follow one until the stack
+// overflowed: the settle threw, and the view was stopped for good.
+type Node = { id: string; kids: Node[]; n: number; parent?: Node }
+// A node's n comes after its kids, so a walk into a node meets the cycle
+// (a, its kid b, b's parent a, ...) before it reaches a's n.
+const linkAdd = (m: Map<string, Node>, r: any) => {
+  const node = m.get(r.id) ?? { id: r.id, kids: [], n: 0 }
+  node.n = r.n
+  m.set(r.id, node)
+  if (r.parent !== null) {
+    const p = m.get(r.parent) ?? { id: r.parent, kids: [], n: 0 }
+    m.set(r.parent, p)
+    node.parent = p
+    p.kids.push(node)
+  }
+  return m
+}
+const linkRemove = (m: Map<string, Node>, r: any) => {
+  const node = m.get(r.id)!
+  if (node.parent) {
+    node.parent.kids = node.parent.kids.filter((k) => k !== node)
+    delete node.parent
+  }
+  return m
+}
+
+test('reduce 3-arg: a cyclic Map accumulator stays silent when unchanged, and re-emits when it changes', () => {
+  const rt = new Runtime()
+  // A tree as id → node, where each node links to its parent and the parent lists its kids.
+  const src = new SourceNode<any>(rt, { a: { id: 'a', parent: null, n: 1 }, b: { id: 'b', parent: 'a', n: 2 } })
+  const tree = reduce(src, linkAdd, linkRemove, () => new Map())
+  const seen = nexts(tree)
+  const node = (id: string) => (tree.value() as Map<string, Node>).get(id)!
+
+  src.write('b', ['tag'], 'x') // a field the fold does not read
+  same(seen.length, 0, 'the same tree: silent')
+
+  // The first walk meets the cycle before it reaches a's n, so the second
+  // walk must find this change.
+  src.write('a', ['n'], 5)
+  same(seen.length, 1, 're-emits')
+  same(node('a').n, 5)
+  ok(node('b').parent === node('a'), 'the clone keeps the cycle')
+
+  src.write('a', ['tag'], 'y')
+  same(seen.length, 1, 'the same tree: silent')
+
+  src.write('b', ['n'], 6) // the view is still alive
+  same(seen.length, 2, 're-emits')
+  same(node('b').n, 6)
+})
+
+test('reduce 3-arg: a cyclic plain-object accumulator stays silent when unchanged, and re-emits when it changes', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { id: 'a', parent: null, n: 1 }, b: { id: 'b', parent: 'a', n: 2 } })
+  // The same tree, as an object of nodes.
+  const asMap = (o: Record<string, Node>) => new Map(Object.entries(o))
+  const tree = reduce(
+    src,
+    (o: Record<string, Node>, r: any) => Object.fromEntries(linkAdd(asMap(o), r)),
+    (o: Record<string, Node>, r: any) => Object.fromEntries(linkRemove(asMap(o), r)),
+    () => ({}),
+  )
+  const seen = nexts(tree)
+  src.write('b', ['tag'], 'x')
+  same(seen.length, 0, 'the same tree: silent')
+  src.write('a', ['n'], 5)
+  same(seen.length, 1, 're-emits')
+  same((tree.value() as Record<string, Node>).a.n, 5)
+})
+
+// More than DEEP (100) levels down, with no cycle: the first walk gives up and
+// the second one compares to the bottom.
+test('reduce 3-arg: an accumulator deeper than the first walk goes compares to the bottom', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  type Link = { next?: Link; n?: number }
+  const bottom = (l: Link): Link => {
+    while (l.next) l = l.next
+    return l
+  }
+  const chain = (): Link => {
+    const top: Link = {}
+    let l = top
+    for (let i = 0; i < 150; i++) l = l.next = {}
+    l.n = 0
+    return top
+  }
+  const deep = reduce(
+    src,
+    (l: Link, r: any) => {
+      bottom(l).n! += r.n
+      return l
+    },
+    (l: Link, r: any) => {
+      bottom(l).n! -= r.n
+      return l
+    },
+    chain,
+  )
+  const seen = nexts(deep)
+  src.write('a', ['tag'], 'x')
+  same(seen.length, 0, 'the same chain: silent')
+  src.write('a', ['n'], 4)
+  same(seen.length, 1, 're-emits')
+  same(bottom(deep.value() as Link).n, 4)
+})
+
+// The second walk notes PAIRS. One object of the first clone can meet two
+// objects of the second one: here x and y share one object, then y gets its
+// own. A note of the first clone's object alone would call (X, Y) met.
+test('reduce 3-arg: on a cyclic accumulator, a shared object that splits in two re-emits', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { share: true, n: 2 } })
+  const acc = reduce(
+    src,
+    (o: any, r: any) => {
+      o.y = r.share ? o.x : { n: r.n }
+      return o
+    },
+    (o: any) => o,
+    () => {
+      const o: any = {}
+      o.self = o // first, so the first walk meets the cycle before x and y
+      o.x = { n: 1 }
+      return o
+    },
+  )
+  const seen = nexts(acc)
+  const now = () => acc.value() as any
+  ok(now().x === now().y, 'x and y share one object')
+  src.write('a', ['tag'], 'p')
+  same(seen.length, 0, 'the same value: silent')
+  src.write('a', ['share'], false) // y is { n: 2 } now, x is still { n: 1 }
+  same(seen.length, 1, 're-emits')
+  same([now().x.n, now().y.n], [1, 2])
+})
+
 // ── distinct ─────────────────────────────────────────────────────────────────
 
 test('distinct: representative determinism — first key in source insertion order; removal promotes the next holder', () => {
