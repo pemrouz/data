@@ -280,9 +280,11 @@ function assertPlainInit(init: unknown): void {
 // the clone throw). Two objects of different kinds never match: a Map never
 // equals a plain object, an Int8Array never equals a Uint8Array. Then each kind
 // compares its contents:
-// - an array item by item, where a hole is not an undefined, and only the
-//   items count once a hole shows up (a sparse array costs its items, not
-//   every slot of its length). A named key on an array (h.total = 3) is NOT
+// - an array item by item, where a hole is not an undefined. Once a hole
+//   shows up, only the items are compared, by every() and forEach(): they
+//   step over a hole about three times faster than an index loop does, but
+//   they still step over every slot, so a sparse array costs about its
+//   length, not its items. A named key on an array (h.total = 3) is NOT
 //   compared, so a change to one alone is not emitted: seeing it would take
 //   Object.keys of every array, which made a dense one cost 4 to 5 times as
 //   much as the old keys-only code;
@@ -290,7 +292,10 @@ function assertPlainInit(init: unknown): void {
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives; any other kind with own keys
 //   by those keys too, which for a typed array are its items (so two empty
-//   ones of the same kind are equal);
+//   ones of the same kind are equal). A typed array on a SharedArrayBuffer
+//   shares its memory with every clone, so two clones of it always hold the
+//   same items: a change to them is never emitted, though value() shows it
+//   at once;
 // - a Map by its entries and a Set by its members, in any order (so when only
 //   the order moves, nothing is emitted, and value() keeps the old order until
 //   the next real change). A key or a member that is an object has a new
@@ -330,6 +335,10 @@ function assertPlainInit(init: unknown): void {
 // copies a chain of 4000 nested Maps, and a walk overflows the stack below
 // 2000. Then the cut-off counts the fold as changed, so it never stops the
 // view.
+//
+// In short: the cut-off may emit an unchanged fold, and the only changes it
+// does not emit are a named key on an array, which objects a fold compared by
+// its paths shares, and the items of a typed array on a SharedArrayBuffer.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
