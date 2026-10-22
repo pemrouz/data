@@ -606,6 +606,36 @@ test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, o
   same((re.value() as RegExp).source, 'cd')
 })
 
+// A key that one side lacks reads as undefined there, so { x: undefined }
+// used to equal { y: undefined }: the key moved and nothing was emitted.
+test('reduce 3-arg: a key that moves while its value stays undefined re-emits', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { tag: 'x' } })
+  // The tags in use, each held as a key whose value is undefined.
+  const tags = reduce(
+    src,
+    (acc: any, r: any) => {
+      acc[r.tag] = undefined
+      return acc
+    },
+    (acc: any, r: any) => {
+      delete acc[r.tag]
+      return acc
+    },
+    () => ({}),
+  )
+  conformScalar(tags)
+  const seen = nexts(tags)
+  same(Object.keys(tags.value() as object), ['x'])
+
+  src.write('a', ['tag'], 'y')
+  same(seen.length, 1, 're-emits')
+  same(Object.keys(tags.value() as object), ['y'])
+
+  src.write('a', ['n'], 1) // a field the fold does not read
+  same(seen.length, 1, 'the same keys: silent')
+})
+
 // ── distinct ─────────────────────────────────────────────────────────────────
 
 test('distinct: representative determinism — first key in source insertion order; removal promotes the next holder', () => {

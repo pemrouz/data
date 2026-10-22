@@ -306,7 +306,12 @@ function deepEq(a: unknown, b: unknown): boolean {
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
   if (ka.length === 0) return proto === Object.prototype || proto === null
-  for (const k of ka) if (!deepEq((a as any)[k], (b as any)[k])) return false
+  for (const k of ka) {
+    const bv = (b as any)[k]
+    // A key that b lacks reads as undefined: { x: undefined } is not { y: undefined }.
+    if (bv === undefined && !Object.hasOwn(b as object, k)) return false
+    if (!deepEq((a as any)[k], bv)) return false
+  }
   return true
 }
 
