@@ -794,9 +794,12 @@ test('reduce 3-arg: an own "constructor" key compares like any other key, and tw
 // rest of the cut-off compares numbers: -0 is not 0, NaN is NaN, and a
 // BigInt64Array compares its bigints. Comparing by Object.keys, as the cut-off
 // did before, makes a string of each index: an unchanged settle of this
-// Float64Array of 999000 items then took 0.19 to 0.23 s here, against about
-// 13 ms by index. The bound sits about four times from each.
-test('reduce 3-arg: a typed array compares by index: -0, NaN and bigints, and 999000 items settle fast', () => {
+// Float64Array of 999000 items then took 0.15 to 0.26 s here, against 10 to
+// 16 ms by index. This pins it by count: no settle lists a typed array's
+// keys. (A bound of 60 ms on the median of five settles failed once in the
+// full suite, at 91.9 ms: each settle copies 8 MB, and the other test files
+// run at the same time.)
+test('reduce 3-arg: a typed array compares by index: -0, NaN and bigints, and its keys are never listed', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { v: 0 } })
   const kept = (acc: any) => acc
@@ -823,14 +826,18 @@ test('reduce 3-arg: a typed array compares by index: -0, NaN and bigints, and 99
     () => new Float64Array(N),
   )
   const binsSeen = nexts(bins)
-  const times: number[] = []
-  for (let i = 0; i < 8; i++) {
-    const t0 = performance.now()
-    src.write('a', ['tag'], i) // a field the fold does not read
-    times.push(performance.now() - t0)
+  const keys = Object.keys
+  let listed = 0
+  Object.keys = ((o: object) => {
+    if (ArrayBuffer.isView(o)) listed++
+    return keys(o)
+  }) as typeof Object.keys
+  try {
+    for (let i = 0; i < 3; i++) src.write('a', ['tag'], i) // a field the fold does not read
+  } finally {
+    Object.keys = keys
   }
-  const ms = times.slice(3).sort((x, y) => x - y)[2] // the median of the last 5
-  ok(ms < 60, `an unchanged settle of ${N} items took ${ms.toFixed(1)} ms`)
+  same(listed, 0, 'no typed array had its keys listed')
   same(binsSeen.length, 0, 'the same items: silent')
   src.write('a', ['v'], 3)
   same(binsSeen.length, 1, 're-emits')
