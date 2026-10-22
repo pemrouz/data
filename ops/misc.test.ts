@@ -1601,6 +1601,106 @@ test('reduce 3-arg: a fold compared as a graph does not see which flat objects i
   }
 })
 
+// The two kinds of fold the second walk compares, for the tests below: one
+// that links to itself, and one past the budget (101 times one array of 10000
+// numbers: 1010101 counted values), with no cycle. Each case builds its fold's
+// body from a number v: 0 for the seed, 1 after the change.
+const graphFolds: [string, (top: any) => any][] = [
+  ['cyclic', (top) => {
+    top.self = top
+    return top
+  }],
+  ['past the budget', (() => {
+    const q = Array.from({ length: 10000 }, (_, i) => i)
+    return (top: any) => ({ bulk: Array.from({ length: 101 }, () => q), ...top })
+  })()],
+]
+function graphCases(cases: [string, (v: number) => unknown, number][]) {
+  for (const [fold, wrap] of graphFolds) {
+    for (const [what, body, emits] of cases) {
+      const name = `${fold}: ${what}`
+      const build = (v: number) => wrap({ body: body(v) })
+      const rt = new Runtime()
+      const src = new SourceNode<any>(rt, { a: { v: 0 } })
+      const acc = reduce(src, (_o: any, r: any) => build(r.v), (o: any) => o, () => build(0))
+      const seen = nexts(acc)
+      src.write('a', ['tag'], 1) // a field the fold does not read
+      same(seen.length, 0, `${name}: the same value: silent`)
+      src.write('a', ['v'], 1)
+      same(seen.length, emits, `${name}: ${emits ? 're-emits' : 'silent'}`)
+      src.write('a', ['tag'], 2)
+      same(seen.length, emits, `${name}: the same value again: silent`)
+    }
+  }
+}
+
+// The second walk compares a flat object in full each time it meets one, and
+// never counts one as equal unseen. So a change inside a flat array, plain
+// object, Map, Set, typed array or Date re-emits on a fold it compares, and
+// so does a 0 that turns -0 in each, and a change on either path to a shared
+// flat object. (Review 7 found that a second walk that took a flat Map, Set,
+// typed array, Date or array as equal, or a viewEq that did, passed the whole
+// suite.)
+test('reduce 3-arg: on a fold compared as a graph, a change inside a flat object re-emits', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const keyed = (n: number, last: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i === n - 1 ? last : i]))
+  graphCases([
+    ['a flat array: an item changes', (v) => [1, 2, v], 1],
+    ['a flat array: 0 turns -0', (v) => [1, v ? -0 : 0], 1],
+    ['a flat holey array: 0 turns -0', (v) => { const h: any[] = []; h[3] = v ? -0 : 0; return h }, 1],
+    ['a flat holey array: a hole takes an undefined', (v) => { const h: any[] = [1, , 3]; if (v) h[1] = undefined; return h }, 1],
+    ['a flat object: a value changes', (v) => ({ a: 1, b: v }), 1],
+    ['a flat object: 0 turns -0', (v) => ({ a: v ? -0 : 0 }), 1],
+    ['a flat object: an undefined value moves key', (v) => (v ? { y: undefined } : { x: undefined }), 1],
+    ['an object of 16 keys: the last changes', (v) => keyed(16, v), 1],
+    ['an object of 17 keys: the last changes', (v) => keyed(17, v), 1],
+    ['a flat Map: a value changes', (v) => new Map([['a', 1], ['b', v]]), 1],
+    ['a flat Map: 0 turns -0 in a value', (v) => new Map([['a', v ? -0 : 0]]), 1],
+    ['a flat Map: a key changes', (v) => new Map([[v ? 'b' : 'a', 1]]), 1],
+    ['a flat Map: only the order moves', (v) => new Map<any, any>(v ? [['b', 2], ['a', 1]] : [['a', 1], ['b', 2]]), 0],
+    ['a flat Set: gains a member', (v) => new Set(v ? [1, 2] : [1]), 1],
+    ['a flat Set: a member changes', (v) => new Set(v ? [1, 3] : [1, 2]), 1],
+    ['a flat Set: 0 turns -0', (v) => new Set([1, v ? -0 : 0]), 0], // a Set holds -0 as 0
+    ['a flat typed array: an item changes', (v) => new Float64Array([1, v]), 1],
+    ['a flat typed array: 0 turns -0', (v) => new Float64Array([1, v ? -0 : 0]), 1],
+    ['a flat typed array: NaN stays NaN', () => new Float64Array([NaN]), 0],
+    ['a flat typed array: grows', (v) => new Float64Array(v ? 3 : 2), 1],
+    ['a flat typed array: its kind changes', (v) => (v ? new Int8Array(2) : new Uint8Array(2)), 1],
+    ['a typed array of 100: 0 turns -0', (v) => { const t = new Float64Array(100); t[50] = v ? -0 : 0; return t }, 1],
+    ['a Date moves', (v) => new Date(1000 + v), 1],
+    ['an invalid Date stays invalid', () => new Date(NaN), 0],
+    ['a shared flat array: the second path changes', (v) => { const c = [1, 2, 0]; return { x: c, y: v ? [1, 2, 1] : c } }, 1],
+    ['a shared flat array: the first path changes', (v) => { const c = [1, 2, 0]; return { x: v ? [1, 2, 1] : c, y: c } }, 1],
+    ['a shared flat object becomes two and one differs', (v) => { const c = { a: 0 }; return { x: c, y: v ? { a: 1 } : c, z: c } }, 1],
+    ['a Map keyed by a flat object: the key changes', (v) => new Map<any, any>([[{ k: v }, 1]]), 1],
+    ['a Map keyed by a flat object: 0 turns -0 in its value', (v) => new Map<any, any>([[{ k: 1 }, v ? -0 : 0]]), 1],
+    ['a Set of flat objects: a member changes', (v) => new Set([{ a: 1 }, { a: v }]), 1],
+    ['a flat array becomes one that holds an array', (v) => ({ x: v ? [1, [2]] : [1, 2] }), 1],
+    ['a shared array that holds an array: one path gets a flat one', (v) => { const c = [1, [2]]; return { x: c, y: v ? [1, 2] : c } }, 1],
+  ])
+})
+
+// A ring of one-key objects or of one-slot arrays: each node holds the next,
+// so none of them is flat, the second walk notes them, and the walk ends. A
+// noted walk that skipped an object's first key or an array's first slot when
+// it asked whether to note one would follow such a ring until the stack
+// overflows, and so count an unchanged fold as changed on every settle. The
+// same holds for a shared object whose object sits at its first key or slot:
+// the walk notes it, so its split re-emits. A shared { a: null } holds no
+// object (null is not one), so it is flat, and its split is silent.
+test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or one-slot arrays, and a shared object whose object comes first', () => {
+  graphCases([
+    ['a ring of one-key objects, unchanged', () => { const a: any = {}; a.next = { next: a }; return a }, 0],
+    ['a ring of one-slot arrays, unchanged', () => { const a: any[] = []; a[0] = [a]; return a }, 0],
+    ['a ring of one-key objects grows by an equal node', (v) => { const a: any = {}; a.next = v ? { next: a } : a; return a }, 1],
+    ['a ring of one-slot arrays grows by an equal node', (v) => { const a: any[] = []; a[0] = v ? [a] : a; return a }, 1],
+    ['a ring of { s, next } grows by an equal node', (v) => { const a: any = { s: 1 }; a.next = v ? { s: 1, next: a } : a; return a }, 1],
+    ['a shared { kid, n } splits', (v) => { const c = { kid: { m: 1 }, n: 1 }; return { x: c, y: v ? { kid: { m: 1 }, n: 1 } : c } }, 1],
+    ['a shared [[2], 1] splits', (v) => { const c = [[2], 1]; return { x: c, y: v ? [[2], 1] : c } }, 1],
+    ['a shared { a: null } splits', (v) => { const c = { a: null }; return { x: c, y: v ? { a: null } : c } }, 0],
+  ])
+})
+
 // The second walk looks in its note before it asks whether an object is flat.
 // To ask, it runs a for-in, which can stop after 17 keys, but which first
 // lists every key of an object as big as this one (10000 keys): about 1 ms.
