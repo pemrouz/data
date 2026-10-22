@@ -594,9 +594,20 @@ test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, o
   const shape = reduce(kinds, (acc: any, r: any) => (r.kind === 'map' ? new Map() : acc), (acc: any) => acc, () => ({}))
   conformScalar(shape)
   const shapes = nexts(shape)
+  kinds.write('a', ['tag'], 1) // the fold keeps its empty {}
+  same(shapes.length, 0, 'an empty {} that stays empty: silent')
   kinds.write('a', ['kind'], 'map')
   same(shapes.length, 1, 're-emits')
   ok(shape.value() instanceof Map)
+
+  // An array and a plain object with the same items and length are two kinds.
+  const lists = new SourceNode<any>(rt, { a: { asArray: true } })
+  const list = reduce(lists, (_acc: any, r: any) => (r.asArray ? [1] : { 0: 1, length: 1 }), (acc: any) => acc, () => [])
+  conformScalar(list)
+  const lists2 = nexts(list)
+  lists.write('a', ['asArray'], false)
+  same(lists2.length, 1, 're-emits')
+  ok(!Array.isArray(list.value()))
 
   // A typed array keeps its items as own keys, so it compares item by item.
   const bins = new SourceNode<any>(rt, { a: { bin: 0, tag: 'p' }, b: { bin: 2, tag: 'q' } })
