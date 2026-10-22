@@ -1117,6 +1117,44 @@ test('reduce 3-arg: a cyclic plain-object accumulator stays silent when unchange
   same((tree.value() as Record<string, Node>).a.n, 5)
 })
 
+// The cycles above go round plain objects and arrays. A cycle through a Map or
+// a Set takes more stack frames a level, so this pins that the first walk
+// gives up, DEEP levels down, long before the stack runs out. A first walk
+// that went 2000 levels down would overflow here first, the overflow counts
+// as changed, and these unchanged folds would re-emit on every settle.
+test('reduce 3-arg: a Map or a Set that holds itself stays silent when unchanged, and re-emits when it changes', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  const kept = (acc: any) => acc
+  // The link to itself comes first, so the first walk goes round before it reaches n.
+  const map = (r: any) => {
+    const m = new Map<string, unknown>()
+    m.set('self', m)
+    m.set('n', r.n)
+    return m
+  }
+  const set = (r: any) => {
+    const s = new Set<unknown>()
+    s.add(s)
+    s.add(r.n)
+    return s
+  }
+  const views = [map, set].map((build) => reduce(src, (_acc: any, r: any) => build(r), kept, () => build({ n: 1 })))
+  const seens = views.map(nexts)
+  src.write('a', ['tag'], 'p') // a field the folds do not read
+  same(seens.map((s) => s.length), [0, 0], 'the same value: silent')
+
+  src.write('a', ['n'], 2)
+  same(seens.map((s) => s.length), [1, 1], 're-emits')
+  const m = views[0].value() as Map<string, unknown>
+  ok(m.get('self') === m && m.get('n') === 2)
+  const s = views[1].value() as Set<unknown>
+  ok(s.has(s) && s.has(2))
+
+  src.write('a', ['tag'], 'q')
+  same(seens.map((s) => s.length), [1, 1], 'the same value: silent')
+})
+
 // More than DEEP (100) levels down, with no cycle: the first walk gives up and
 // the second one compares to the bottom.
 test('reduce 3-arg: an accumulator deeper than the first walk goes compares to the bottom', () => {
