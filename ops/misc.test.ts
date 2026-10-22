@@ -957,7 +957,10 @@ test('reduce 3-arg: a sparse array accumulator compares the items it holds and w
 
 // Before it walks into a pair, the cut-off compares the two with Object.is,
 // the same rule it applies to a number on its own: so 0 and -0 still differ.
-test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object or a Map re-emits', () => {
+// Each view reaches a different loop: the index loop, the walk of a sparse
+// array's items, the key loop, a Map matched by key, and a Map keyed by an
+// object, which is walked in insertion order.
+test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object, a Map or a Map keyed by an object re-emits', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { n: 1 } })
   const kept = (acc: any) => acc
@@ -975,17 +978,19 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object
     ),
     reduce(src, (_acc: any, r: any) => ({ n: r.n * 0 }), kept, () => ({})),
     reduce(src, (_acc: any, r: any) => new Map([['n', r.n * 0]]), kept, () => new Map()),
+    reduce(src, (_acc: any, r: any) => new Map([[{ k: 1 }, r.n * 0]]), kept, () => new Map()),
   ]
   const seens = views.map((v) => {
     conformScalar(v)
     return nexts(v)
   })
   src.write('a', ['n'], 2) // still 0
-  same(seens.map((s) => s.length), [0, 0, 0, 0], 'the same 0: silent')
+  same(seens.map((s) => s.length), [0, 0, 0, 0, 0], 'the same 0: silent')
   src.write('a', ['n'], -1) // 0 * -1 is -0
-  same(seens.map((s) => s.length), [1, 1, 1, 1], 're-emits')
+  same(seens.map((s) => s.length), [1, 1, 1, 1, 1], 're-emits')
   ok(Object.is((views[0].value() as number[])[0], -0))
   ok(Object.is((views[1].value() as number[])[1], -0))
+  ok(Object.is([...(views[4].value() as Map<object, number>).values()][0], -0))
 })
 
 // An array with an item before its first hole, or a Map with a primitive key
