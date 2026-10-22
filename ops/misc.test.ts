@@ -1012,9 +1012,9 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object
 // before an object key, used to be walked twice: once up to the hole or the
 // object key, then again from the start. Nested, that doubled the work at
 // every level: an unchanged settle of 24 such arrays took about 2 s, and of 22
-// such Maps about 2.3 s. Each item is compared once now (under 1 ms here), so
-// the 100 ms bound holds with a wide margin on this noisy box, and the old
-// walk misses it by about 20 times.
+// such Maps about 1.8 s. Each item of these folds is compared once now (under
+// 1 ms here), so the 100 ms bound holds with a wide margin on this noisy box,
+// and the old walk misses it by about 20 times.
 test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an object key at each level, settles in linear time', () => {
   const kept = (acc: any) => acc
   const arrays = () => {
@@ -1045,8 +1045,9 @@ test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an obje
   }
 })
 
-// A clone keeps a cycle. The first walk used to follow one until the stack
-// overflowed: the settle threw, and the view was stopped for good.
+// A clone keeps a cycle. The old cut-off followed a cycle of plain objects
+// until the stack overflowed (it never looked inside a Map): the settle threw,
+// and the view was stopped for good.
 type Node = { id: string; kids: Node[]; n: number; parent?: Node }
 // A node's n comes after its kids, so a walk into a node meets the cycle
 // (a, its kid b, b's parent a, ...) before it reaches a's n.
@@ -1154,9 +1155,11 @@ test('reduce 3-arg: an accumulator deeper than the first walk goes compares to t
 })
 
 // structuredClone, which is native code, copies a chain deeper than a walk in
-// JavaScript can follow: here 3000 nested Maps. The walk overflowed the stack,
-// the settle threw, and the view was stopped for good. Now such a walk counts
-// as changed: it may emit an unchanged fold, and it follows every change.
+// JavaScript can follow: here 3000 nested Maps. The old cut-off never looked
+// inside a Map, so this fold never re-emitted. A walk that looks inside one
+// overflows the stack here, and before the catch the settle threw and the
+// view was stopped for good. Now such a walk counts as changed: it may emit
+// an unchanged fold, and it follows every change.
 test('reduce 3-arg: an accumulator deeper than the stack still follows its changes', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { n: 1 } })
