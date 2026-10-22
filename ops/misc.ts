@@ -272,18 +272,63 @@ function assertPlainInit(init: unknown): void {
 // cut-off (a fold that mutates its accumulator in place keeps the same
 // reference, so Object.is alone can never legally emit — we emit a
 // structuredClone and cut off on deep equality instead).
+//
+// Both sides are structuredClones, so every object here is a plain object, an
+// array or a built-in of this realm (a class instance came back as a plain
+// object; a function or a symbol made the clone throw). Two objects must share
+// a prototype: a Map never equals a plain object, an Int8Array never equals a
+// Uint8Array. Then each kind compares its contents:
+// - a plain object by its own keys, in any order; an array item by item;
+// - a Map by its entries and a Set by its members, in any order. A key or a
+//   member that is an object has a new identity in every clone, so a Map or a
+//   Set that holds one is walked in insertion order instead: the same entries
+//   in a new order then count as changed;
+// - a Date by its time (two invalid Dates are equal, as NaN is to NaN here);
+// - any other kind by its own keys, which for a typed array are its items. A
+//   kind with no own keys (a RegExp, an ArrayBuffer, a DataView, an Error, a
+//   boxed number) keeps its contents where Object.keys cannot see them, so it
+//   counts as changed: the cut-off may emit an unchanged one, never hide a change.
 function deepEq(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Array.isArray(a)) {
-    const bb = b as unknown[]
-    return a.length === bb.length && a.every((v, i) => deepEq(v, bb[i]))
+  const proto = Object.getPrototypeOf(a)
+  if (proto !== Object.getPrototypeOf(b)) return false
+  if (proto !== Object.prototype && proto !== null) {
+    if (Array.isArray(a)) {
+      const bb = b as unknown[]
+      return Array.isArray(bb) && a.length === bb.length && a.every((v, i) => deepEq(v, bb[i]))
+    }
+    if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>)
+    if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>)
+    if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
   }
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
   if (ka.length !== kb.length) return false
+  if (ka.length === 0) return proto === Object.prototype || proto === null
   for (const k of ka) if (!deepEq((a as any)[k], (b as any)[k])) return false
+  return true
+}
+
+function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>): boolean {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) {
+    if (!b.has(k)) return typeof k === 'object' && k !== null && sameOrder(a, b)
+    if (!deepEq(v, b.get(k))) return false
+  }
+  return true
+}
+
+function setEq(a: Set<unknown>, b: Set<unknown>): boolean {
+  if (a.size !== b.size) return false
+  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && sameOrder(a, b)
+  return true
+}
+
+// Two Maps (as [key, value] pairs) or two Sets of the same size, side by side.
+function sameOrder(a: Iterable<unknown>, b: Iterable<unknown>): boolean {
+  const ib = b[Symbol.iterator]()
+  for (const x of a) if (!deepEq(x, ib.next().value)) return false
   return true
 }
 

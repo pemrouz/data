@@ -382,6 +382,230 @@ test('reduce 3-arg: unchanged fold result emits no scalar delta (deep cut-off on
   same(emissions, 1)
 })
 
+// The deep cut-off used to compare Object.keys only. A Map, a Set and a Date
+// all have no own keys, so their accumulator never looked changed: the view
+// never re-emitted and value() stayed at the first fold. These pin the
+// cut-off kind by kind.
+
+type Item = { cat: string; n: number; on?: boolean }
+
+// A fold into a Map: category → how many rows hold it.
+const countAdd = (m: Map<string, number>, r: Item) => m.set(r.cat, (m.get(r.cat) ?? 0) + 1)
+const countRemove = (m: Map<string, number>, r: Item) => {
+  const n = m.get(r.cat)! - 1
+  if (n === 0) m.delete(r.cat)
+  else m.set(r.cat, n)
+  return m
+}
+
+// Every scalar `next` a view emits, in order.
+const nexts = (node: { connect(s: any): unknown }): unknown[] => {
+  const seen: unknown[] = []
+  node.connect({ wantsOrder: false, origin: null, apply: (b: CommitBatch<never>) => seen.push(b.scalar!.next) })
+  return seen
+}
+
+test('reduce 3-arg: a Map accumulator re-emits when its entries change, and stays silent when they do not', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1 }, b: { cat: 'y', n: 2 } })
+  const counts = reduce(src, countAdd, countRemove, () => new Map())
+  conformScalar(counts)
+  const seen = nexts(counts)
+  same(counts.value(), new Map([['x', 1], ['y', 1]]))
+
+  src.write('c', [], { cat: 'x', n: 3 }) // the same keys, a count goes up
+  same(seen.length, 1, 're-emits')
+  same(seen[0], new Map([['x', 2], ['y', 1]]))
+  same(counts.value(), seen[0])
+
+  src.write('d', [], { cat: 'z', n: 4 }) // a new key
+  same(seen.length, 2, 're-emits')
+  same(counts.value(), new Map([['x', 2], ['y', 1], ['z', 1]]))
+
+  src.write('a', ['n'], 99) // a field the fold does not read
+  same(seen.length, 2, 'an unread field leaves the Map as it was: silent')
+
+  // remove(prev) deletes 'y' and add(row) sets it again, so 'y' moves to the
+  // end of the Map. The entries are the same: silent, the way a plain object
+  // accumulator ignores the order of its keys.
+  src.write('b', [], { cat: 'y', n: 7 })
+  same(seen.length, 2, 'the same entries in a new order: silent')
+
+  src.write('c', ['cat'], 'z') // the same keys, two counts move
+  same(seen.length, 3, 're-emits')
+  same(counts.value(), new Map([['x', 1], ['z', 2], ['y', 1]]))
+
+  src.write('a', ['cat'], 'w') // the same size and counts, but x is gone and w is new
+  same(seen.length, 4, 're-emits')
+  same(counts.value(), new Map([['z', 2], ['y', 1], ['w', 1]]))
+
+  src.remove('b') // a key leaves
+  same(seen.length, 5, 're-emits')
+  same(counts.value(), new Map([['z', 2], ['w', 1]]))
+})
+
+test('reduce 3-arg: a Set accumulator re-emits when its members change, and stays silent when they do not', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1, on: true }, b: { cat: 'y', n: 2, on: false } })
+  // The keys of the rows that are on.
+  const onKeys = reduce(
+    src,
+    (s: Set<RowKey>, r: Item, k: RowKey) => (r.on ? s.add(k) : s),
+    (s: Set<RowKey>, _r: Item, k: RowKey) => {
+      s.delete(k)
+      return s
+    },
+    () => new Set(),
+  )
+  conformScalar(onKeys)
+  const seen = nexts(onKeys)
+  same(onKeys.value(), new Set(['a']))
+
+  src.write('b', ['on'], true) // a member joins
+  same(seen.length, 1, 're-emits')
+  same(onKeys.value(), new Set(['a', 'b']))
+
+  src.write('a', ['n'], 5) // remove(prev) then add(row): 'a' moves to the end
+  same(seen.length, 1, 'the same members in a new order: silent')
+
+  rt.batch(() => {
+    src.write('a', ['on'], false) // the same size: a leaves, c joins
+    src.write('c', [], { cat: 'z', n: 3, on: true })
+  })
+  same(seen.length, 2, 're-emits')
+  same(onKeys.value(), new Set(['b', 'c']))
+})
+
+test('reduce 3-arg: a Date accumulator re-emits when its time changes, and stays silent when it does not', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1000 }, b: { cat: 'y', n: 2000 } })
+  // A start time pushed later by every row's n milliseconds.
+  const end = reduce(
+    src,
+    (d: Date, r: Item) => new Date(d.getTime() + r.n),
+    (d: Date, r: Item) => new Date(d.getTime() - r.n),
+    new Date(0),
+  )
+  conformScalar(end)
+  const seen = nexts(end)
+  same(end.value(), new Date(3000))
+
+  src.write('a', ['n'], 1500)
+  same(seen.length, 1, 're-emits')
+  same(end.value(), new Date(3500))
+
+  src.write('a', ['cat'], 'z') // a field the fold does not read
+  same(seen.length, 1, 'the same time: silent')
+
+  src.write('b', ['n'], NaN) // the Date turns invalid
+  same(seen.length, 2, 're-emits')
+  ok(Number.isNaN((end.value() as Date).getTime()))
+
+  src.write('a', ['n'], 7) // still invalid: two invalid Dates are the same value
+  same(seen.length, 2, 'an invalid Date stays invalid: silent')
+})
+
+test('reduce 3-arg: a Map accumulator whose object values change in place re-emits', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1 }, b: { cat: 'x', n: 2 } })
+  // category → { total }, the total changed in place.
+  const totals = reduce(
+    src,
+    (m: Map<string, { total: number }>, r: Item) => {
+      const t = m.get(r.cat)
+      if (t) t.total += r.n
+      else m.set(r.cat, { total: r.n })
+      return m
+    },
+    (m: Map<string, { total: number }>, r: Item) => {
+      m.get(r.cat)!.total -= r.n
+      return m
+    },
+    () => new Map(),
+  )
+  conformScalar(totals)
+  const seen = nexts(totals)
+  same(totals.value(), new Map([['x', { total: 3 }]]))
+
+  src.write('a', ['n'], 10) // the same key, the object inside it changes
+  same(seen.length, 1, 're-emits')
+  same(totals.value(), new Map([['x', { total: 12 }]]))
+
+  src.write('a', [], { cat: 'x', n: 10 }) // the same row again
+  same(seen.length, 1, 'the same total: silent')
+})
+
+// A Set member (or a Map key) that is an object gets a new identity in every
+// clone, so the cut-off cannot look it up; it walks both in insertion order.
+test('reduce 3-arg: a Set of objects is compared in insertion order', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Item>(rt, { a: { cat: 'x', n: 1 }, b: { cat: 'y', n: 2 } })
+  const held = reduce(
+    src,
+    (s: Set<Item>, r: Item) => s.add(r),
+    (s: Set<Item>, r: Item) => {
+      s.delete(r)
+      return s
+    },
+    () => new Set(),
+  )
+  conformScalar(held)
+  const seen = nexts(held)
+  same(held.value(), new Set([{ cat: 'x', n: 1 }, { cat: 'y', n: 2 }]))
+
+  src.write('a', ['n'], 5) // a member's contents change
+  same(seen.length, 1, 're-emits')
+  same(held.value(), new Set([{ cat: 'y', n: 2 }, { cat: 'x', n: 5 }]))
+
+  src.write('a', [], { cat: 'x', n: 5 }) // the last member again, as it was
+  same(seen.length, 1, 'the same members in the same order: silent')
+})
+
+test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, other built-ins count as changed', () => {
+  const rt = new Runtime()
+
+  // An empty {} becomes an empty Map: Object.keys is [] for both.
+  const kinds = new SourceNode<any>(rt, { a: { kind: 'object' } })
+  const shape = reduce(kinds, (acc: any, r: any) => (r.kind === 'map' ? new Map() : acc), (acc: any) => acc, () => ({}))
+  conformScalar(shape)
+  const shapes = nexts(shape)
+  kinds.write('a', ['kind'], 'map')
+  same(shapes.length, 1, 're-emits')
+  ok(shape.value() instanceof Map)
+
+  // A typed array keeps its items as own keys, so it compares item by item.
+  const bins = new SourceNode<any>(rt, { a: { bin: 0, tag: 'p' }, b: { bin: 2, tag: 'q' } })
+  const hist = reduce(
+    bins,
+    (h: Float64Array, r: any) => {
+      h[r.bin] += 1
+      return h
+    },
+    (h: Float64Array, r: any) => {
+      h[r.bin] -= 1
+      return h
+    },
+    () => new Float64Array(3),
+  )
+  conformScalar(hist)
+  const hists = nexts(hist)
+  bins.write('a', ['tag'], 'r') // a field the fold does not read
+  same(hists.length, 0, 'the same items: silent')
+  bins.write('a', ['bin'], 1)
+  same(hists.length, 1, 're-emits')
+  same(Array.from(hist.value() as Float64Array), [0, 1, 1])
+
+  // A RegExp keeps its source where Object.keys cannot see it, so the cut-off
+  // counts it as changed. That may emit an unchanged one; it never hides a change.
+  const pats = new SourceNode<any>(rt, { a: { p: 'ab' } })
+  const re = reduce(pats, (_acc: any, r: any) => new RegExp(r.p), (acc: any) => acc, () => /(?:)/)
+  conformScalar(re)
+  const res = nexts(re)
+  pats.write('a', ['p'], 'cd')
+  same(res.length, 1, 're-emits')
+  same((re.value() as RegExp).source, 'cd')
+})
+
 // ── distinct ─────────────────────────────────────────────────────────────────
 
 test('distinct: representative determinism — first key in source insertion order; removal promotes the next holder', () => {
