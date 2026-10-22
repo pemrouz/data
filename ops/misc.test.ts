@@ -1193,6 +1193,38 @@ test('reduce 3-arg: an accumulator deeper than the stack still follows its chang
   same(bottom(deep.value() as Link).get('n'), 6)
 })
 
+// A fold with no cycle, less than DEEP (100) levels deep, is answered by the
+// first walk, which keeps no note: it compares what every path reads, as
+// util.isDeepStrictEqual does. So a change only in which objects it shares is
+// silent, and value() keeps the old sharing until the next real change. This
+// pins the cheap path: the noted second walk would see the split, and costs
+// about 1.5 times as much on an object of 100 small objects. The shared
+// object sits 90 levels down, so a first walk that gave up sooner fails here.
+test('reduce 3-arg: a fold with no cycle, under 100 levels deep, is compared by its paths: a change only in its sharing is silent', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { share: true, n: 1 } })
+  const build = (r: any) => {
+    const c = { n: 1 }
+    let l: any = { x: c, y: r.share ? c : { n: r.n } }
+    for (let i = 0; i < 90; i++) l = { next: l }
+    return l
+  }
+  const bottom = () => {
+    let l = acc.value() as any
+    while (l.next) l = l.next
+    return l
+  }
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true }))
+  const seen = nexts(acc)
+  src.write('a', ['share'], false) // y gets its own { n: 1 }: only the sharing changed
+  same(seen.length, 0, 'every path reads the same: silent')
+  ok(bottom().x === bottom().y, 'value() keeps the old sharing')
+
+  src.write('a', ['n'], 2) // y is { n: 2 } now
+  same(seen.length, 1, 're-emits')
+  same([bottom().x.n, bottom().y.n], [1, 2])
+})
+
 // The second walk pairs each object of one clone with one object of the
 // other. Here x and y share one object, then y gets its own: first with the
 // same contents, so only the sharing changes, then with other contents. Then
