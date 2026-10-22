@@ -790,9 +790,10 @@ test('reduce 3-arg: an own "constructor" key compares like any other key, and tw
   ok(items.value() instanceof Uint8Array)
 })
 
-// An empty typed array has no own keys, like a RegExp, and so it used to count
-// as changed on every settle. A DataView keeps its bytes where Object.keys
-// cannot see them, so it still does.
+// An empty typed array has no own keys, like a RegExp, and so an earlier
+// version of this cut-off counted it as changed on every settle (the
+// keys-only cut-off before it called two empty ones equal). A DataView keeps
+// its bytes where Object.keys cannot see them, so it still counts as changed.
 test('reduce 3-arg: an empty typed array that stays empty is silent, and a DataView counts as changed', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, { a: { n: 0 } })
@@ -1008,13 +1009,13 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object
   ok(Object.is([...(views[4].value() as Map<object, number>).values()][0], -0))
 })
 
-// An array with an item before its first hole, or a Map with a primitive key
-// before an object key, used to be walked twice: once up to the hole or the
-// object key, then again from the start. Nested, that doubled the work at
-// every level: an unchanged settle of 24 such arrays took about 2 s, and of 22
-// such Maps about 1.8 s. Each item of these folds is compared once now (under
-// 1 ms here), so the 100 ms bound holds with a wide margin on this noisy box,
-// and the old walk misses it by about 20 times.
+// An earlier version of this cut-off walked an array with an item before its
+// first hole, or a Map with a primitive key before an object key, twice: once
+// up to the hole or the object key, then again from the start. Nested, that
+// doubled the work at every level: an unchanged settle of 24 such arrays took
+// about 2 s, and of 22 such Maps about 1.8 s. Each item of these folds is
+// compared once now (under 1 ms here), so the 100 ms bound holds with a wide
+// margin on this noisy box, and that earlier walk misses it by about 20 times.
 test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an object key at each level, settles in linear time', () => {
   const kept = (acc: any) => acc
   const arrays = () => {
