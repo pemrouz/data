@@ -1015,11 +1015,21 @@ test('reduce 3-arg: a 0 that turns -0 inside an array, a sparse array, an object
 // doubled the work at every level: an unchanged settle of 24 such arrays took
 // about 2 s, and of 22 such Maps about 1.8 s. Each item of these folds is
 // compared once now (under 1 ms here), so the 100 ms bound holds with a wide
-// margin on this noisy box, and that earlier walk misses it by about 20 times.
+// margin on this noisy box. Since the first walk gives up past a million
+// counted values, such a double walk would now cost only 25 to 110 ms here
+// (the arrays, then the Maps), near or within the bound. But it would count
+// about 2 to the power of 24 values and hand the fold to the walk that
+// compares it as a graph, so a change only in the sharing at the bottom of
+// the nest would re-emit. That pins it by count.
 test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an object key at each level, settles in linear time', () => {
   const kept = (acc: any) => acc
-  const arrays = () => {
-    let x: any = 0
+  // At the bottom, l and r share one { n: 1 }, or r gets its own.
+  const bottom = (r: any) => {
+    const c = { n: 1 }
+    return { l: c, r: r.share ? c : { n: 1 } }
+  }
+  const arrays = (r: any) => {
+    let x: any = bottom(r)
     for (let i = 0; i < 24; i++) {
       const a: any[] = []
       a[0] = x // an item first
@@ -1028,21 +1038,23 @@ test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an obje
     }
     return x
   }
-  const maps = () => {
-    let x: any = 0
+  const maps = (r: any) => {
+    let x: any = bottom(r)
     for (let i = 0; i < 22; i++) x = new Map<any, any>([['a', x], [{ k: i }, i]])
     return x
   }
-  for (const [name, init] of [['arrays', arrays], ['maps', maps]] as const) {
+  for (const [name, build] of [['arrays', arrays], ['maps', maps]] as const) {
     const rt = new Runtime()
-    const src = new SourceNode<any>(rt, { a: { n: 1 } })
-    const seen = nexts(reduce(src, kept, kept, init))
+    const src = new SourceNode<any>(rt, { a: { share: true } })
+    const seen = nexts(reduce(src, (_acc: any, r: any) => build(r), kept, () => build({ share: true })))
     src.write('a', ['tag'], 0) // warm
     const t0 = performance.now()
     src.write('a', ['tag'], 1) // a field the fold does not read
     const ms = performance.now() - t0
     ok(ms < 100, `nested ${name}: an unchanged settle took ${ms.toFixed(1)} ms`)
     same(seen.length, 0, 'the same value: silent')
+    src.write('a', ['share'], false) // only the sharing at the bottom changed
+    same(seen.length, 0, `nested ${name}: each level compared once, by its paths: silent`)
   }
 })
 
