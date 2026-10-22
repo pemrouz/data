@@ -1343,6 +1343,42 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
   ok(now().x === now().y)
 })
 
+// The second walk notes the top pair too. Here the top object links to
+// itself, then to an equal copy that links to itself, then to itself again.
+// Every path reads the same, but one object becomes two, and then two become
+// one. A second walk that began its notes one level down would not note the
+// top pair, so it would not see the old top meet two partners (the new top
+// and its copy), and it would miss both changes.
+test('reduce 3-arg: a fold whose top object links to itself re-emits when the link moves to an equal copy, and back', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { split: false } })
+  const build = (r: any) => {
+    const top: any = { n: 1 }
+    if (r.split) {
+      const copy: any = { n: 1 }
+      copy.self = copy
+      top.self = copy
+    } else top.self = top
+    return top
+  }
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ split: false }))
+  const seen = nexts(acc)
+  const now = () => acc.value() as any
+  src.write('a', ['tag'], 'p')
+  same(seen.length, 0, 'the same value: silent')
+
+  src.write('a', ['split'], true)
+  same(seen.length, 1, 'one object became two: re-emits')
+  ok(now().self !== now() && now().self.self === now().self)
+
+  src.write('a', ['tag'], 'q')
+  same(seen.length, 1, 'the same value: silent')
+
+  src.write('a', ['split'], false)
+  same(seen.length, 2, 'two objects became one: re-emits')
+  ok(now().self === now())
+})
+
 // A ring of one seat and a ring of two equal seats read the same on every
 // path, but walking next until you come back counts 1 and 2. Growing, a seat
 // of the old ring meets a second seat of the new one; shrinking, two seats of
