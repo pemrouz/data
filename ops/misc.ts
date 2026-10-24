@@ -519,9 +519,17 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   if (ka.length !== kb.length) return false
   if (seen === null) {
     if ((budget.left -= ka.length) < 0) throw GIVE_UP
-  } else {
+  } else if (c === Object || Object.getPrototypeOf(a) === Object.prototype) {
     // The second walk notes a plain object here, once it has its keys, unless
-    // it is small (see FLAT), and keeps it if it is (see keep).
+    // it is small (see FLAT), and keeps it if it is (see keep). metBefore has
+    // noted or kept every other kind (a Map, a Set, a Date, a String object,
+    // ...) already, by its own size and values, so it is not kept again here
+    // as if it were a plain object of no keys. `c` is Object for a plain
+    // object only, but not for every one: a plain object with an own
+    // "constructor" key reads that key there. Such an object would then be
+    // neither noted nor kept, so a cycle through it would never end, and a
+    // shared object of that kind would be walked again on every path to it.
+    // So when `c` is not Object the prototype tells, as in kindNow.
     keep(a, b, ka.length > FLAT ? NOT_SMALL : heldKind(a, ka, seen), seen)
   }
   if (ka.length === 0) {
@@ -589,9 +597,11 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // equal), false when one of the two was met with another partner (the shape
 // changed), and undefined when both are new, to compare in full. A new pair
 // is noted unless a is small (see FLAT), and kept if it is (see keep): here
-// when a is an array, a Map, a Set or a typed array, and in deepEq when a is
-// a plain object. The kept pairs and the note are looked in first, so a noted
-// object met again costs two lookups, however big it is.
+// when a is of any kind but a plain object (an array, a Map, a Set, a typed
+// array, a String object, a Date, ...), and in deepEq when a is a plain
+// object. So each pair is noted or kept once, by its own kind. The kept pairs
+// and the note are looked in first, so a noted object met again costs two
+// lookups, however big it is.
 function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined {
   if (seen === null) throw GIVE_UP
   if (a === seen.sa ? b === seen.sb : a === seen.fa && b === seen.fb) return true
@@ -661,7 +671,10 @@ const PLAIN = -1
 // array filled with one row, would have it compared once for each slot. So
 // the walk keeps the last pair it began to compare whose first object is small
 // and holds an object, and the last whose first object is flat, and meeting
-// either pair again counts as equal at once (metBefore). That is safe:
+// either pair again counts as equal at once (metBefore). metBefore keeps a
+// pair of any kind but a plain object by kindNow, and deepEq a plain object by
+// its keys, so each pair is kept or noted once, by its own kind, and a kept
+// pair's first object is always of the kind it is kept as. That is safe:
 // - the walk keeps a pair just before it compares it. Comparing a small
 //   object meets flat objects only, and comparing a flat one meets no object,
 //   so the walk neither keeps another pair of that kind nor meets this pair

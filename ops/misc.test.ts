@@ -1699,6 +1699,12 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
 // objects in turn are compared in full on each path, since
 // the pair the walk keeps is always the other one: 4208. Rows that each hold
 // one flat kid: each row is looked up, and the kid once: 2210, or 4208.
+// Paths that alternate between one flat object and one Map of 17 entries,
+// which the walk notes: the flat object is looked up once (2), and the Map on
+// each of its 500 paths (1000), so 1210. The Map is noted, not kept, so the
+// kept flat pair stays the flat object. A walk that also kept the Map as its
+// flat pair (as round 9's did, when deepEq found it had no own keys) loses
+// the flat object once and looks it up again: 1212.
 test('reduce 3-arg: past the budget, the second walk compares a small object once on paths in a row to it, by count', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const q = nums(10000)
@@ -1713,6 +1719,7 @@ test('reduce 3-arg: past the budget, the second walk compares a small object onc
     ['1000 paths to one [1, 2]', () => { const c = [1, 2]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 210],
     ['1000 paths to two { a, kid: { b } } in turn', () => { const c = { a: 1, kid: { b: 2 } }; const d = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 4208],
     ['1000 rows that hold one flat kid', () => { const k = { b: 2 }; return { bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: k })) } }, 2210],
+    ['1000 paths that alternate between one flat object and one noted Map', () => { const f = { a: 1 }; const m = new Map(nums(17).map((i) => [i, i])); return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? m : f)) } }, 1210],
   ]
   const get = Map.prototype.get
   for (const [what, build, gets] of folds) {
@@ -1887,6 +1894,44 @@ test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or
     ['two holders of one deep object met before', (v) => { const d = { m: { n: [1] } }; const c = { kid: d }; return { first: d, x: c, y: v ? { kid: d } : c } }, 1],
     ['two holders of one object of 16 keys', (v) => { const k = keyed(16); const c = { kid: k }; return { x: c, y: v ? { kid: k } : c } }, 0],
   ])
+})
+
+// A plain object can have an own "constructor" key, and reading `constructor`
+// on it gives that key's value, not Object. The second walk still notes such
+// an object when it is not small, as it tells a plain object by its
+// prototype. A walk that told one by `constructor` alone would neither note
+// nor keep it: it would follow a ring of them until the stack overflows, so
+// the unchanged ring would re-emit on every settle, and it would walk a
+// shared object of that kind again on each path to it: here a DAG of 40
+// levels, past the budget, has 2 to the power 40 paths. The first unrelated
+// settle runs the first walk to the budget and then the noted walk (about
+// 0.1 s here); the bound leaves ten times that.
+test('reduce 3-arg: on a fold compared as a graph, a plain object with an own "constructor" key is noted', () => {
+  const ring = (r: any) => {
+    const a: any = { constructor: 'x', n: r.n }
+    a.next = { constructor: 'y', next: a }
+    return a
+  }
+  const dag = (r: any) => {
+    let x: any = { constructor: 'bottom', n: r.n }
+    for (let i = 0; i < 40; i++) x = { constructor: i, l: x, r: x }
+    return x
+  }
+  for (const [what, build] of [['a ring', ring], ['a DAG of 40 levels', dag]] as const) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 1 } })
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ n: 1 }))
+    const seen = nexts(acc)
+    const t0 = performance.now()
+    src.write('a', ['tag'], 'p') // a field the fold does not read
+    const ms = performance.now() - t0
+    ok(ms < 1000, `${what}: an unchanged settle took ${ms.toFixed(1)} ms`)
+    same(seen.length, 0, `${what}: the same value: silent`)
+    src.write('a', ['n'], 2)
+    same(seen.length, 1, `${what}: re-emits`)
+    src.write('a', ['tag'], 'q')
+    same(seen.length, 1, `${what}: the same value again: silent`)
+  }
 })
 
 // The second walk looks in its note before it lists an object's keys. Listing
