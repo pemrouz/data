@@ -1856,14 +1856,18 @@ test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or 
 // An object that holds an object which is not flat is not small, so the walk
 // notes it, even when the object it holds is noted by itself: an object of 17
 // keys, an array of 17 numbers, a typed array of 17 items, a Map of 17 entries,
-// a Set of 17 members, a String object of 17 characters, or a deep object the
-// walk met before, on another path.
+// a Set of 17 members, a String object of 17 characters, an array, an object,
+// a Map or a Set that holds a flat object, or a deep object the walk met
+// before, on another path.
 // Here a shared holder splits into two that still share that object, so only
 // the holder's sharing changed: that re-emits. A walk that took the held object
 // for flat (by its kind alone, without its size, or because the walk had noted
 // it) would leave the holder unnoted, compare the two copies in full, find the
 // one shared object on both paths, and stay silent. (Review 8 found that a walk
-// that took an array or a Set of 17 for flat passed the whole suite.)
+// that took an array or a Set of 17 for flat passed the whole suite, and round
+// 9 that one that took a Set holding an object for flat did: since the second
+// walk keeps its last small pair, a Set that holds itself no longer overflows
+// the stack under that mistake.)
 test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or a noted object is noted, even when its copies share that object', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const keyed = (n: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i]))
@@ -1875,6 +1879,11 @@ test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or
     ['two holders of one Set of 17 members', (v) => { const h = new Set(nums(17)); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one String object of 17 characters', (v) => { const t = new String('x'.repeat(17)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 1],
     ['two holders of one String object of 16 characters', (v) => { const t = new String('x'.repeat(16)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 0],
+    ['two holders of one array that holds a flat object', (v) => { const h = [{ m: 1 }]; const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
+    ['two holders of one object that holds a flat object', (v) => { const h = { m: { n: 1 } }; const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
+    ['two holders of one Map whose key is a flat object', (v) => { const h = new Map([[{ k: 1 }, 1]]); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
+    ['two holders of one Map whose value is a flat object', (v) => { const h = new Map([['a', { m: 1 }]]); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
+    ['two holders of one Set whose member is a flat object', (v) => { const h = new Set([{ m: 1 }]); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one deep object met before', (v) => { const d = { m: { n: [1] } }; const c = { kid: d }; return { first: d, x: c, y: v ? { kid: d } : c } }, 1],
     ['two holders of one object of 16 keys', (v) => { const k = keyed(16); const c = { kid: k }; return { x: c, y: v ? { kid: k } : c } }, 0],
   ])
