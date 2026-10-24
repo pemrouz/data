@@ -608,14 +608,16 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 
 // The most values a small object holds. A flat object holds FLAT values or
 // fewer, and none of them is an object: an array of FLAT slots, a plain object
-// of FLAT own keys, a Map of FLAT entries, a Set of FLAT members or a typed
-// array of FLAT items, or fewer, or any other kind (a Date, a RegExp, ...),
-// whose contents the cut-off does not walk into. A small object holds FLAT
-// values or fewer, and each of them that is an object is flat: a row
-// { id, tags: ['x', 'y'] }, a pair [i, [i]]. A flat object is small too. The
-// second walk does not note a small object, because a note costs 10 to 20
-// times what comparing a small object costs (two Maps that grow to a million
-// objects each), and a big fold is mostly small objects. That is safe:
+// of FLAT own keys, a Map of FLAT entries, a Set of FLAT members, a typed
+// array of FLAT items or a String object of FLAT characters (deepEq compares
+// one by its own keys, its characters), or fewer, or any other kind (a Date,
+// a RegExp, ...), whose contents the cut-off does not walk into. A small
+// object holds FLAT values or fewer, and each of them that is an object is
+// flat: a row { id, tags: ['x', 'y'] }, a pair [i, [i]]. A flat object is
+// small too. The second walk does not note a small object, because a note
+// costs 10 to 20 times what comparing a small object costs (two Maps that grow
+// to a million objects each), and a big fold is mostly small objects. That is
+// safe:
 // - comparing a small object walks into flat objects only, and comparing a
 //   flat object walks into no object. An object on a cycle holds the next
 //   object of the cycle, which holds the one after it, so it is not small:
@@ -692,9 +694,9 @@ function keep(a: object, b: object, kind: number, seen: Seen): void {
 }
 
 // The kind of a new pair's first object, for metBefore: of an array, a Map, a
-// Set or a typed array. A plain object is left to deepEq (PLAIN), since only
-// its keys tell, and a listing of the keys of a big one costs as much as
-// comparing it. Any other kind is flat.
+// Set, a typed array or a String object. A plain object is left to deepEq
+// (PLAIN), since only its keys tell, and a listing of the keys of a big one
+// costs as much as comparing it. Any other kind is flat.
 function kindNow(a: object, seen: Seen): number {
   if (Array.isArray(a)) {
     if (a.length > FLAT) return NOT_SMALL
@@ -734,6 +736,7 @@ function otherKind(a: object, seen: Seen): number {
     }
     return kind
   }
+  if (proto === String.prototype) return (a as String).length > FLAT ? NOT_SMALL : IS_FLAT
   return ArrayBuffer.isView(a) && !(a instanceof DataView) && (a as Float64Array).length > FLAT ? NOT_SMALL : IS_FLAT
 }
 
@@ -782,6 +785,7 @@ function flatObject(x: object, seen: Seen): boolean {
     for (const v of x as Set<unknown>) if (isObject(v)) return false
     return true
   }
+  if (proto === String.prototype) return (x as String).length <= FLAT
   return !(ArrayBuffer.isView(x) && !(x instanceof DataView) && (x as Float64Array).length > FLAT)
 }
 
