@@ -330,9 +330,11 @@ function assertPlainInit(init: unknown): void {
 // object that holds an object or more than FLAT values (see FLAT). Meeting a
 // noted pair again counts as equal, and meeting one of the two with another
 // partner counts as changed. A small object is compared in full each time the
-// walk meets it. So when the second walk says the same, its notes match each
-// object of one clone that is not small with exactly one object of the other,
-// link for link, and each small object reads the same on every path to it:
+// walk meets it, unless it is the last one of its kind that the walk began to
+// compare, with the same partner (see keep). So when the second walk says the
+// same, its notes match each object of one clone that is not small with
+// exactly one object of the other, link for link, and each small object reads
+// the same on every path to it:
 // the two clones are the same graph with the same contents, except that the
 // walk does not see which small objects are shared. A pair met again while
 // its first comparison is still running cannot hide a difference: any
@@ -370,8 +372,13 @@ function assertPlainInit(init: unknown): void {
 // levels down, comparing everything before the back link at each turn: a Map
 // of 10000 numbers that links to itself costs about 100 times the same Map
 // with no link. BUDGET bounds these repeats: once the first walk has counted
-// BUDGET values (about 0.1 s of work here), the noted walk takes over, and it
-// goes into each object that is not small once.
+// BUDGET values (about 0.1 s of work here), the noted walk takes over. It goes
+// into each object that is not small once. It goes into a small object once
+// for each path to it from one of those or from the top, so at most 272 or
+// 528 values for each value one of those holds (see FLAT), unless it is the
+// small object it kept (see keep). So many paths in a row to one small object
+// cost it once, and the paths to two or more shared small objects in turn
+// cost what copies of them would.
 //
 // The price of a fold past BUDGET. One with no shared object and no cycle
 // pays for the wasted first walk and then for the noted walk. For each object
@@ -384,24 +391,34 @@ function assertPlainInit(init: unknown): void {
 // arrays. Measured at about BUDGET values, the cut-off alone, against this
 // code with no budget, in one process (one tree per process in brackets):
 // - folds of flat or small objects ({}, [], { a }, [i, i], { a, kid: { b } },
-//   [i, [i]], a Map of { id, tags }, a Set of { a }): 1.5 to 3.1 times
+//   [i, [i]], a Map of { id, tags }, a Set of { a }): 1.5 to 3.3 times
 //   (1.5 to 4.1);
-// - objects of 17 values, each noted: 2.6 to 3.6 (2.2 to 3.9);
+// - objects of 17 values, each noted: 2.6 to 4.0 (2.2 to 3.9);
 // - rows one level deeper, { a, kid: { b, kid: { c } } }, each noted: 3.7 to
 //   4.9 (3.9 to 4.2);
 // - chains of 30 or 95 one-slot arrays or one-key objects, nearly every
-//   object noted: 11 to 13 (12 to 19).
+//   object noted: 11 to 16 (12 to 19).
 // Bigger folds waste less of the first walk but fill a bigger note: at four
 // times BUDGET the small rows cost 2.1 times and the chains 17 (one tree per
 // process: 17 to 24, and 21 to 24 at eight times, where the cut-off alone
 // takes 8 to 10 s). A whole unchanged settle, where structuredClone takes most
 // of the time, at about BUDGET values, against the old code (6b86b80), in one
-// process (one tree per process in brackets): 0.87 to 1.14 times (0.90 to
-// 1.34) on arrays of flat or small objects; 1.25 to 1.6 (1.06 to 1.67) on Maps
-// and Sets of them and on objects of 17 values (the old code never looked
-// inside a Map or a Set); 1.5 to 1.7 (1.3 to 1.6) on rows one level deeper;
-// and 1.9 to 2.4 (1.4 to 2.5) on the chains. At four and eight times BUDGET,
-// one tree per process: 0.90 on the small rows and 2.0 to 2.2 on the chains.
+// process (one tree per process in brackets): 0.8 to 1.2 times (0.90 to
+// 1.34) on arrays of flat or small objects that share none; 1.25 to 1.7 (1.06
+// to 1.67) on Maps and Sets of them and on objects of 17 values (the old code
+// never looked inside a Map or a Set); 1.4 to 1.7 (1.3 to 1.6) on rows one
+// level deeper; and 1.9 to 2.4 (1.4 to 2.5) on the chains. At four and eight
+// times BUDGET, one tree per process: 0.90 on the small rows and 2.0 to 2.2 on
+// the chains.
+// A fold that shares a small object, past BUDGET or with a cycle, pays as
+// above on each path to it, except where the walk kept it (see keep). Many
+// paths in a row to one small object cost it once: an array of 1000000 paths
+// to one { a, kid: { b } } takes 18 to 27 ms for the cut-off alone, against
+// 154 to 238 ms on the old code, and 100000 paths to one object of 272 values
+// 31 to 55 ms against 1.0 to 1.6 s. Paths to two shared small objects in turn
+// cost what copies would: the cut-off alone 2.0 to 2.3 times the old code
+// (which compared by paths, with no note), and a whole settle 1.8 to 2.0
+// times, since structuredClone copies a shared object once.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
@@ -609,9 +626,12 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 //   difference.)
 // - an object that holds a small object that is not flat is not small
 //   itself. So only the top and the objects the walk notes, which it goes
-//   into once each, lead to a small object that is not flat, and each value
-//   of theirs leads the walk to at most FLAT + FLAT * FLAT values (272) that
-//   it compares again on each path to them. A repeat stays bounded.
+//   into once each, lead to a small object that is not flat. Each of their
+//   values (an item, a key's value, a Map's key or value, a member) leads the
+//   walk to at most FLAT + FLAT * FLAT values (272), or FLAT + 2 * FLAT *
+//   FLAT (528) for a small Map whose keys and values are flat objects, which
+//   it compares again on each path to them unless it kept them (see keep). A
+//   repeat stays bounded.
 // - when the walk says the same, each pair it compared holds the same values
 //   in the same places (any difference makes the whole answer false), so two
 //   objects it paired are both flat or neither, and both small or neither.
@@ -645,13 +665,16 @@ const PLAIN = -1
 //   so the walk neither keeps another pair of that kind nor meets this pair
 //   again before that comparison ends. And it ends by saying the same, since
 //   any difference makes the whole walk say no at once;
-// - comparing the pair again would say the same again. A small object is
-//   never noted, and the walk asks a alone, so comparing a small pair writes
-//   no note. It reads the note only for its own objects and their flat
-//   children. The first clone's are never noted. One of the second clone's is
-//   noted only together with an object that is not small, and comparing those
-//   two says no at once (a small object never reads the same as one that is
-//   not), so by then the walk has said no.
+// - comparing the pair again would say the same again. Comparing a small
+//   pair writes no note (a small object is never noted, and the walk asks a
+//   alone). It reads the note only for the two objects of the pair and the
+//   flat objects they hold. The first clone's are never noted. One of the
+//   second clone's is noted only with a partner that is not small, and a
+//   small object never reads the same as one that is not (that one holds
+//   more than FLAT values, or an object that is not flat where the small one
+//   holds a flat object or none). Comparing those two meets only the values
+//   of the noted one, never the kept pair, so the walk says no before it
+//   meets the kept pair again.
 // It keeps one pair of each kind only, so a small object met again after
 // another of its kind is compared in full again: a fold that interleaves the
 // paths to two shared small objects pays on each path what a copy would.
