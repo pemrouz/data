@@ -328,9 +328,8 @@ function assertPlainInit(init: unknown): void {
 // object of the other clone it is first compared with, and notes the pair,
 // unless the object is small: FLAT (16) values or fewer, at most one of them
 // an object, and that one flat: FLAT values or fewer, none of them an object
-// (see FLAT). Meeting a
-// noted pair again counts as equal, and meeting one of the two with another
-// partner counts as changed. A small object is compared in full each time the
+// (see FLAT). Meeting a noted pair again counts as equal, and meeting one of
+// the two with another partner counts as changed. A small object is compared in full each time the
 // walk meets it, unless it is the last one of its kind that the walk began to
 // compare, with the same partner (see keep). So when the second walk says the
 // same, its notes match each object of one clone that is not small with
@@ -346,14 +345,19 @@ function assertPlainInit(init: unknown): void {
 // and a ring of one node that becomes a ring of two equal nodes re-emits,
 // though every path reads the same. A fold with a cycle, more than DEEP
 // levels deep, or counting more than BUDGET values, is compared as a graph,
-// then, and any other fold by its paths.
+// then, and any other fold by its paths. A reduce whose first walk gave up
+// starts its next settles with the noted walk, though (see sameClone), so for
+// up to LAST_WAIT (1024) settles after that, a fold that has become small is
+// compared as a graph too.
 //
 // A clone can also be deeper than any walk here can follow: structuredClone
 // copies a chain of 4800 nested Maps, while the walk overflows the stack
 // after about 1300. Or it can hold more objects that are not small than the
 // note can: a Map holds at most 2^24 entries (16777216), and the walk's note
-// is two Maps, each with one entry for every pair it notes. Then the cut-off
-// counts the fold as changed, so it never stops the view.
+// is two Maps, each with one entry for every pair it notes. An object that
+// holds two objects is not small, so a fold of 16.8 million rows that each
+// hold two objects reaches it. Then the cut-off counts the fold as changed,
+// so it never stops the view.
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
@@ -759,8 +763,11 @@ function keep(a: object, b: object, kind: number, seen: Seen): void {
 
 // The kind of a new pair's first object, for metBefore. A plain object is
 // left to deepEq (PLAIN), since only its keys tell, and a listing of the keys
-// of a big one costs as much as comparing it.
+// of a big one costs as much as comparing it. An array, the commonest kind
+// here, is told first and straight: through otherKind it cost 1.2 to 1.9 times
+// as much past the budget on rows of [], [i, i] and [i, [i]].
 function kindNow(a: object, seen: Seen): number {
+  if (Array.isArray(a)) return width(a, Array.prototype) > FLAT ? NOT_SMALL : oneKind(itemsHeld(a), seen)
   const proto = Object.getPrototypeOf(a)
   return proto === Object.prototype ? PLAIN : otherKind(a, proto, seen)
 }
@@ -809,17 +816,9 @@ function width(x: object, proto: object | null): number {
 // never objects, and the cut-off does not walk into any other kind.
 const MANY: object = {}
 function held(x: object, proto: object | null): object | null {
+  if (proto === Array.prototype) return itemsHeld(x as unknown[])
   let one: object | null = null
-  if (proto === Array.prototype) {
-    const a = x as unknown[]
-    for (let i = 0; i < a.length; i++) {
-      const v = a[i]
-      if (typeof v === 'object' && v !== null) {
-        if (one !== null) return MANY
-        one = v
-      }
-    }
-  } else if (proto === Map.prototype) {
+  if (proto === Map.prototype) {
     for (const [k, v] of x as Map<unknown, unknown>) {
       if (typeof k === 'object' && k !== null) {
         if (one !== null) return MANY
@@ -841,10 +840,24 @@ function held(x: object, proto: object | null): object | null {
   return one
 }
 
+// held for an array: apart, so that kindNow and flatObject call it straight.
+function itemsHeld(a: unknown[]): object | null {
+  let one: object | null = null
+  for (let i = 0; i < a.length; i++) {
+    const v = a[i]
+    if (typeof v === 'object' && v !== null) {
+      if (one !== null) return MANY
+      one = v
+    }
+  }
+  return one
+}
+
 // Whether the object x is flat (see FLAT). x is a value of the first clone. A
 // noted object is not flat, so a plain object is looked up before its keys
-// are listed.
+// are listed. An array is told first, as in kindNow.
 function flatObject(x: object, seen: Seen): boolean {
+  if (Array.isArray(x)) return width(x, Array.prototype) <= FLAT && itemsHeld(x) === null
   const proto = Object.getPrototypeOf(x)
   if (proto === Object.prototype) {
     if (seen.ab.has(x)) return false
