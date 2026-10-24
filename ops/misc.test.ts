@@ -1683,6 +1683,58 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
   }
 })
 
+// Past the budget, the second walk keeps the last pair it began to compare
+// whose first object is small and holds an object, and the last whose first
+// object is flat, and counts either as equal when it meets it again, so a
+// fold with many paths in a row to one small object compares it once. By
+// count: Map.prototype.get calls with an object key in one unrelated settle.
+// The walk looks a new pair up in its note (two Maps, so two calls), but not
+// a kept pair it meets again (the runtime makes no such call in a settle: 0
+// under the budget). Each fold holds bulk (as above, past the budget) and
+// rows, an array of 1000 paths to one object: the top object, bulk, its one
+// array (met 101 times) and rows take 208 calls. One small object,
+// { a, kid: { b } }, takes two more, and so does its kid: 212. A walk that
+// kept no pair looks both up on each path: 4208. The same for a small array,
+// Map or Set. One flat object, { a } or [1, 2]: 210, or 2208. Two small
+// objects in turn are compared in full on each path, since
+// the pair the walk keeps is always the other one: 4208. Rows that each hold
+// one flat kid: each row is looked up, and the kid once: 2210, or 4208.
+test('reduce 3-arg: past the budget, the second walk compares a small object once on paths in a row to it, by count', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const q = nums(10000)
+  const bulk = () => Array.from({ length: 101 }, () => q)
+  const folds: [string, () => unknown, number][] = [
+    ['under the budget', () => { const c = { a: 1, kid: { b: 2 } }; return { rows: nums(1000).map(() => c) } }, 0],
+    ['1000 paths to one { a, kid: { b } }', () => { const c = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
+    ['1000 paths to one [1, [2]]', () => { const c = [1, [2]]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
+    ['1000 paths to one Map whose value is { b }', () => { const c = new Map([['k', { b: 2 }]]); return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
+    ['1000 paths to one Set whose member is { b }', () => { const c = new Set([{ b: 2 }]); return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
+    ['1000 paths to one { a }', () => { const c = { a: 1 }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 210],
+    ['1000 paths to one [1, 2]', () => { const c = [1, 2]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 210],
+    ['1000 paths to two { a, kid: { b } } in turn', () => { const c = { a: 1, kid: { b: 2 } }; const d = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 4208],
+    ['1000 rows that hold one flat kid', () => { const k = { b: 2 }; return { bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: k })) } }, 2210],
+  ]
+  const get = Map.prototype.get
+  for (const [what, build, gets] of folds) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 1 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    let n = 0
+    Map.prototype.get = function (this: Map<unknown, unknown>, k: unknown) {
+      if (typeof k === 'object' && k !== null) n++
+      return get.call(this, k)
+    }
+    try {
+      src.write('a', ['tag'], 1) // a field the fold does not read
+    } finally {
+      Map.prototype.get = get
+    }
+    same(seen.length, 0, `${what}: the same value: silent`)
+    same(n, gets, `${what}: Map.prototype.get calls with an object key`)
+  }
+})
+
 // The two kinds of fold the second walk compares, for the tests below: one
 // that links to itself, and one past the budget (101 times one array of 10000
 // numbers: 1010101 counted values), with no cycle. Each case builds its fold's

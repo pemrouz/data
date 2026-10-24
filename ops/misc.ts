@@ -434,8 +434,17 @@ const budget = { left: 0 }
 const GIVE_UP = Symbol('deepEq: the first walk gives up')
 // On the second walk, each object of either clone that is not small (see FLAT)
 // and the one object of the other clone it was first compared with: ab for
-// the first clone's objects, ba for the second's.
-type Seen = { ab: Map<object, object>; ba: Map<object, object> }
+// the first clone's objects, ba for the second's. Then the last pair the walk
+// began to compare whose first object is small and holds an object (sa, sb),
+// and the last whose first object is flat (fa, fb): see keep.
+type Seen = {
+  ab: Map<object, object>
+  ba: Map<object, object>
+  sa: object | null
+  sb: object | null
+  fa: object | null
+  fb: object | null
+}
 
 // The cut-off: are two clones of the accumulator the same value? A walk that
 // overflows the stack, or whose note outgrows a Map (both a RangeError), says
@@ -450,7 +459,7 @@ function sameClone(a: unknown, b: unknown): boolean {
     } catch (e) {
       if (e !== GIVE_UP) throw e
     }
-    return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map() })
+    return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map(), sa: null, sb: null, fa: null, fb: null })
   } catch (e) {
     if (e instanceof RangeError) return false
     throw e
@@ -493,11 +502,10 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   if (ka.length !== kb.length) return false
   if (seen === null) {
     if ((budget.left -= ka.length) < 0) throw GIVE_UP
-  } else if (ka.length > FLAT || holdsDeep(a, ka, seen)) {
+  } else {
     // The second walk notes a plain object here, once it has its keys, unless
-    // it is small (see FLAT).
-    seen.ab.set(a, b)
-    seen.ba.set(b, a)
+    // it is small (see FLAT), and keeps it if it is (see keep).
+    keep(a, b, ka.length > FLAT ? NOT_SMALL : heldKind(a, ka, seen), seen)
   }
   if (ka.length === 0) {
     // The first walk counts a Map's entries and a Set's members here, not in
@@ -563,19 +571,18 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // with a note. On that walk: true when this pair was met before (it counts as
 // equal), false when one of the two was met with another partner (the shape
 // changed), and undefined when both are new, to compare in full. A new pair
-// is noted unless a is small (see FLAT): here when a is an array, a Map, a Set
-// or a typed array, and in deepEq when a is a plain object. The note is
-// looked in first, so a noted object met again costs two lookups, however
-// big it is.
+// is noted unless a is small (see FLAT), and kept if it is (see keep): here
+// when a is an array, a Map, a Set or a typed array, and in deepEq when a is
+// a plain object. The kept pairs and the note are looked in first, so a noted
+// object met again costs two lookups, however big it is.
 function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined {
   if (seen === null) throw GIVE_UP
+  if (a === seen.sa ? b === seen.sb : a === seen.fa && b === seen.fb) return true
   const pa = seen.ab.get(a)
   const pb = seen.ba.get(b)
   if (pa === undefined && pb === undefined) {
-    if (noteNow(a, seen)) {
-      seen.ab.set(a, b)
-      seen.ba.set(b, a)
-    }
+    const kind = kindNow(a, seen)
+    if (kind !== PLAIN) keep(a, b, kind, seen)
     return undefined
   }
   // The two notes are made together, so pa === b means pb === a.
@@ -617,48 +624,120 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 // each of them.
 const FLAT = 16
 
-// Whether metBefore notes a new pair now: when a is an array, a Map, a Set or
-// a typed array that is not small. A plain object is left to deepEq, since only
+// The kinds of object the second walk tells apart, by what it does with a new
+// pair whose first object is of that kind (see FLAT and keep): a flat object
+// and a small one that holds an object, which it keeps, and one that is not
+// small, which it notes. PLAIN is kindNow's answer for a plain object, which
+// deepEq tells once it has its keys.
+const IS_FLAT = 0
+const IS_SMALL = 1
+const NOT_SMALL = 2
+const PLAIN = -1
+
+// The second walk compares a small object in full on each path to it (see
+// FLAT), so a fold that holds many paths to one small object, such as an
+// array filled with one row, would have it compared once for each slot. So
+// the walk keeps the last pair it began to compare whose first object is small
+// and holds an object, and the last whose first object is flat, and meeting
+// either pair again counts as equal at once (metBefore). That is safe:
+// - the walk keeps a pair just before it compares it. Comparing a small
+//   object meets flat objects only, and comparing a flat one meets no object,
+//   so the walk neither keeps another pair of that kind nor meets this pair
+//   again before that comparison ends. And it ends by saying the same, since
+//   any difference makes the whole walk say no at once;
+// - comparing the pair again would say the same again. A small object is
+//   never noted, and the walk asks a alone, so comparing a small pair writes
+//   no note. It reads the note only for its own objects and their flat
+//   children. The first clone's are never noted. One of the second clone's is
+//   noted only together with an object that is not small, and comparing those
+//   two says no at once (a small object never reads the same as one that is
+//   not), so by then the walk has said no.
+// It keeps one pair of each kind only, so a small object met again after
+// another of its kind is compared in full again: a fold that interleaves the
+// paths to two shared small objects pays on each path what a copy would.
+function keep(a: object, b: object, kind: number, seen: Seen): void {
+  if (kind === NOT_SMALL) {
+    seen.ab.set(a, b)
+    seen.ba.set(b, a)
+  } else if (kind === IS_SMALL) {
+    seen.sa = a
+    seen.sb = b
+  } else {
+    seen.fa = a
+    seen.fb = b
+  }
+}
+
+// The kind of a new pair's first object, for metBefore: of an array, a Map, a
+// Set or a typed array. A plain object is left to deepEq (PLAIN), since only
 // its keys tell, and a listing of the keys of a big one costs as much as
 // comparing it. Any other kind is flat.
-function noteNow(a: object, seen: Seen): boolean {
+function kindNow(a: object, seen: Seen): number {
   if (Array.isArray(a)) {
-    if (a.length > FLAT) return true
-    for (let i = 0; i < a.length; i++) if (!flatValue(a[i], seen)) return true
-    return false
+    if (a.length > FLAT) return NOT_SMALL
+    let kind = IS_FLAT
+    for (let i = 0; i < a.length; i++) {
+      const k = valueKind(a[i], seen)
+      if (k === NOT_SMALL) return NOT_SMALL
+      if (k === IS_SMALL) kind = IS_SMALL
+    }
+    return kind
   }
-  return Object.getPrototypeOf(a) !== Object.prototype && noteKind(a, seen)
+  return Object.getPrototypeOf(a) === Object.prototype ? PLAIN : otherKind(a, seen)
 }
 
-// noteNow for any kind but an array or a plain object: apart, so that noteNow
+// kindNow for any kind but an array or a plain object: apart, so that kindNow
 // stays small enough for V8 to inline.
-function noteKind(a: object, seen: Seen): boolean {
+function otherKind(a: object, seen: Seen): number {
   const proto = Object.getPrototypeOf(a)
   if (proto === Map.prototype) {
-    if ((a as Map<unknown, unknown>).size > FLAT) return true
-    for (const [k, v] of a as Map<unknown, unknown>) if (!flatValue(k, seen) || !flatValue(v, seen)) return true
-    return false
+    if ((a as Map<unknown, unknown>).size > FLAT) return NOT_SMALL
+    let kind = IS_FLAT
+    for (const [k, v] of a as Map<unknown, unknown>) {
+      const kk = valueKind(k, seen)
+      const kv = valueKind(v, seen)
+      if (kk === NOT_SMALL || kv === NOT_SMALL) return NOT_SMALL
+      if (kk === IS_SMALL || kv === IS_SMALL) kind = IS_SMALL
+    }
+    return kind
   }
   if (proto === Set.prototype) {
-    if ((a as Set<unknown>).size > FLAT) return true
-    for (const v of a as Set<unknown>) if (!flatValue(v, seen)) return true
-    return false
+    if ((a as Set<unknown>).size > FLAT) return NOT_SMALL
+    let kind = IS_FLAT
+    for (const v of a as Set<unknown>) {
+      const k = valueKind(v, seen)
+      if (k === NOT_SMALL) return NOT_SMALL
+      if (k === IS_SMALL) kind = IS_SMALL
+    }
+    return kind
   }
-  return ArrayBuffer.isView(a) && !(a instanceof DataView) && (a as Float64Array).length > FLAT
+  return ArrayBuffer.isView(a) && !(a instanceof DataView) && (a as Float64Array).length > FLAT ? NOT_SMALL : IS_FLAT
 }
 
-// Whether a plain object holds, among the values of its keys ka, an object
-// that is not flat.
-function holdsDeep(a: object, ka: string[], seen: Seen): boolean {
-  for (let i = 0; i < ka.length; i++) if (!flatValue((a as any)[ka[i]], seen)) return true
-  return false
+// The kind of a plain object of FLAT keys or fewer, ka, by the values of
+// those keys.
+function heldKind(a: object, ka: string[], seen: Seen): number {
+  let kind = IS_FLAT
+  for (let i = 0; i < ka.length; i++) {
+    const k = valueKind((a as any)[ka[i]], seen)
+    if (k === NOT_SMALL) return NOT_SMALL
+    if (k === IS_SMALL) kind = IS_SMALL
+  }
+  return kind
 }
 
-// Whether x is not an object, or a flat one (see FLAT). x is a value of the
-// first clone. A noted object is not flat, so a plain object is looked up
-// before its keys are listed.
-function flatValue(x: unknown, seen: Seen): boolean {
-  if (typeof x !== 'object' || x === null) return true
+// What a value x adds to the kind of an object of FLAT values or fewer that
+// holds it: nothing when x is not an object (IS_FLAT), IS_SMALL when x is a
+// flat object, NOT_SMALL when it is any other object.
+function valueKind(x: unknown, seen: Seen): number {
+  if (typeof x !== 'object' || x === null) return IS_FLAT
+  return flatObject(x, seen) ? IS_SMALL : NOT_SMALL
+}
+
+// Whether the object x is flat (see FLAT). x is a value of the first clone. A
+// noted object is not flat, so a plain object is looked up before its keys
+// are listed.
+function flatObject(x: object, seen: Seen): boolean {
   if (Array.isArray(x)) {
     if (x.length > FLAT) return false
     for (let i = 0; i < x.length; i++) if (isObject(x[i])) return false
