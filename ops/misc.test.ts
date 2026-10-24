@@ -878,6 +878,56 @@ test('reduce 3-arg: an empty typed array that stays empty is silent, and a DataV
   same((bytes.value() as DataView).getUint8(0), 3)
 })
 
+// A String object compares by its value, as one string. Compared by its own
+// keys, its characters, as up to round 10, an empty one, which has no keys,
+// counted as changed, so an unchanged fold that held one re-emitted on every
+// settle (the keys-only cut-off before this lane was silent there), and any
+// other cost a key listing and a read per character on each path to it: a
+// small object that held a String object of 16 characters, met on paths in
+// turn, cost 5 to 7 times the dearest small object (review 10). This pins
+// both, under the budget (the first walk) and past it (the noted walk): the
+// empty one stays silent, and no settle lists a String object's keys.
+test('reduce 3-arg: a String object compares by its value: an empty one that stays empty is silent, and its keys are never listed', () => {
+  const q = Array.from({ length: 10000 }, (_, i) => i)
+  const build = (r: any, big: boolean) => {
+    const top: any = {
+      s: new String(r.s),
+      rows: Array.from({ length: 100 }, (_, i) => [i, new String(r.s + 'ab')]),
+      m: new Map([[new String('k'), new String(r.s)]]),
+    }
+    if (big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    return top
+  }
+  for (const big of [false, true]) {
+    const what = big ? 'past the budget' : 'under the budget'
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { s: '' } })
+    const acc = reduce(src, (_o: any, r: any) => build(r, big), (o: any) => o, () => build({ s: '' }, big))
+    const seen = nexts(acc)
+    const keys = Object.keys
+    let listed = 0
+    Object.keys = ((o: object) => {
+      if (o instanceof String) listed++
+      return keys(o)
+    }) as typeof Object.keys
+    try {
+      for (let i = 0; i < 3; i++) src.write('a', ['tag'], i) // a field the fold does not read
+    } finally {
+      Object.keys = keys
+    }
+    same(seen.length, 0, `${what}: an empty String object that stays empty: silent`)
+    same(listed, 0, `${what}: no String object had its keys listed`)
+    src.write('a', ['s'], 'x')
+    same(seen.length, 1, `${what}: re-emits`)
+    same(String((acc.value() as any).s), 'x')
+    src.write('a', ['s'], 'y')
+    same(seen.length, 2, `${what}: a character changes: re-emits`)
+    same(String((acc.value() as any).m.values().next().value), 'y')
+    src.write('a', ['tag'], 9)
+    same(seen.length, 2, `${what}: the same value: silent`)
+  }
+})
+
 // A key that one side lacks reads as undefined there, so { x: undefined }
 // used to equal { y: undefined }: the key moved and nothing was emitted.
 test('reduce 3-arg: a key that moves while its value stays undefined re-emits', () => {
@@ -1654,9 +1704,9 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
 })
 
 // The second walk does not note a small object: an array, a plain object, a
-// Map, a Set, a typed array or a String object of 16 values or fewer, at most
-// one of them an object, and that one flat (16 values or fewer, none of them
-// an object), or a Date. Noting a million small objects cost 10 to 20 times
+// Map, a Set or a typed array of 16 values or fewer, at most one of them an
+// object, and that one flat (16 values or fewer, none of them an object), or
+// a Date or a String object of any length, each compared as one value. Noting a million small objects cost 10 to 20 times
 // what comparing them cost. So on a fold compared as a graph, a change only in
 // which small objects it shares is silent, as on a fold compared by its
 // paths. One value more, here or in the object it holds, a second object
@@ -1709,7 +1759,8 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
     ['a Map of two entries whose keys are flat objects', () => new Map([[{ k: 1 }, 1], [{ k: 2 }, 2]]), 1, cyclic],
     ['a Set of two flat objects', () => new Set([{ n: 1 }, { n: 2 }]), 1, cyclic],
     ['an object that holds a String object of 16 characters', () => ({ kid: new String('x'.repeat(FLAT)) }), 0, cyclic],
-    ['an object that holds a String object of 17 characters', () => ({ kid: new String('x'.repeat(FLAT + 1)) }), 1, cyclic],
+    ['an object that holds a String object of 17 characters', () => ({ kid: new String('x'.repeat(FLAT + 1)) }), 0, cyclic],
+    ['a String object of 1000 characters', () => new String('x'.repeat(1000)), 0, cyclic],
     ['an object that holds an object of 16 keys', () => ({ kid: keyed(FLAT) }), 0, cyclic],
     ['an object that holds an object of 17 keys', () => ({ kid: keyed(FLAT + 1) }), 1, cyclic],
     ['an array that holds a typed array of 16 items', () => [new Float64Array(FLAT)], 0, cyclic],
@@ -1934,6 +1985,11 @@ test('reduce 3-arg: on a fold compared as a graph, a change inside a flat or a s
     ['a typed array of 100: 0 turns -0', (v) => { const t = new Float64Array(100); t[50] = v ? -0 : 0; return t }, 1],
     ['a Date moves', (v) => new Date(1000 + v), 1],
     ['an invalid Date stays invalid', () => new Date(NaN), 0],
+    ['a String object: a character changes', (v) => new String(v ? 'ab' : 'aa'), 1],
+    ['a String object: grows', (v) => new String(v ? 'aa' : 'a'), 1],
+    ['a String object of 17 characters: the last changes', (v) => new String('x'.repeat(16) + v), 1],
+    ['an empty String object stays empty', () => new String(''), 0],
+    ['a Map keyed by a String object: the key changes', (v) => new Map([[new String('k' + v), 1]]), 1],
     ['a shared flat array: the second path changes', (v) => { const c = [1, 2, 0]; return { x: c, y: v ? [1, 2, 1] : c } }, 1],
     ['a shared flat array: the first path changes', (v) => { const c = [1, 2, 0]; return { x: v ? [1, 2, 1] : c, y: c } }, 1],
     ['a shared flat object becomes two and one differs', (v) => { const c = { a: 0 }; return { x: c, y: v ? { a: 1 } : c, z: c } }, 1],
@@ -1987,9 +2043,10 @@ test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or 
 // An object that holds an object which is not flat is not small, so the walk
 // notes it, even when the object it holds is noted by itself: an object of 17
 // keys, an array of 17 numbers, a typed array of 17 items, a Map of 17 entries,
-// a Set of 17 members, a String object of 17 characters, an array, an object,
-// a Map or a Set that holds a flat object, or a deep object the walk met
-// before, on another path.
+// a Set of 17 members, an array, an object, a Map or a Set that holds a flat
+// object, or a deep object the walk met before, on another path. A String
+// object is compared as one value, so it is flat at any length, and the
+// holders of one are not noted.
 // Here a shared holder splits into two that still share that object, so only
 // the holder's sharing changed: that re-emits. A walk that took the held object
 // for flat (by its kind alone, without its size, or because the walk had noted
@@ -2008,8 +2065,8 @@ test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or
     ['two holders of one typed array of 17 items', (v) => { const t = new Float64Array(17); const c = [t]; return { x: c, y: v ? [t] : c } }, 1],
     ['two holders of one Map of 17 entries', (v) => { const m = new Map(Object.entries(keyed(17))); const c = { m }; return { x: c, y: v ? { m } : c } }, 1],
     ['two holders of one Set of 17 members', (v) => { const h = new Set(nums(17)); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
-    ['two holders of one String object of 17 characters', (v) => { const t = new String('x'.repeat(17)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 1],
     ['two holders of one String object of 16 characters', (v) => { const t = new String('x'.repeat(16)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 0],
+    ['two holders of one String object of 1000 characters', (v) => { const t = new String('x'.repeat(1000)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 0],
     ['two holders of one array that holds a flat object', (v) => { const h = [{ m: 1 }]; const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one object that holds a flat object', (v) => { const h = { m: { n: 1 } }; const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one Map whose key is a flat object', (v) => { const h = new Map([[{ k: 1 }, 1]]); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
