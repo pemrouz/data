@@ -376,55 +376,73 @@ function assertPlainInit(init: unknown): void {
 // to the power of their number. On a cycle it goes round until it is DEEP
 // levels down, comparing everything before the back link at each turn: a Map
 // of 10000 numbers that links to itself costs about 100 times the same Map
-// with no link. BUDGET bounds these repeats: once the first walk has counted
-// BUDGET values (about 0.1 s of work here), the noted walk takes over. It goes
-// into each object that is not small once. It goes into a small object once
-// for each path to it from one of those or from the top, so at most 2 objects
-// and 2 * FLAT values for each value one of those holds (see FLAT), unless it
-// is a pair it kept (see keep). So many paths in a row to one small object
-// cost it once, and the paths to two or more shared small objects in turn
-// cost what copies of them would, which is at most twice what copies of flat
-// objects cost.
+// with no link. All the numbers below are the cut-off alone unless a whole
+// settle is named, one tree per process; the old code (6b86b80) never looked
+// inside a Map or a Set, so for those it is not a fair base, and round 7's
+// code (a217796) is named instead.
 //
-// The price of a fold past BUDGET. One with no shared object and no cycle
-// pays for the wasted first walk and then for the noted walk. For each object
-// it meets, the noted walk adds two lookups in its note and the small check,
-// which reads no more than comparing the object does. For each object it
-// notes, it adds two writes to the note: the dearest part, and dearer as the
-// note grows. So the price rises with the share of objects noted and, where
-// that share is high, with the fold's size. It is highest where nearly every
-// object is noted and is the cheapest kind to compare: a chain of one-slot
-// arrays. Measured at about BUDGET values, the cut-off alone, against this
-// code with no budget, in one process (one tree per process in brackets):
-// - folds of flat or small objects ({}, [], { a }, [i, i], { a, kid: { b } },
-//   [i, [i]], a Map of { id, tags }, a Set of { a }): 1.5 to 3.3 times
-//   (1.5 to 4.1);
-// - objects of 17 values, each noted: 2.6 to 4.0 (2.2 to 3.9);
-// - rows one level deeper, { a, kid: { b, kid: { c } } }, each noted: 3.7 to
-//   4.9 (3.9 to 4.2);
-// - chains of 30 or 95 one-slot arrays or one-key objects, nearly every
-//   object noted: 11 to 16 (12 to 19).
-// Bigger folds waste less of the first walk but fill a bigger note: at four
-// times BUDGET the small rows cost 2.1 times and the chains 17 (one tree per
-// process: 17 to 24, and 21 to 24 at eight times, where the cut-off alone
-// takes 8 to 10 s). A whole unchanged settle, where structuredClone takes most
-// of the time, at about BUDGET values, against the old code (6b86b80), in one
-// process (one tree per process in brackets): 0.8 to 1.2 times (0.90 to
-// 1.34) on arrays of flat or small objects that share none; 1.25 to 1.7 (1.06
-// to 1.67) on Maps and Sets of them and on objects of 17 values (the old code
-// never looked inside a Map or a Set); 1.4 to 1.7 (1.3 to 1.6) on rows one
-// level deeper; and 1.9 to 2.4 (1.4 to 2.5) on the chains. At four and eight
-// times BUDGET, one tree per process: 0.90 on the small rows and 2.0 to 2.2 on
-// the chains.
-// A fold that shares a small object, past BUDGET or with a cycle, pays as
-// above on each path to it, except where the walk kept it (see keep). Many
-// paths in a row to one small object cost it once: an array of 1000000 paths
-// to one { a, kid: { b } } takes 18 to 27 ms for the cut-off alone, against
-// 154 to 238 ms on the old code, and 100000 paths to one object of 272 values
-// 31 to 55 ms against 1.0 to 1.6 s. Paths to two shared small objects in turn
-// cost what copies would: the cut-off alone 2.0 to 2.3 times the old code
-// (which compared by paths, with no note), and a whole settle 1.8 to 2.0
-// times, since structuredClone copies a shared object once.
+// The first walk's price. BUDGET bounds these repeats: the first walk counts at
+// most BUDGET values, about 60 to 70 ms of work here, on any fold whose paths
+// count that many, however few objects it has. Its worst case is a fold that
+// counts just under BUDGET: it never gives up, so it pays that on every settle
+// (23 linked tasks count 785568 values and take about 50 ms). A fold that
+// counts more gives up, and the reduce remembers it (see sameClone): it pays
+// the first walk once in 17 to 1025 settles, not on each. 24 to 60 linked tasks
+// give up: their first walk takes 61 to 71 ms, their noted walk 0.06 to 0.12
+// ms. Through fero, one write to a field the fold does not read, next to a Map
+// of 28 or 60 such tasks, holds the event loop 2.7 to 2.8 ms (the median of 60
+// writes; the old data, which never looked inside a Map, 2.6 to 2.9 ms; round
+// 9's code 50 to 56 ms on every write), and 48 to 75 ms on the writes that try
+// the first walk again (the 1st, 18th and 51st of 60); 23 tasks, which never
+// give up, 40 to 44 ms on every write. The cyclic Map of 10000 numbers costs 47
+// ms on a settle that tries the first walk, 0.6 ms on the others.
+//
+// The noted walk's price. It goes into each object that is not small once,
+// and into a small object once for each path to it from one of those or from
+// the top: at most 2 objects and 2 * FLAT values for each value one of those
+// holds (see FLAT), unless it is a pair it kept (see keep). For each object it
+// meets, it adds two lookups in its note and the small check, which reads no
+// more than comparing the object does. For each object it notes, it adds two
+// writes to the note: the dearest part, and dearer as the note grows. So the
+// price rises with the share of objects noted and, where that share is high,
+// with the fold's size. Past BUDGET, at about a million values, against this
+// code with no budget (b575268), on a settle that tries the first walk (on
+// the others its 60 to 70 ms come off):
+// - rows of flat or small objects that share none ({}, [], { a }, [i, i],
+//   { a, kid: { b } }, [i, [i]], a Map of { id, tags }, a Set of { a }): 1.5
+//   to 3.0 times, and 0.88 to 1.07 times round 9's code (d2db02d);
+// - rows that hold two objects or more ({ a: { b }, c: { d } }, { id, tags,
+//   meta: { t } }, 16 flat objects), which round 9's rule left small and this
+//   one notes: 2.9 to 3.9 times, which is what round 7's code paid (0.96 to
+//   1.15 times it), and 1.0 to 3.6 times round 9's: a million [i, [i], [i]]
+//   take 0.86 s against 0.24 s (round 7: 0.76 s);
+// - objects of 17 values and rows a level deeper: 4.3 to 4.6; chains of
+//   one-slot arrays, nearly every object noted: 12 to 16. Round 8 measured
+//   the chains at 17 to 24 times at four million values and 21 to 24 at eight
+//   (8 to 10 s).
+// A whole unchanged settle, where structuredClone takes most of the time:
+// review 7's four rows 0.62 to 0.85 times round 7's code (round 9: 0.60 to
+// 0.98) and 1.03 to 1.37 times the old code; rows that hold two objects 0.97
+// to 0.98 times round 7's.
+// Shared objects. Many paths in a row to one small object cost it once: a
+// million paths to one { a, kid: { b } } take 21 to 22 ms (round 7's code,
+// which noted that row, 30 ms; the old code 190 ms). Paths that alternate
+// between shared small objects cost on each path what a copy would: at most
+// 2 objects and 2 * FLAT values. Per path, past BUDGET: 0.4 µs for
+// { a, kid: { b } }, 0.5 µs for { at: Date } or the largest small array, and
+// 2.0 to 2.35 µs for the largest small plain object or Map (FLAT values, one
+// of them a flat object of FLAT). Round 7's code never noted a flat object
+// either, and its own worst, flat objects of FLAT values in turn, costs 0.3
+// µs for arrays and 1.0 to 1.15 µs for plain objects and Maps: so the worst
+// here is 1.6 to 2.3 times round 7's worst (2.5 µs against 1.1 in a fold
+// whose note holds a million objects). On the very same shapes round 7's code
+// noted the small object and paid 0.14 µs. An object that holds two objects
+// or more is noted, so meeting it again costs two lookups: 100000 paths that
+// alternate between two Maps of 16 flat objects, two of 16 flat keys and
+// values, or two objects of 16 flat objects take 29 to 39 ms (round 7's code
+// 39 to 42 ms; round 9's, which left them small, 2.2 to 3.6 s), and 3 to 4
+// ms once the first walk has given up; 16 Dates, 16 {}, or Maps of 16
+// {} -> {} or Date -> Date in turn, 0.89 to 1.06 times round 7's code.
 //
 // The kind check is cheap on purpose (this runs on every settle, over the whole
 // accumulator). `constructor` is an inherited, cached read; only when it
