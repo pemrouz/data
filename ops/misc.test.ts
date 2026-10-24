@@ -2026,10 +2026,13 @@ test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or
 // prototype. A walk that told one by `constructor` alone would neither note
 // nor keep it: it would follow a ring of them until the stack overflows, so
 // the unchanged ring would re-emit on every settle, and it would walk a
-// shared object of that kind again on each path to it: here a DAG of 40
-// levels, past the budget, has 2 to the power 40 paths. The first unrelated
+// shared object of that kind again on each path to it: here a DAG of 24
+// levels, past the budget, has 2 to the power 24 paths. The first unrelated
 // settle runs the first walk to the budget and then the noted walk (about
-// 0.1 s here); the bound leaves ten times that.
+// 0.1 s here); the bound leaves ten times that. A walk that followed every
+// path takes seconds and fails the bound. (At 40 levels, as first written,
+// such a walk would never end, and a broken budget or note would hang the
+// whole suite instead of failing it.)
 test('reduce 3-arg: on a fold compared as a graph, a plain object with an own "constructor" key is noted', () => {
   const ring = (r: any) => {
     const a: any = { constructor: 'x', n: r.n }
@@ -2038,10 +2041,10 @@ test('reduce 3-arg: on a fold compared as a graph, a plain object with an own "c
   }
   const dag = (r: any) => {
     let x: any = { constructor: 'bottom', n: r.n }
-    for (let i = 0; i < 40; i++) x = { constructor: i, l: x, r: x }
+    for (let i = 0; i < 24; i++) x = { constructor: i, l: x, r: x }
     return x
   }
-  for (const [what, build] of [['a ring', ring], ['a DAG of 40 levels', dag]] as const) {
+  for (const [what, build] of [['a ring', ring], ['a DAG of 24 levels', dag]] as const) {
     const rt = new Runtime()
     const src = new SourceNode<any>(rt, { a: { n: 1 } })
     const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ n: 1 }))
