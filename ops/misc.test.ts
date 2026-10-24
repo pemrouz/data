@@ -1563,13 +1563,15 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
 })
 
 // The second walk does not note a small object: an array, a plain object, a
-// Map, a Set or a typed array of 16 values or fewer, each of them that is an
-// object flat (16 values or fewer, none of them an object), or a Date. Noting
-// a million small objects cost 10 to 20 times what comparing them cost. So on
-// a fold compared as a graph, a change only in which small objects it shares
-// is silent, as on a fold compared by its paths. One value more, here or in a
-// value that is an object, or a value that holds an object that holds an
-// object, and the walk notes the object, so the same split re-emits. Each
+// Map, a Set, a typed array or a String object of 16 values or fewer, at most
+// one of them an object, and that one flat (16 values or fewer, none of them
+// an object), or a Date. Noting a million small objects cost 10 to 20 times
+// what comparing them cost. So on a fold compared as a graph, a change only in
+// which small objects it shares is silent, as on a fold compared by its
+// paths. One value more, here or in the object it holds, a second object
+// (even the same one again, or a Date), or an object that holds an object,
+// and the walk notes the object, so the same split re-emits. A Map's entry
+// counts once, though its key and its value may each be an object. Each
 // limit is pinned at the top and one level down, for each kind. The fold
 // links to itself first, so the first walk gives up and the second one
 // compares it. The last cases are a fold past the budget instead, with no
@@ -1601,8 +1603,22 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
     ['a Map whose value is a flat object', () => new Map([['a', { n: 1 }]]), 0, cyclic],
     ['a Map whose key is a flat object', () => new Map([[{ k: 1 }, 1]]), 0, cyclic],
     ['a Set whose member is a flat object', () => new Set([{ n: 1 }]), 0, cyclic],
-    ['an object of 16 flat objects', () => Object.fromEntries(nums(FLAT).map((i) => ['k' + i, { i }])), 0, cyclic],
-    ['an object of 17 flat objects', () => Object.fromEntries(nums(FLAT + 1).map((i) => ['k' + i, { i }])), 1, cyclic],
+    ['an object of 16 keys, one of them a flat object', () => ({ ...keyed(FLAT - 1), kid: { i: 1 } }), 0, cyclic],
+    ['an object of 17 keys, one of them a flat object', () => ({ ...keyed(FLAT), kid: { i: 1 } }), 1, cyclic],
+    ['an object that holds two flat objects', () => ({ a: { i: 1 }, b: { i: 2 } }), 1, cyclic],
+    ['an object that holds one flat object twice', () => { const k = { i: 1 }; return { a: k, b: k } }, 1, cyclic],
+    ['an object that holds a Date and a flat array', () => ({ at: new Date(5), tags: [1] }), 1, cyclic],
+    ['an object of 16 flat objects', () => Object.fromEntries(nums(FLAT).map((i) => ['k' + i, { i }])), 1, cyclic],
+    ['an array of 16 slots, one of them a flat array', () => [...nums(FLAT - 1), [1]], 0, cyclic],
+    ['an array of 17 slots, one of them a flat array', () => [...nums(FLAT), [1]], 1, cyclic],
+    ['an array that holds two flat arrays', () => [[1], [2]], 1, cyclic],
+    ['a Map of 16 entries, one value a flat object', () => new Map<any, any>([...nums(FLAT - 1).map((i) => [i, i]), ['kid', { i: 1 }]]), 0, cyclic],
+    ['a Map of 17 entries, one value a flat object', () => new Map<any, any>([...nums(FLAT).map((i) => [i, i]), ['kid', { i: 1 }]]), 1, cyclic],
+    ['a Map whose one key and its value are flat objects', () => new Map([[{ k: 1 }, { v: 1 }]]), 1, cyclic],
+    ['a Map of two entries whose keys are flat objects', () => new Map([[{ k: 1 }, 1], [{ k: 2 }, 2]]), 1, cyclic],
+    ['a Set of two flat objects', () => new Set([{ n: 1 }, { n: 2 }]), 1, cyclic],
+    ['an object that holds a String object of 16 characters', () => ({ kid: new String('x'.repeat(FLAT)) }), 0, cyclic],
+    ['an object that holds a String object of 17 characters', () => ({ kid: new String('x'.repeat(FLAT + 1)) }), 1, cyclic],
     ['an object that holds an object of 16 keys', () => ({ kid: keyed(FLAT) }), 0, cyclic],
     ['an object that holds an object of 17 keys', () => ({ kid: keyed(FLAT + 1) }), 1, cyclic],
     ['an array that holds a typed array of 16 items', () => [new Float64Array(FLAT)], 0, cyclic],
@@ -1649,8 +1665,14 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
 // notes none of them: 8 sets. A row { a, kid: { b, kid: { c } } } holds an
 // object that holds an object, so it notes each row, but not the small kid
 // below it: 2008 sets. A walk that noted each object that holds an object
-// (the rule before this one) makes 2008 sets for the first three folds, and
-// 4008 for the last.
+// (the rule before round 8's) makes 2008 sets for the first three folds, and
+// 4008 for that one. A row { a: { b }, c: { d } } holds two flat objects, so
+// it is not small either: 2008 sets, where round 8's rule, which let a small
+// object hold up to 16 flat ones, made 8. A row that holds one DataView of 32
+// bytes is small: deepEq does not walk a DataView's bytes, so it counts as
+// holding none, and a walk that counted its bytes would note both the row and
+// the DataView (12 sets). A DataView counts as changed, so that fold re-emits
+// on each settle, and the walk stops at the first one.
 test('reduce 3-arg: past the budget, the second walk notes no small object, by count', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const q = nums(10000)
@@ -1661,6 +1683,8 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
     ['1000 [i, [i]]', () => ({ bulk: bulk(), rows: nums(1000).map((i) => [i, [i]]) }), 8],
     ['a Map of 1000 { id, tags }', () => ({ bulk: bulk(), rows: new Map(nums(1000).map((i) => ['r' + i, { id: i, tags: ['x', 'y'] }])) }), 8],
     ['1000 { a, kid: { b, kid: { c } } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i, kid: { c: i } } })) }), 2008],
+    ['1000 { a: { b }, c: { d } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: { b: i }, c: { d: i } })) }), 2008],
+    ['1000 { a, kid: DataView(32) }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: new DataView(new ArrayBuffer(32)) })) }), 8],
   ]
   const set = Map.prototype.set
   for (const [what, build, sets] of folds) {
@@ -1668,6 +1692,8 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
     const src = new SourceNode<any>(rt, { a: { n: 1 } })
     const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
     src.write('a', ['tag'], 0) // warm
+    const emits = what.includes('DataView') ? 1 : 0
+    seen.length = 0
     let n = 0
     Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
       if (typeof k === 'object' && k !== null) n++
@@ -1678,7 +1704,7 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
     } finally {
       Map.prototype.set = set
     }
-    same(seen.length, 0, `${what}: the same value: silent`)
+    same(seen.length, emits, `${what}: ${emits ? 'a DataView counts as changed: re-emits' : 'the same value: silent'}`)
     same(n, sets, `${what}: Map.prototype.set calls with an object key`)
   }
 })
@@ -1699,6 +1725,11 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
 // objects in turn are compared in full on each path, since
 // the pair the walk keeps is always the other one: 4208. Rows that each hold
 // one flat kid: each row is looked up, and the kid once: 2210, or 4208.
+// One { a: { x }, b: { y } } holds two objects, so it is not small: the walk
+// notes it, and looks it up on each path (2000), and its two flat kids once
+// each (4): 2212. Round 8's rule let it be small and kept it: 214. Two of
+// them in turn: each is looked up on each path, and each kid once: 2216
+// (round 8's rule compared both in full on each path: 6208).
 // Paths that alternate between one flat object and one Map of 17 entries,
 // which the walk notes: the flat object is looked up once (2), and the Map on
 // each of its 500 paths (1000), so 1210. The Map is noted, not kept, so the
@@ -1719,6 +1750,8 @@ test('reduce 3-arg: past the budget, the second walk compares a small object onc
     ['1000 paths to one [1, 2]', () => { const c = [1, 2]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 210],
     ['1000 paths to two { a, kid: { b } } in turn', () => { const c = { a: 1, kid: { b: 2 } }; const d = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 4208],
     ['1000 rows that hold one flat kid', () => { const k = { b: 2 }; return { bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: k })) } }, 2210],
+    ['1000 paths to one { a: { x }, b: { y } }', () => { const c = { a: { x: 1 }, b: { y: 2 } }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 2212],
+    ['1000 paths to two { a: { x }, b: { y } } in turn', () => { const c = { a: { x: 1 }, b: { y: 2 } }; const d = { a: { x: 1 }, b: { y: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 2216],
     ['1000 paths that alternate between one flat object and one noted Map', () => { const f = { a: 1 }; const m = new Map(nums(17).map((i) => [i, i])); return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? m : f)) } }, 1210],
   ]
   const get = Map.prototype.get
