@@ -1803,18 +1803,23 @@ test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or 
 
 // An object that holds an object which is not flat is not small, so the walk
 // notes it, even when the object it holds is noted by itself: an object of 17
-// keys, a typed array of 17 items, or a deep object the walk met before, on
-// another path. Here a shared holder splits into two that still share that
-// object, so only the holder's sharing changed: that re-emits. A walk that took
-// the held object for flat (by its kind alone, without its size, or because
-// the walk had noted it) would leave the holder unnoted, compare the two
-// copies in full, find the one shared object on both paths, and stay silent.
+// keys, an array of 17 numbers, a typed array of 17 items, a Map of 17 entries,
+// a Set of 17 members, or a deep object the walk met before, on another path.
+// Here a shared holder splits into two that still share that object, so only
+// the holder's sharing changed: that re-emits. A walk that took the held object
+// for flat (by its kind alone, without its size, or because the walk had noted
+// it) would leave the holder unnoted, compare the two copies in full, find the
+// one shared object on both paths, and stay silent. (Review 8 found that a walk
+// that took an array or a Set of 17 for flat passed the whole suite.)
 test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or a noted object is noted, even when its copies share that object', () => {
-  const keyed = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => ['k' + i, i]))
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const keyed = (n: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i]))
   graphCases([
     ['two holders of one object of 17 keys', (v) => { const k = keyed(17); const c = { kid: k }; return { x: c, y: v ? { kid: k } : c } }, 1],
+    ['two holders of one array of 17 numbers', (v) => { const h = nums(17); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one typed array of 17 items', (v) => { const t = new Float64Array(17); const c = [t]; return { x: c, y: v ? [t] : c } }, 1],
     ['two holders of one Map of 17 entries', (v) => { const m = new Map(Object.entries(keyed(17))); const c = { m }; return { x: c, y: v ? { m } : c } }, 1],
+    ['two holders of one Set of 17 members', (v) => { const h = new Set(nums(17)); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one deep object met before', (v) => { const d = { m: { n: [1] } }; const c = { kid: d }; return { first: d, x: c, y: v ? { kid: d } : c } }, 1],
     ['two holders of one object of 16 keys', (v) => { const k = keyed(16); const c = { kid: k }; return { x: c, y: v ? { kid: k } : c } }, 0],
   ])
