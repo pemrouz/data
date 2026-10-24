@@ -1624,6 +1624,47 @@ test('reduce 3-arg: a fold whose first walk keeps giving up tries it again after
   same(tried, [1, 18, 51, 116, 245, 502, 1015, 2040, 3065])
 })
 
+// A first walk that ends starts the wait again from 16, whether it ends by
+// saying the same or by finding a change. Here the ring's n comes first, so
+// on settle 18, the first retry, the first walk finds the change in n at
+// once, before it goes round the ring: it ends, and it lists the ring's keys
+// twice. Settle 19 changes nothing, so its first walk gives up again: that
+// is a first give-up, so it waits 16 settles, and the next retry is settle
+// 36. A memory that started the wait again only when a first walk said the
+// same would wait 32, with the next retry on settle 52.
+test('reduce 3-arg: a first walk that ends by finding a change starts the wait again from 16', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 0 } })
+  const ring = (r: any) => {
+    const top: any = { n: r.n }
+    top.self = top
+    return top
+  }
+  const seen = nexts(reduce(src, (_o: any, r: any) => ring(r), (o: any) => o, () => ring({ n: 0 })))
+  const keys = Object.keys
+  let n = 0
+  const tried: number[] = []
+  const listed: number[] = []
+  Object.keys = function (o: any) {
+    if (typeof o === 'object' && o !== null && Object.hasOwn(o, 'self')) n++
+    return keys(o)
+  } as typeof Object.keys
+  try {
+    for (let i = 1; i <= 70; i++) {
+      n = 0
+      if (i === 18) src.write('a', ['n'], 1) // the first retry finds a change
+      else src.write('a', ['tag'], i) // a field the fold does not read
+      listed.push(n)
+      if (n > 10) tried.push(i)
+    }
+  } finally {
+    Object.keys = keys
+  }
+  same(seen.length, 1, 'the change in n re-emits, and the same ring is silent')
+  same(listed[17], 2, 'settle 18 tried the first walk, and it ended at n')
+  same(tried, [1, 19, 36, 69], 'a give-up after a first walk that ended waits 16, then 32')
+})
+
 // The second walk pairs each object of one clone with one object of the
 // other. Here x and y share one object, then y gets its own: first with the
 // same contents, so only the sharing changes, then with other contents. Then
