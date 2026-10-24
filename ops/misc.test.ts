@@ -1483,6 +1483,97 @@ test('reduce 3-arg: a Map of tasks that link the tasks they need settles in boun
   ok((tasks.value() as Map<string, any>).get('t4').deps[0].done === true)
 })
 
+// A reduce remembers a first walk that gave up: the next 16 settles start
+// with the noted walk, and the one after them tries the first walk again. The
+// noted walk compares the fold as a graph, so here it shows. The fold is past
+// the budget once, then small, under it: x and y share one object that holds
+// an object that holds an object (so the noted walk notes it), and every
+// write after that only splits it into two equal ones or merges them again, a
+// change only in its sharing. The noted walk emits each of those; the first
+// walk, which compares paths, emits none. So after the give-up (settle 1) and
+// the write that makes the fold small (settle 2), the 15 splits and merges of
+// settles 3 to 17 re-emit, and from settle 18 on (the first walk tried again,
+// and it ended) they are silent. Then the fold grows past the budget again
+// and gives up again: once a first walk has ended, the wait starts again at
+// 16, so the same 15 re-emit, not 31. A fold that never gave up starts with
+// the first walk on every settle: the same splits and merges are silent from
+// the start.
+test('reduce 3-arg: a fold whose first walk gave up starts with the noted walk for 16 settles, then tries the first walk again', () => {
+  const q = Array.from({ length: 10000 }, (_, i) => i)
+  const build = (r: any) => {
+    const c = { n: 1, kid: { m: [1] } }
+    const top: any = { x: c, y: r.share ? c : { n: 1, kid: { m: [1] } } }
+    if (r.big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    return top
+  }
+  for (const big of [true, false]) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { big, share: true } })
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ big, share: true }))
+    const seen = nexts(acc)
+    const emits: number[] = []
+    const write = (k: string, v: unknown) => {
+      const n = seen.length
+      src.write('a', [k], v)
+      emits.push(seen.length - n)
+    }
+    const phase = () => {
+      const from = emits.length
+      write('tag', emits.length) // settle 1: the same value
+      write('big', false) // settle 2: small now (re-emits when it was big)
+      for (let i = 3; i <= 40; i++) write('share', i % 2 === 0) // settles 3 to 40: split, merge, ...
+      return emits.slice(from)
+    }
+    if (big) {
+      const once = [0, 1, ...Array(15).fill(1), ...Array(23).fill(0)]
+      same(phase(), once, 'gave up: the noted walk for 16 settles')
+      write('big', true) // past the budget again: re-emits
+      same(emits.at(-1), 1)
+      same(phase(), once, 'gave up again after a first walk ended: the noted walk for 16 settles again')
+    } else same(phase(), Array(40).fill(0), 'never gave up: the first walk on every settle')
+  }
+})
+
+// A fold that keeps giving up, here one that links to itself, tries the first
+// walk again after 16 settles, then after 32, 64 and so on, up to 1024, and
+// stays there. By count: the first walk lists the ring's keys twice for each
+// level it goes round it, 202 times before it gives up 100 levels down, and
+// the noted walk 3 times. So a settle that tried the first walk lists them
+// more than 10 times: settle 1, then settles 18, 51, 116, 245, 502, 1015,
+// 2040 and 3065. A memory that never tried again, or that did not double, or
+// that kept doubling past 1024, fails here.
+test('reduce 3-arg: a fold whose first walk keeps giving up tries it again after 16, 32, ... settles, up to 1024', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 0 } })
+  const ring = (r: any) => {
+    const top: any = { n: r.n }
+    top.self = top
+    return top
+  }
+  const seen = nexts(reduce(src, (_o: any, r: any) => ring(r), (o: any) => o, () => ring({ n: 0 })))
+  const keys = Object.keys
+  let n = 0
+  const tried: number[] = []
+  const counts = new Set<number>()
+  Object.keys = function (o: any) {
+    if (typeof o === 'object' && o !== null && Object.hasOwn(o, 'self')) n++
+    return keys(o)
+  } as typeof Object.keys
+  try {
+    for (let i = 1; i <= 3100; i++) {
+      n = 0
+      src.write('a', ['tag'], i) // a field the fold does not read
+      counts.add(n)
+      if (n > 10) tried.push(i)
+    }
+  } finally {
+    Object.keys = keys
+  }
+  same(seen.length, 0, 'the same ring: silent')
+  same([...counts].sort((x, y) => x - y), [3, 205], 'the noted walk alone, or the first walk and then the noted one')
+  same(tried, [1, 18, 51, 116, 245, 502, 1015, 2040, 3065])
+})
+
 // The second walk pairs each object of one clone with one object of the
 // other. Here x and y share one object, then y gets its own: first with the
 // same contents, so only the sharing changes, then with other contents. Then

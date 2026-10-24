@@ -465,18 +465,57 @@ type Seen = {
   fb: object | null
 }
 
+// What a reduce remembers of its cut-off: how many more settles start with
+// the noted walk (noted), and how many the next first walk that gives up
+// sets (wait). See sameClone.
+type Walks = { noted: number; wait: number }
+// After a first walk gives up, the next FIRST_WAIT settles start with the
+// noted walk. Each retry that gives up again doubles that, up to LAST_WAIT.
+const FIRST_WAIT = 16
+const LAST_WAIT = 1024
+
 // The cut-off: are two clones of the accumulator the same value? A walk that
 // overflows the stack, or whose note outgrows a Map (both a RangeError), says
 // no: that may emit an unchanged value, never hide a change. deepEq runs no
 // user code (a clone holds no getters), so those are the only RangeErrors it
 // can meet.
-function sameClone(a: unknown, b: unknown): boolean {
+//
+// The first walk spends up to BUDGET counted values before it gives up (about
+// 0.1 s here), however few objects the fold has, and it spends them again on
+// every settle: a Map of 28 tasks that each link the two tasks before them
+// cost 48 to 57 ms for one unrelated write through fero, of which the noted
+// walk took about 1 ms. So each reduce remembers a first walk that gave up
+// (walks): the next wait settles start with the noted walk, and the one after
+// them tries the first walk again. wait is FIRST_WAIT (16) after a first give-
+// up, doubles after each retry that gives up again, up to LAST_WAIT (1024),
+// and starts again from FIRST_WAIT once a first walk ends. That is safe:
+// - the noted walk compares the whole fold by itself: it is what compares a
+//   fold once the first walk has given up, from the top;
+// - when it says the same, the two clones are the same graph with the same
+//   contents, except which small objects are shared (see deepEq), so every
+//   path through them reads the same, and the first walk would say the same
+//   too. So starting with the noted walk never hides a change the first walk
+//   would emit. It may emit what the first walk would not: a change only in
+//   which objects that are not small are shared, or a RangeError where the
+//   note outgrows a Map. Both are emits, the allowed direction;
+// - a fold that never gave up never starts with the noted walk, and one that
+//   gave up and became simple goes back to the first walk within wait + 1
+//   settles.
+// A fold whose paths count just under BUDGET never gives up, so it pays the
+// whole first walk on every settle: this does not help there.
+function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
   try {
-    try {
-      budget.left = BUDGET
-      return deepEq(a, b, 0, null)
-    } catch (e) {
-      if (e !== GIVE_UP) throw e
+    if (walks.noted > 0) walks.noted--
+    else {
+      try {
+        budget.left = BUDGET
+        const same = deepEq(a, b, 0, null)
+        walks.wait = 0
+        return same
+      } catch (e) {
+        if (e !== GIVE_UP) throw e
+      }
+      walks.noted = walks.wait = walks.wait === 0 ? FIRST_WAIT : Math.min(2 * walks.wait, LAST_WAIT)
     }
     return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map(), sa: null, sb: null, fa: null, fb: null })
   } catch (e) {
@@ -980,6 +1019,9 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   declare removeFn: (acc: any, row: In, key: RowKey) => any
   declare init: any
   declare acc: any
+  // The cut-off's memory of a first walk that gave up (see sameClone).
+  declare noted: number
+  declare wait: number
 
   constructor(
     runtime: Runtime,
@@ -993,6 +1035,8 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.addFn = addFn
     this.removeFn = removeFn
     this.init = init
+    this.noted = 0
+    this.wait = 0
     let acc = this.seed()
     parent.each((k, row) => { acc = addFn(acc, row as In, k) })
     this.acc = acc
@@ -1042,7 +1086,7 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     if (input === null) return null
     for (const d of input.rows as readonly RowDelta<In>[]) this.applyDelta(d)
     const next = this.publishable()
-    if (sameClone(this.cur, next)) return null // deep cut-off (clone ≠ ref equality)
+    if (sameClone(this.cur, next, this)) return null // deep cut-off (clone ≠ ref equality)
     const prev = this.cur
     this.cur = next
     return { seq, origin, rows: [], order: undefined, scalar: { prev, next } }
