@@ -291,10 +291,13 @@ function assertPlainInit(init: unknown): void {
 // - a plain object by its own keys, in any order, where a missing key is not
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives;
-// - a String object by its value, as one string: a clone of one keeps its
-//   characters as its own keys and no other key. A clone gives own keys to
-//   no other kind but a plain object, an array and a typed array, and any
-//   other kind with own keys would compare by those keys;
+// - a String object by its value, in one string compare: a clone of one
+//   keeps its characters as its own keys and no other key, so its value says
+//   all. Its characters still count as its values (see BUDGET and FLAT): a
+//   clone keeps a String object shared, and comparing one costs its length
+//   on each path to it. A clone gives own keys to no other kind but a plain
+//   object, an array and a typed array, and any other kind with own keys
+//   would compare by those keys;
 // - a typed array by its items, by index (so two empty ones of the same kind
 //   are equal), and by them only: its offset into its buffer and the bytes
 //   outside its view are not compared, as util.isDeepStrictEqual does not
@@ -467,8 +470,8 @@ const DEEP = 100
 // How many values the first walk counts before it gives up too. It counts the
 // items of an array (every slot of a sparse one, since the walk steps over
 // each slot) and of a typed array, the own keys of an object, the entries of
-// a Map and the members of a Set, as it enters each one, and again on each
-// path it meets one by.
+// a Map, the members of a Set and the characters of a String object, as it
+// enters each one, and again on each path it meets one by.
 // That is the walk's work, and a repeat is what makes it grow. Of the 19 folds
 // the cut-off's cost was measured on, every one with no cycle counts less:
 // the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
@@ -584,8 +587,14 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     if (ArrayBuffer.isView(a)) return viewEq(a, b as ArrayBufferView, seen)
     // Its own keys are its characters: compared by them, a String object cost
     // a key listing and a read per character, and an empty one, with no keys,
-    // counted as changed.
-    if (c === String) return (a as String).valueOf() === (b as String).valueOf()
+    // counted as changed. The first walk still counts its characters: a clone
+    // keeps a String object shared, and each compare costs its length, so
+    // with them uncounted, 20000 rows that share one String object of a
+    // million characters took 2.8 s a settle, and the first walk never gave up.
+    if (c === String) {
+      if (seen === null && (budget.left -= (a as String).length) < 0) throw GIVE_UP
+      return (a as String).valueOf() === (b as String).valueOf()
+    }
   }
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
@@ -691,11 +700,11 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 
 // The most values a flat or a small object holds. Every check below counts
 // an object's values as deepEq walks them: an array's slots (holes included),
-// a plain object's own keys, a Map's entries (each once), a Set's members and
-// a typed array's items, and none for any other kind: a String object or a
-// Date, which deepEq compares by its value or its time, as one value, and a
-// RegExp, an Error, an ArrayBuffer, a DataView or a boxed number, whose
-// contents the cut-off does not walk into. width counts them for every kind
+// a plain object's own keys, a Map's entries (each once), a Set's members, a
+// typed array's items and a String object's characters (deepEq compares them
+// in one string compare, at the cost of their length), and none for any other
+// kind (a Date, a RegExp, an Error, an ArrayBuffer, a DataView, a boxed
+// number), whose contents the cut-off does not walk into. width counts them for every kind
 // but a plain object, whose own keys deepEq or flatObject list. The objects
 // an object holds are the objects among its items, the values of its keys, a
 // Map's keys and values, and a Set's members, each time one occurs there.
@@ -831,17 +840,21 @@ function oneKind(one: object | null, seen: Seen): number {
 // How many values deepEq walks in x, an object of any kind but a plain one,
 // of prototype proto (see FLAT). A DataView is a view too, but deepEq does
 // not walk its bytes (it counts as changed), and its length is undefined. A
-// String object counts none, as a Date does: deepEq compares it by its value.
+// String object counts its characters: deepEq compares them in one string
+// compare, but each compare costs their length, so a long one is not flat,
+// and the walk notes it and its holders rather than compare it again on each
+// path to it.
 function width(x: object, proto: object | null): number {
   if (proto === Array.prototype) return (x as unknown[]).length
   if (proto === Map.prototype || proto === Set.prototype) return (x as Set<unknown>).size
+  if (proto === String.prototype) return (x as String).length
   return ArrayBuffer.isView(x) && !(x instanceof DataView) ? (x as Float64Array).length : 0
 }
 
 // The objects that x, an object of any kind but a plain one, of prototype
 // proto, holds (see FLAT): null when none, the object when one, and MANY at
-// the second. A typed array's items are never objects, and the cut-off does
-// not walk into any other kind.
+// the second. A String object's characters and a typed array's items are
+// never objects, and the cut-off does not walk into any other kind.
 const MANY: object = {}
 function held(x: object, proto: object | null): object | null {
   if (proto === Array.prototype) return itemsHeld(x as unknown[])

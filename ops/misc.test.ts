@@ -928,6 +928,46 @@ test('reduce 3-arg: a String object compares by its value: an empty one that sta
   }
 })
 
+// A String object compares in one string compare, but its characters still
+// count: against the first walk's budget, and in the small rule, so one of
+// more than 16 characters is not flat. A clone keeps a String object shared,
+// so a fold whose rows share one compares it on each path to it, at its
+// length each time. With its characters uncounted (round 11's first fix),
+// 20000 rows that shared one of a million characters took 2.8 s a settle,
+// and the first walk never gave up; and paths in turn between two shared
+// ones compared them in full on each path. Here 2000 rows share two String
+// objects of 1000 characters, in turn, and this counts the string compares
+// (two valueOf calls each). The first walk counts 1 key, 2000 slots, then
+// 2 keys and 1000 characters a row, so it gives up on row 997, after 996
+// compares. The second walk notes both String objects, so it compares each
+// once: 998. The next settles start with the noted walk: 2.
+test('reduce 3-arg: String objects shared by many rows count their characters, so the first walk gives up and the second compares each once', () => {
+  const S = new String('s'.repeat(1000))
+  const T = new String('t'.repeat(1000))
+  const build = () => ({ rows: Array.from({ length: 2000 }, (_, i) => ({ i, s: i & 1 ? T : S })) })
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 0 } })
+  const seen = nexts(reduce(src, (_o: any, _r: any) => build(), (o: any) => o, () => build()))
+  const valueOf = String.prototype.valueOf
+  let calls = 0
+  String.prototype.valueOf = function (this: String) {
+    calls++
+    return valueOf.call(this)
+  }
+  const compares: number[] = []
+  try {
+    for (let i = 0; i < 3; i++) {
+      calls = 0
+      src.write('a', ['tag'], i) // a field the fold does not read
+      compares.push(calls / 2)
+    }
+  } finally {
+    String.prototype.valueOf = valueOf
+  }
+  same(seen.length, 0, 'the same value: silent')
+  same(compares, [998, 2, 2], 'string compares in each settle')
+})
+
 // A key that one side lacks reads as undefined there, so { x: undefined }
 // used to equal { y: undefined }: the key moved and nothing was emitted.
 test('reduce 3-arg: a key that moves while its value stays undefined re-emits', () => {
@@ -1745,9 +1785,10 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
 })
 
 // The second walk does not note a small object: an array, a plain object, a
-// Map, a Set or a typed array of 16 values or fewer, at most one of them an
-// object, and that one flat (16 values or fewer, none of them an object), or
-// a Date or a String object of any length, each compared as one value. Noting a million small objects cost 10 to 20 times
+// Map, a Set, a typed array or a String object of 16 values or fewer (a
+// String object's characters count, though it compares in one string
+// compare), at most one of them an object, and that one flat (16 values or
+// fewer, none of them an object), or a Date. Noting a million small objects cost 10 to 20 times
 // what comparing them cost. So on a fold compared as a graph, a change only in
 // which small objects it shares is silent, as on a fold compared by its
 // paths. One value more, here or in the object it holds, a second object
@@ -1800,8 +1841,9 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
     ['a Map of two entries whose keys are flat objects', () => new Map([[{ k: 1 }, 1], [{ k: 2 }, 2]]), 1, cyclic],
     ['a Set of two flat objects', () => new Set([{ n: 1 }, { n: 2 }]), 1, cyclic],
     ['an object that holds a String object of 16 characters', () => ({ kid: new String('x'.repeat(FLAT)) }), 0, cyclic],
-    ['an object that holds a String object of 17 characters', () => ({ kid: new String('x'.repeat(FLAT + 1)) }), 0, cyclic],
-    ['a String object of 1000 characters', () => new String('x'.repeat(1000)), 0, cyclic],
+    ['an object that holds a String object of 17 characters', () => ({ kid: new String('x'.repeat(FLAT + 1)) }), 1, cyclic],
+    ['a String object of 16 characters', () => new String('x'.repeat(FLAT)), 0, cyclic],
+    ['a String object of 1000 characters', () => new String('x'.repeat(1000)), 1, cyclic],
     ['an object that holds an object of 16 keys', () => ({ kid: keyed(FLAT) }), 0, cyclic],
     ['an object that holds an object of 17 keys', () => ({ kid: keyed(FLAT + 1) }), 1, cyclic],
     ['an array that holds a typed array of 16 items', () => [new Float64Array(FLAT)], 0, cyclic],
@@ -2084,10 +2126,9 @@ test('reduce 3-arg: on a fold compared as a graph, a ring of one-key objects or 
 // An object that holds an object which is not flat is not small, so the walk
 // notes it, even when the object it holds is noted by itself: an object of 17
 // keys, an array of 17 numbers, a typed array of 17 items, a Map of 17 entries,
-// a Set of 17 members, an array, an object, a Map or a Set that holds a flat
-// object, or a deep object the walk met before, on another path. A String
-// object is compared as one value, so it is flat at any length, and the
-// holders of one are not noted.
+// a Set of 17 members, a String object of 17 characters, an array, an object,
+// a Map or a Set that holds a flat object, or a deep object the walk met
+// before, on another path.
 // Here a shared holder splits into two that still share that object, so only
 // the holder's sharing changed: that re-emits. A walk that took the held object
 // for flat (by its kind alone, without its size, or because the walk had noted
@@ -2106,8 +2147,9 @@ test('reduce 3-arg: on a fold compared as a graph, an object that holds a big or
     ['two holders of one typed array of 17 items', (v) => { const t = new Float64Array(17); const c = [t]; return { x: c, y: v ? [t] : c } }, 1],
     ['two holders of one Map of 17 entries', (v) => { const m = new Map(Object.entries(keyed(17))); const c = { m }; return { x: c, y: v ? { m } : c } }, 1],
     ['two holders of one Set of 17 members', (v) => { const h = new Set(nums(17)); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
+    ['two holders of one String object of 17 characters', (v) => { const t = new String('x'.repeat(17)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 1],
     ['two holders of one String object of 16 characters', (v) => { const t = new String('x'.repeat(16)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 0],
-    ['two holders of one String object of 1000 characters', (v) => { const t = new String('x'.repeat(1000)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 0],
+    ['two holders of one String object of 1000 characters', (v) => { const t = new String('x'.repeat(1000)); const c = { kid: t }; return { x: c, y: v ? { kid: t } : c } }, 1],
     ['two holders of one array that holds a flat object', (v) => { const h = [{ m: 1 }]; const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one object that holds a flat object', (v) => { const h = { m: { n: 1 } }; const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
     ['two holders of one Map whose key is a flat object', (v) => { const h = new Map([[{ k: 1 }, 1]]); const c = { kid: h }; return { x: c, y: v ? { kid: h } : c } }, 1],
