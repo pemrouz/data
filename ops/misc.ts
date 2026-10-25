@@ -353,8 +353,9 @@ function assertPlainInit(init: unknown): void {
 // levels deep, or counting more than BUDGET values, is compared as a graph,
 // then, and any other fold by its paths. A reduce whose first walk gave up
 // starts its next settles with the noted walk, though (see sameClone), so for
-// up to LAST_WAIT (1024) settles after that, a fold that has become small is
-// compared as a graph too.
+// up to LAST_WAIT (1024) settles after that, a fold back under the budget is
+// compared as a graph too, and pays the noted walk's price, which is more than
+// the first walk's on such a fold (see sameClone).
 //
 // A clone can also be deeper than any walk here can follow: structuredClone
 // copies a chain of 4800 nested Maps, while the walk overflows the stack
@@ -391,17 +392,29 @@ function assertPlainInit(init: unknown): void {
 // most BUDGET values, about 60 to 70 ms of work here, on any fold whose paths
 // count that many, however few objects it has. Its worst case is a fold that
 // counts just under BUDGET: it never gives up, so it pays that on every settle
-// (23 linked tasks count 785568 values and take about 50 ms). A fold that
-// counts more gives up, and the reduce remembers it (see sameClone): it pays
-// the first walk once in 17 to 1025 settles, not on each. 24 to 60 linked tasks
-// give up: their first walk takes 61 to 71 ms, their noted walk 0.06 to 0.12
-// ms. Through fero, one write to a field the fold does not read, next to a Map
-// of 28 or 60 such tasks, holds the event loop 2.7 to 2.8 ms (the median of 60
-// writes; the old data, which never looked inside a Map, 2.6 to 2.9 ms; round
-// 9's code 50 to 56 ms on every write), and 48 to 75 ms on the writes that try
-// the first walk again (the 1st, 18th and 51st of 60); 23 tasks, which never
-// give up, 40 to 44 ms on every write. The cyclic Map of 10000 numbers costs 47
-// ms on a settle that tries the first walk, 0.6 ms on the others.
+// (23 linked tasks count 785568 values and take about 50 ms in data alone). A
+// fold that counts more gives up, and the reduce remembers it (see sameClone):
+// it pays the first walk once in 17 to 1025 settles, not on each, but once it
+// is back under the budget it pays the noted walk until the next retry. 24 to
+// 60 linked tasks give up: their first walk takes about 60 to 70 ms, their
+// noted walk 0.06 to 0.15 ms. Through fero, one write to a field the fold does
+// not read, next to a Map of 28 or 60 such tasks, holds the event loop 2.7 to
+// 2.8 ms (the median of 60 writes; the old data, which never looked inside a
+// Map, 2.6 to 2.9 ms; round 9's code 50 to 56 ms on every write), and 48 to 75
+// ms on the writes that try the first walk again (the 1st, 18th and 51st of
+// 60); 23 tasks, which never give up, 40 to 44 ms on every write. The cyclic
+// Map of 10000 numbers costs 47 ms on a settle that tries the first walk, 0.6
+// ms on the others.
+// BUDGET counts values, not the characters of a string. A clone copies a
+// string at each place it sits, so comparing one costs no more than copying
+// it did, except a string inside a shared object: the walk compares it once
+// for each path to that object, at its length each time, uncounted. So 20000
+// rows that share one { body } of a million characters cost 3.2 to 3.4 s a
+// settle (their clone 25 to 43 ms), as on the old code and round 10's, and
+// the first walk never gives up there; { body } is flat, so the noted walk
+// would compare it on each path too. A String object's characters do count
+// (see deepEq): 20000 rows that share one String object of a million
+// characters cost 36 ms.
 //
 // The noted walk's price. It goes into each object that is not small once,
 // and into a small object once for each path to it from one of those or from
@@ -442,7 +455,14 @@ function assertPlainInit(init: unknown): void {
 // µs for arrays and 1.0 to 1.15 µs for plain objects and Maps: so the worst
 // here is 1.6 to 2.3 times round 7's worst (2.5 µs against 1.1 in a fold
 // whose note holds a million objects). On the very same shapes round 7's code
-// noted the small object and paid 0.14 µs. An object that holds two objects
+// noted the small object and paid 0.14 µs. A small Map whose one object is a
+// key costs more: 2.1 to 3.1 times round 7's worst (review 10 and round 11, at
+// load 5), the most when that key comes last, since mapEq then meets it out of
+// place and walks the Map again in insertion order. A small object that holds
+// a String object of FLAT characters or fewer compares it in one string
+// compare: 0.4 to 1.7 times round 7's worst, a Map keyed by one the dearest
+// (round 11; before, it listed the String object's keys, 4.7 to 5.5 times
+// round 7's worst). An object that holds two objects
 // or more is noted, so meeting it again costs two lookups: 100000 paths that
 // alternate between two Maps of 16 flat objects, two of 16 flat keys and
 // values, or two objects of 16 flat objects take 29 to 39 ms (round 7's code
@@ -510,14 +530,15 @@ const LAST_WAIT = 1024
 // can meet.
 //
 // The first walk spends up to BUDGET counted values before it gives up (about
-// 0.1 s here), however few objects the fold has, and it spends them again on
-// every settle: a Map of 28 tasks that each link the two tasks before them
-// cost 48 to 57 ms for one unrelated write through fero, of which the noted
-// walk took about 1 ms. So each reduce remembers a first walk that gave up
-// (walks): the next wait settles start with the noted walk, and the one after
-// them tries the first walk again. wait is FIRST_WAIT (16) after a first give-
-// up, doubles after each retry that gives up again, up to LAST_WAIT (1024),
-// and starts again from FIRST_WAIT once a first walk ends. That is safe:
+// 60 to 70 ms here), however few objects the fold has, and it spent them again
+// on every settle: next to a Map of 28 tasks that each link the two tasks
+// before them, one unrelated write through fero held the event loop 50 to 56 ms
+// on round 9's code, though the noted walk takes 0.06 to 0.15 ms there. So each
+// reduce remembers a first walk that gave up (walks): the next wait settles
+// start with the noted walk, and the one after them tries the first walk again.
+// wait is FIRST_WAIT (16) after a first give-up, doubles after each retry that
+// gives up again, up to LAST_WAIT (1024), and starts again from FIRST_WAIT once
+// a first walk ends. That is safe:
 // - the noted walk compares the whole fold by itself: it is what compares a
 //   fold once the first walk has given up, from the top;
 // - when it says the same, the two clones are the same graph with the same
@@ -528,8 +549,29 @@ const LAST_WAIT = 1024
 //   which objects that are not small are shared, or a RangeError where the
 //   note outgrows a Map. Both are emits, the allowed direction;
 // - a fold that never gave up never starts with the noted walk, and one that
-//   gave up and became simple goes back to the first walk within wait + 1
-//   settles.
+//   gave up and is back under the budget goes back to the first walk within
+//   wait + 1 settles.
+// The price. A fold back under the budget (no cycle, under DEEP levels) whose
+// first walk gave up before pays the noted walk, not the first walk, until the
+// next retry finds the first walk ends again: up to 16 settles after one
+// give-up, and up to 1024 after many. On such a fold the noted walk costs more
+// than the first walk, the more so the more objects it notes. Review 10
+// measured the cut-off alone on folds of 0.3 to 0.9 million counted values, at
+// load 5: a Map of { id, tags } 1.5 to 1.7 times, flat rows { a, b } 1.8 to
+// 2.2, a Map of rows that hold two objects 2.2 to 2.6, arrays of 17 numbers 2.4
+// to 2.7, rows that hold two objects or a level deeper 3.2 to 3.7,
+// [i, [i], [i]] 6.0 to 6.2, chains of 5 one-slot arrays 8.3 to 10.7, and chains
+// of 30 13.3 to 15.3 (667 to 677 ms against 44 to 51 ms); and a whole settle
+// 1.3 to 1.8 times on the chains of 5, [i, [i], [i]] and the rows that hold two
+// objects (round 11's re-run: the cut-off 1.3 to 16.8 times, a whole settle
+// 0.85 to 1.2 on flat rows and a Map of small rows). Then the next give-up
+// waits 16 again. On the chains of 30 the price is about 620 ms more a settle
+// for the cut-off, for up to 1024 settles. A shorter wait would cut it, but a
+// fold that stays past the budget, which is what the memory is for, would then
+// spend a whole first walk (60 to 70 ms) more often: through fero, next to 28
+// linked tasks (2.7 to 2.8 ms a write, 48 to 75 ms on a retry), a retry once in
+// 1025 settles adds 1.6 to 2.6 in a hundred to the average write, once in 257
+// (a cap of 256) 6 to 10.
 // A fold whose paths count just under BUDGET never gives up, so it pays the
 // whole first walk on every settle: this does not help there.
 function sameClone(a: unknown, b: unknown, walks: Walks): boolean {

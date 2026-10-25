@@ -1788,15 +1788,15 @@ test('reduce 3-arg: a cyclic accumulator whose shared object sits above the cycl
 // Map, a Set, a typed array or a String object of 16 values or fewer (a
 // String object's characters count, though it compares in one string
 // compare), at most one of them an object, and that one flat (16 values or
-// fewer, none of them an object), or a Date. Noting a million small objects cost 10 to 20 times
-// what comparing them cost. So on a fold compared as a graph, a change only in
-// which small objects it shares is silent, as on a fold compared by its
-// paths. One value more, here or in the object it holds, a second object
-// (even the same one again, or a Date), or an object that holds an object,
-// and the walk notes the object, so the same split re-emits. A Map's entry
-// counts once, though its key and its value may each be an object. Each
-// limit is pinned at the top and one level down, for each kind. The fold
-// links to itself first, so the first walk gives up and the second one
+// fewer, none of them an object), or a Date. Noting a million small objects
+// cost 10 to 20 times what comparing them cost. So on a fold compared as a
+// graph, a change only in which small objects it shares is silent, as on a
+// fold compared by its paths. One value more, here or in the object it holds,
+// a second object (even the same one again, or a Date), or an object that
+// holds an object, and the walk notes the object, so the same split re-emits.
+// A Map's entry counts once, though its key and its value may each be an
+// object. Each limit is pinned at the top and one level down, for each kind.
+// The fold links to itself first, so the first walk gives up and the second one
 // compares it. The last cases are a fold past the budget instead, with no
 // cycle.
 test('reduce 3-arg: a fold compared as a graph does not see which small objects it shares', () => {
