@@ -483,7 +483,8 @@ function assertPlainInit(init: unknown): void {
 // sides means the same kind, and `constructor` is String for a String object
 // only. A typed array goes to viewEq, and a String object is compared by its
 // value, before Object.keys (a plain object, whose constructor is Object,
-// skips both checks). A Map, a Set and a Date have no own keys once cloned,
+// skips the first check, and the second is one compare; see deepEq for why
+// the two are apart). A Map, a Set and a Date have no own keys once cloned,
 // so their kind is looked at only after Object.keys comes back empty.
 // Before it walks into a pair of values, each loop compares them with
 // Object.is, the rule deepEq starts with: most of an accumulator is numbers
@@ -629,19 +630,25 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   }
   const c = (a as any).constructor
   if (c !== (b as any).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
-  // A plain object, the common case, skips these checks.
-  if (c !== Object) {
-    if (ArrayBuffer.isView(a)) return viewEq(a, b as ArrayBufferView, seen)
-    // Its own keys are its characters: compared by them, a String object cost
-    // a key listing and a read per character, and an empty one, with no keys,
-    // counted as changed. The first walk still counts its characters: a clone
-    // keeps a String object shared, and each compare costs its length, so
-    // with them uncounted, 20000 rows that share one String object of a
-    // million characters took 2.8 s a settle, and the first walk never gave up.
-    if (c === String) {
-      if (seen === null && (budget.left -= (a as String).length) < 0) throw GIVE_UP
-      return (a as String).valueOf() === (b as String).valueOf()
-    }
+  // A plain object, the common case, skips the typed-array check.
+  if (c !== Object && ArrayBuffer.isView(a)) return viewEq(a, b as ArrayBufferView, seen)
+  // A String object's own keys are its characters: compared by them, it cost
+  // a key listing and a read per character, and an empty one, with no keys,
+  // counted as changed. The first walk still counts its characters: a clone
+  // keeps a String object shared, and each compare costs its length, so with
+  // them uncounted, 20000 rows that share one String object of a million
+  // characters took 2.8 s a settle, and the first walk never gave up.
+  // This check stands on its own, after the typed-array line, on purpose.
+  // Nested with that line inside one `if (c !== Object) { ... }` (round 11),
+  // it changed V8's optimized code for every other kind: on a Date, a Map or
+  // a Set, it no longer folded Object.getPrototypeOf below to a constant, and
+  // called it as a builtin on each one. The first walk then cost 1.4 to 1.6
+  // times as much on an array of 20000 Dates, and 1.1 to 1.3 times on a Map
+  // of 5000 small Maps (review 11). Here a plain object pays one compare
+  // more, which V8 folds away where it has met one kind of object only.
+  if (c === String) {
+    if (seen === null && (budget.left -= (a as String).length) < 0) throw GIVE_UP
+    return (a as String).valueOf() === (b as String).valueOf()
   }
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
