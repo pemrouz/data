@@ -369,7 +369,8 @@ function assertPlainInit(init: unknown): void {
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
 // its paths shares, which small objects a fold compared as a graph shares, a
-// typed array's offset and the bytes outside its view, which typed arrays
+// new order of a Map whose keys, or a Set whose members, are all primitives,
+// a typed array's offset and the bytes outside its view, which typed arrays
 // share one buffer, and the items of a typed array on a SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
@@ -410,11 +411,14 @@ function assertPlainInit(init: unknown): void {
 // it did, except a string inside a shared object: the walk compares it once
 // for each path to that object, at its length each time, uncounted. So 20000
 // rows that share one { body } of a million characters cost 3.2 to 3.6 s a
-// settle (their clone 25 to 43 ms), as on the old code and round 10's, and
-// the first walk never gives up there; { body } is flat, so the noted walk
-// would compare it on each path too. A String object's characters do count
-// (see deepEq): 20000 rows that share one String object of a million
-// characters cost 36 ms.
+// settle (their clone 25 to 43 ms), and the first walk never gives up there;
+// { body } is flat, so the noted walk would compare it on each path too. For
+// rows in an array or a plain object, the old code and round 10's paid the
+// same. For rows in a Map or a Set the cost is new, since the old code never
+// looked inside one: a Map of those 20000 rows costs about 2.7 s for the
+// cut-off alone, where the old code took 0 ms (review 11). A String object's
+// characters do count (see deepEq): 20000 rows that share one String object
+// of a million characters cost 36 ms.
 //
 // The noted walk's price. It goes into each object that is not small once,
 // and into a small object once for each path to it from one of those or from
