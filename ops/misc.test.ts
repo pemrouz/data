@@ -934,19 +934,22 @@ test('reduce 3-arg: a String object compares by its value: an empty one that sta
 // re-emitted on every settle (the keys-only cut-off before this lane was
 // silent there), as an empty String object did before round 11. Each now
 // compares by its value, with Object.is, as an item does: NaN is NaN, and -0
-// is not 0. This pins it under the budget (the first walk) and past it (the
-// noted walk), at the top, in rows, and as a Map key and value.
+// is not 0. The BigInt object holds 2^60 + i, past 2^53, so a compare that
+// went through Number() and lost the low bits would miss i turning 2. This
+// pins it under the budget (the first walk) and past it (the noted walk), at
+// the top, in rows, and as a Map key and value.
 test('reduce 3-arg: a Number, a Boolean or a BigInt object compares by its value, so an unchanged one is silent', () => {
   const q = Array.from({ length: 10000 }, (_, i) => i)
+  const past53 = 2n ** 60n
   const build = (r: any, big: boolean) => {
     const top: any = {}
     // First, so that the first walk gives up before it meets a boxed value.
     if (big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
     top.n = new Number(r.n)
     top.b = new Boolean(r.b)
-    top.i = Object(BigInt(r.i))
+    top.i = Object(past53 + BigInt(r.i))
     top.rows = Array.from({ length: 100 }, (_, k) => [k, new Number(r.n), new Boolean(r.b)])
-    top.m = new Map<unknown, unknown>([[new Number(r.n), Object(BigInt(r.i))]])
+    top.m = new Map<unknown, unknown>([[new Number(r.n), Object(past53 + BigInt(r.i))]])
     return top
   }
   for (const big of [false, true]) {
@@ -970,8 +973,8 @@ test('reduce 3-arg: a Number, a Boolean or a BigInt object compares by its value
     same(seen.length, 4, `${what}: a Boolean object changes: re-emits`)
     same((acc.value() as any).b.valueOf(), true)
     src.write('a', ['i'], 2)
-    same(seen.length, 5, `${what}: a BigInt object changes: re-emits`)
-    same([...(acc.value() as any).m.values()][0].valueOf(), 2n)
+    same(seen.length, 5, `${what}: a BigInt object past 2^53 changes by one: re-emits`)
+    same([...(acc.value() as any).m.values()][0].valueOf(), past53 + 2n)
     src.write('a', ['tag'], 10)
     same(seen.length, 5, `${what}: the same value: silent`)
   }
@@ -1728,6 +1731,11 @@ test('reduce 3-arg: a fold whose first walk keeps giving up tries it again after
 //   and 167. A memory that halved the wait instead of starting it again would
 //   wait 64 (16 halved is 8, which the next give-up doubles back to 16, so
 //   the first case cannot tell), with the next retry on settle 182.
+// - n changes on settle 2040, the seventh retry (the wait was 1024, the cap:
+//   retries on 1, 18, 51, 116, 245, 502, 1015 and 2040). Settle 2041 gives
+//   up, and the next retries are 2058 and 2091. A memory that started the
+//   wait again only from a small wait (`if (walks.wait <= 64)`) would keep
+//   1024, with the next retry on settle 3066.
 test('reduce 3-arg: a first walk that ends by finding a change starts the wait again from 16', () => {
   const retries = (change: number, settles: number) => {
     const rt = new Runtime()
@@ -1763,6 +1771,7 @@ test('reduce 3-arg: a first walk that ends by finding a change starts the wait a
   }
   same(retries(18, 70), [1, 19, 36, 69], 'from a wait of 16: a give-up after a first walk that ended waits 16, then 32')
   same(retries(116, 200), [1, 18, 51, 117, 134, 167], 'from a wait of 64: a give-up after a first walk that ended waits 16, then 32')
+  same(retries(2040, 2100), [1, 18, 51, 116, 245, 502, 1015, 2041, 2058, 2091], 'from the cap of 1024: a give-up after a first walk that ended waits 16, then 32')
 })
 
 // The second walk pairs each object of one clone with one object of the
