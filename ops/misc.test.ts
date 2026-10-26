@@ -928,6 +928,55 @@ test('reduce 3-arg: a String object compares by its value: an empty one that sta
   }
 })
 
+// A Number, a Boolean and a BigInt object keep their value where Object.keys
+// cannot see it, and a clone keeps each with no own keys. Up to round 11 the
+// cut-off counted one as changed, so an unchanged fold that held one
+// re-emitted on every settle (the keys-only cut-off before this lane was
+// silent there), as an empty String object did before round 11. Each now
+// compares by its value, with Object.is, as an item does: NaN is NaN, and -0
+// is not 0. This pins it under the budget (the first walk) and past it (the
+// noted walk), at the top, in rows, and as a Map key and value.
+test('reduce 3-arg: a Number, a Boolean or a BigInt object compares by its value, so an unchanged one is silent', () => {
+  const q = Array.from({ length: 10000 }, (_, i) => i)
+  const build = (r: any, big: boolean) => {
+    const top: any = {
+      n: new Number(r.n),
+      b: new Boolean(r.b),
+      i: Object(BigInt(r.i)),
+      rows: Array.from({ length: 100 }, (_, k) => [k, new Number(r.n), new Boolean(r.b)]),
+      m: new Map<unknown, unknown>([[new Number(r.n), Object(BigInt(r.i))]]),
+    }
+    if (big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    return top
+  }
+  for (const big of [false, true]) {
+    const what = big ? 'past the budget' : 'under the budget'
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 1, b: false, i: 1 } })
+    const acc = reduce(src, (_o: any, r: any) => build(r, big), (o: any) => o, () => build({ n: 1, b: false, i: 1 }, big))
+    const seen = nexts(acc)
+    for (let k = 0; k < 3; k++) src.write('a', ['tag'], k) // a field the fold does not read
+    same(seen.length, 0, `${what}: the same boxed values: silent`)
+    src.write('a', ['n'], NaN)
+    same(seen.length, 1, `${what}: a Number object turns NaN: re-emits`)
+    ok(Number.isNaN((acc.value() as any).n.valueOf()))
+    src.write('a', ['tag'], 9)
+    same(seen.length, 1, `${what}: NaN stays NaN: silent`)
+    src.write('a', ['n'], 0)
+    src.write('a', ['n'], -0)
+    same(seen.length, 3, `${what}: 0 turns -0: re-emits`)
+    ok(Object.is((acc.value() as any).rows[5][1].valueOf(), -0))
+    src.write('a', ['b'], true)
+    same(seen.length, 4, `${what}: a Boolean object changes: re-emits`)
+    same((acc.value() as any).b.valueOf(), true)
+    src.write('a', ['i'], 2)
+    same(seen.length, 5, `${what}: a BigInt object changes: re-emits`)
+    same([...(acc.value() as any).m.values()][0].valueOf(), 2n)
+    src.write('a', ['tag'], 10)
+    same(seen.length, 5, `${what}: the same value: silent`)
+  }
+})
+
 // A String object compares in one string compare, but its characters still
 // count: against the first walk's budget, and in the small rule, so one of
 // more than 16 characters is not flat. A clone keeps a String object shared,

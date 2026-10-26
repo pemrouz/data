@@ -313,10 +313,12 @@ function assertPlainInit(init: unknown): void {
 //   insertion order instead: the same entries in a new order then count as
 //   changed;
 // - a Date by its time (two invalid Dates are equal, as NaN is to NaN here);
+// - a Number, a Boolean or a BigInt object by its value, with Object.is, as
+//   an item (so -0 is not 0): a clone of one keeps no own key, so its value
+//   says all;
 // - any other kind with no own keys (a RegExp, an ArrayBuffer, a DataView, an
-//   Error, a boxed number) keeps its contents where Object.keys cannot see
-//   them, so it counts as changed: the cut-off may emit an unchanged one, never
-//   hide a change.
+//   Error) keeps its contents where Object.keys cannot see them, so it counts
+//   as changed: the cut-off may emit an unchanged one, never hide a change.
 //
 // What "the same" means. The first walk keeps no note of the objects it has
 // met, so it says the same when every path through the two clones reads the
@@ -484,8 +486,9 @@ function assertPlainInit(init: unknown): void {
 // only. A typed array goes to viewEq, and a String object is compared by its
 // value, before Object.keys (a plain object, whose constructor is Object,
 // skips the first check, and the second is one compare; see deepEq for why
-// the two are apart). A Map, a Set and a Date have no own keys once cloned,
-// so their kind is looked at only after Object.keys comes back empty.
+// the two are apart). A Map, a Set, a Date and a Number, Boolean or BigInt
+// object have no own keys once cloned, so their kind is looked at only after
+// Object.keys comes back empty.
 // Before it walks into a pair of values, each loop compares them with
 // Object.is, the rule deepEq starts with: most of an accumulator is numbers
 // and strings, and that skips a call for each equal one.
@@ -983,6 +986,20 @@ function noKeysEq(a: object, b: object, proto: object | null, depth: number, see
   if (proto === Map.prototype) return mapEq(a as Map<unknown, unknown>, b as Map<unknown, unknown>, depth, seen)
   if (proto === Set.prototype) return setEq(a as Set<unknown>, b as Set<unknown>, depth, seen)
   if (proto === Date.prototype) return Object.is((a as Date).getTime(), (b as Date).getTime())
+  return boxEq(a, b, proto)
+}
+
+// Two Number, Boolean or BigInt objects of the same kind, by their values,
+// with Object.is: a clone keeps no own key on one, so its value says all.
+// Until round 12 they counted as changed, so an unchanged fold that held one
+// re-emitted on every settle (the keys-only cut-off before this lane was
+// silent there). Any other kind with no own keys (a RegExp, an Error, an
+// ArrayBuffer, a DataView) counts as changed. A function of its own, after
+// the Date line, so that noKeysEq, which V8 inlines into deepEq, grows by one
+// call only, and a Date, a Map or a Set never reaches these compares.
+function boxEq(a: object, b: object, proto: object | null): boolean {
+  if (proto === Number.prototype || proto === Boolean.prototype || proto === BigInt.prototype)
+    return Object.is((a as Number).valueOf(), (b as Number).valueOf())
   return false
 }
 
