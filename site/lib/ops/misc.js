@@ -272,18 +272,815 @@ function assertPlainInit(init         )       {
 // cut-off (a fold that mutates its accumulator in place keeps the same
 // reference, so Object.is alone can never legally emit — we emit a
 // structuredClone and cut off on deep equality instead).
-function deepEq(a         , b         )          {
+//
+// Both sides are structuredClones, so every object here is a plain object, an
+// array or a built-in, with this realm's own prototype for its kind (a class
+// instance or an object with no prototype comes back as a plain object, a
+// subclass of Array or Map as a plain Array or Map; a function or a symbol made
+// the clone throw). Two objects of different kinds never match: a Map never
+// equals a plain object, an Int8Array never equals a Uint8Array. Then each kind
+// compares its contents:
+// - an array item by item, where a hole is not an undefined. Once a hole
+//   shows up, only the items are compared, by every() and forEach(): they
+//   step over a hole about three times faster than an index loop does, but
+//   they still step over every slot, so a sparse array costs about its
+//   length, not its items. A named key on an array (h.total = 3) is NOT
+//   compared, so a change to one alone is not emitted: seeing it would take
+//   Object.keys of every array, which made a dense one cost 4 to 5 times as
+//   much as the old keys-only code;
+// - a plain object by its own keys, in any order, where a missing key is not
+//   an undefined one, and an own "__proto__" key is not the prototype that
+//   reading that name on the other side gives;
+// - a String object by its value, in one string compare: a clone of one
+//   keeps its characters as its own keys and no other key, so its value says
+//   all. Its characters still count as its values (see BUDGET and FLAT): a
+//   clone keeps a String object shared, and comparing one costs its length
+//   on each path to it. Besides a String object, a clone gives own keys
+//   only to a plain object, an array and a typed array, and any other kind
+//   with own keys would compare by those keys;
+// - a typed array by its items, by index (so two empty ones of the same kind
+//   are equal), and by them only: its offset into its buffer and the bytes
+//   outside its view are not compared, as util.isDeepStrictEqual does not
+//   compare them, and nor is its buffer, so not even a fold compared as a
+//   graph shows which typed arrays share one buffer. A typed array on a
+//   SharedArrayBuffer shares its memory with every clone, so two clones of it
+//   always hold the same items: a change to them is never emitted, though
+//   value() shows it at once;
+// - a Map by its entries and a Set by its members, in any order (so when only
+//   the order moves, nothing is emitted, and value() keeps the old order until
+//   the next real change). A key or a member that is an object has a new
+//   identity in every clone, so a Map or a Set that holds one is walked in
+//   insertion order instead: the same entries in a new order then count as
+//   changed;
+// - a Date by its time (two invalid Dates are equal, as NaN is to NaN here);
+// - a Number, a Boolean or a BigInt object by its value, with Object.is, as
+//   an item (so -0 is not 0): a clone of one keeps no own key, so its value
+//   says all;
+// - any other kind with no own keys (a RegExp, an ArrayBuffer, a DataView, an
+//   Error) keeps its contents where Object.keys cannot see them, so it counts
+//   as changed: the cut-off may emit an unchanged one, never hide a change.
+//
+// What "the same" means. The first walk keeps no note of the objects it has
+// met, so it says the same when every path through the two clones reads the
+// same, as util.isDeepStrictEqual does on data with no cycle. It does not see
+// a change only in which objects are shared: { l: c, r: c } and
+// { l: c1, r: c2 }, with c1 and c2 equal to c, read the same on every path.
+//
+// A clone keeps a cycle (a tree whose nodes link back to their parent), and the
+// first walk would follow it until the stack overflows. A clone also keeps a
+// shared object, and the first walk meets it once for each path to it, so the
+// paths can grow as 2 to the power of the depth. So it gives up once it is more
+// than DEEP levels down, or once it has counted more than BUDGET values (each
+// item, own key, entry or member, once for each path to it), and sameClone
+// walks again. The second walk pairs each object of either clone with the one
+// object of the other clone it is first compared with, and notes the pair,
+// unless the object is small: FLAT (16) values or fewer, at most one of them
+// an object, and that one flat: FLAT values or fewer, none of them an object
+// (see FLAT). Meeting a noted pair again counts as equal, and meeting one of
+// the two with another partner counts as changed. A small object is compared in full each time the
+// walk meets it, unless it is the last one of its kind that the walk began to
+// compare, with the same partner (see keep). So when the second walk says the
+// same, its notes match each object of one clone that is not small with
+// exactly one object of the other, link for link, and each small object reads
+// the same on every path to it:
+// the two clones are the same graph with the same contents, except that the
+// walk does not see which small objects are shared. A pair met again while
+// its first comparison is still running cannot hide a difference: any
+// difference anywhere makes the whole answer false, because every function
+// below returns false as soon as one inner comparison does. Each object on a
+// cycle holds the next one, which holds another, so none of them is small,
+// and the walk ends. So an unchanged cyclic fold stays silent,
+// and a ring of one node that becomes a ring of two equal nodes re-emits,
+// though every path reads the same. A fold with a cycle, more than DEEP
+// levels deep, or counting more than BUDGET values, is compared as a graph,
+// then, and any other fold by its paths. A reduce whose first walk gave up
+// starts its next settles with the noted walk, though (see sameClone), so for
+// up to LAST_WAIT (1024) settles after that, a fold back under the budget is
+// compared as a graph too, and pays the noted walk's price, which is more than
+// the first walk's on such a fold (see sameClone).
+//
+// A clone can also be deeper than any walk here can follow: structuredClone
+// copies a chain of 4800 nested Maps, while the walk overflows the stack
+// after about 1300. Or it can hold more objects that are not small than the
+// note can: a Map holds at most 2^24 entries (16777216), and the walk's note
+// is two Maps, each with one entry for every pair it notes. An object that
+// holds two objects is not small, so a fold of 16.8 million rows that each
+// hold two objects reaches it. Then the cut-off counts the fold as changed,
+// so it never stops the view.
+//
+// In short: the cut-off may emit an unchanged fold, and the only changes it
+// does not emit are a named key on an array, which objects a fold compared by
+// its paths shares, which small objects a fold compared as a graph shares, a
+// new order of a plain object's keys, or of a Map whose keys, or a Set whose
+// members, are all primitives (value() keeps the old order until the next
+// real change), a typed array's offset and the bytes outside its view, which
+// typed arrays share one buffer, and the items of a typed array on a
+// SharedArrayBuffer.
+//
+// What it costs. On a fold with no shared object and no cycle, under DEEP
+// levels deep and BUDGET values, each item and entry is compared once. On a
+// deeper or a bigger one, the second walk compares again all that the first
+// walk compared before it gave up, so each is compared at most twice. The
+// first walk keeps no note, so it pays again for every path to an object it
+// has met: a shared object is compared once for each path to it, so a fold
+// that links one object twice at each level costs 2 to the power of its depth,
+// and a Map of tasks that each link the two tasks before them costs about 1.6
+// to the power of their number. On a cycle it goes round until it is DEEP
+// levels down, comparing everything before the back link at each turn: a Map
+// of 10000 numbers that links to itself costs about 100 times the same Map
+// with no link. All the numbers below are the cut-off alone unless a whole
+// settle is named, one tree per process; the old code (6b86b80) never looked
+// inside a Map or a Set, so for those it is not a fair base, and round 7's
+// code (a217796) is named instead.
+//
+// The first walk's price. BUDGET bounds these repeats: the first walk counts at
+// most BUDGET values, about 60 to 70 ms of work here, on any fold whose paths
+// count that many, however few objects it has. Its worst case is a fold that
+// counts just under BUDGET: it never gives up, so it pays that on every settle
+// (23 linked tasks count 785568 values and take about 50 ms in data alone). A
+// fold that counts more gives up, and the reduce remembers it (see sameClone):
+// it pays the first walk once in 17 to 1025 settles, not on each, but once it
+// is back under the budget it pays the noted walk until the next retry. 24 to
+// 60 linked tasks give up: their first walk takes about 60 to 70 ms, their
+// noted walk 0.06 to 0.15 ms. Through fero, one write to a field the fold does
+// not read, next to a Map of 28 or 60 such tasks, holds the event loop 2.7 to
+// 2.8 ms (the median of 60 writes; the old data, which never looked inside a
+// Map, 2.6 to 2.9 ms; round 9's code 50 to 56 ms on every write), and 48 to 75
+// ms on the writes that try the first walk again (the 1st, 18th and 51st of
+// 60); 23 tasks, which never give up, 40 to 44 ms on every write. The cyclic
+// Map of 10000 numbers costs 47 ms on a settle that tries the first walk, 0.6
+// ms on the others.
+// BUDGET counts values, not the characters of a string. A clone copies a
+// string at each place it sits, so comparing one costs no more than copying
+// it did, except a string inside a shared object: the walk compares it once
+// for each path to that object, at its length each time, uncounted. So 20000
+// rows that share one { body } of a million characters cost 1.7 to 3.6 s a
+// settle, the same in an array, a plain object, a Map or a Set at one load
+// (their clone 25 to 43 ms; round 12 and review 12 read the array and the Map
+// side by side, 1.7 to 1.9 s each, and a plain object or a Set takes the same
+// walk), and the first walk never gives up there.
+// { body } is flat, so the noted walk would not note it either: it would
+// compare one shared { body } once (the kept pair, see keep), but two or more
+// met in turn once for each path (2000 rows that share two in turn, of a
+// million characters each: about 0.2 s for the noted walk alone). For
+// rows in an array or a plain object, the old code and round 10's paid the
+// same. For rows in a Map or a Set the cost is new, since the old code never
+// looked inside one: it took 0 ms on the same Map (reviews 11 and 12). A
+// String object's characters do count (see deepEq): 20000 rows that share
+// one String object of a million characters cost 36 ms.
+//
+// The noted walk's price. It goes into each object that is not small once,
+// and into a small object once for each path to it from one of those or from
+// the top: at most 2 objects and 2 * FLAT values for each value one of those
+// holds (see FLAT), unless it is a pair it kept (see keep). For each object it
+// meets, it adds two lookups in its note and the small check, which reads no
+// more than comparing the object does. For each object it notes, it adds two
+// writes to the note: the dearest part, and dearer as the note grows. So the
+// price rises with the share of objects noted and, where that share is high,
+// with the fold's size. Past BUDGET, at about a million values, against this
+// code with no budget (b575268), on a settle that tries the first walk (on
+// the others its 60 to 70 ms come off):
+// - rows of flat or small objects that share none ({}, [], { a }, [i, i],
+//   { a, kid: { b } }, [i, [i]], a Map of { id, tags }, a Set of { a }): 1.5
+//   to 3.0 times, and 0.88 to 1.07 times round 9's code (d2db02d);
+// - rows that hold two objects or more ({ a: { b }, c: { d } }, { id, tags,
+//   meta: { t } }, 16 flat objects), which round 9's rule left small and this
+//   one notes: 2.9 to 3.9 times, which is what round 7's code paid (0.96 to
+//   1.15 times it), and 1.0 to 3.6 times round 9's: a million [i, [i], [i]]
+//   take 0.86 s against 0.24 s (round 7: 0.76 s);
+// - objects of 17 values and rows a level deeper: 4.3 to 4.6; chains of
+//   one-slot arrays, nearly every object noted: 12 to 16. Round 8 measured
+//   the chains at 17 to 24 times at four million values and 21 to 24 at eight
+//   (8 to 10 s).
+// A whole unchanged settle, where structuredClone takes most of the time:
+// review 7's four rows 0.62 to 0.85 times round 7's code (round 9: 0.60 to
+// 0.98) and 1.03 to 1.37 times the old code; rows that hold two objects 0.97
+// to 0.98 times round 7's.
+// Shared objects. Many paths in a row to one small object cost it once: a
+// million paths to one { a, kid: { b } } take 21 to 22 ms (round 7's code,
+// which noted that row, 30 ms; the old code 190 ms). Paths that alternate
+// between shared small objects cost on each path what a copy would: at most
+// 2 objects and 2 * FLAT values. Per path, past BUDGET: 0.4 µs for
+// { a, kid: { b } }, 0.5 µs for { at: Date } or the largest small array, and
+// 2.0 to 2.35 µs for the largest small plain object or Map (FLAT values, one
+// of them a flat object of FLAT). Round 7's code never noted a flat object
+// either, and its own worst, flat objects of FLAT values in turn, costs 0.3
+// µs for arrays and 1.0 to 1.15 µs for plain objects and Maps: so the worst
+// here is 1.6 to 2.3 times round 7's worst (2.5 µs against 1.1 in a fold
+// whose note holds a million objects). On the very same shapes round 7's code
+// noted the small object and paid 0.14 µs. A small Map whose one object is a
+// key costs more: 2.1 to 3.1 times round 7's worst (review 10 and round 11, at
+// load 5), the most when that key comes last, since mapEq then meets it out of
+// place and walks the Map again in insertion order. A small object that holds
+// a String object of FLAT characters or fewer compares it in one string
+// compare: 0.4 to 1.7 times round 7's worst, a Map keyed by one the dearest
+// (round 11; before, it listed the String object's keys, 4 to 7 times round
+// 7's worst). Round 7's code noted such a holder, so on the very same shape
+// it paid 6 to 11 times less. An object that holds two objects
+// or more is noted, so meeting it again costs two lookups: 100000 paths that
+// alternate between two Maps of 16 flat objects, two of 16 flat keys and
+// values, or two objects of 16 flat objects take 29 to 39 ms (round 7's code
+// 39 to 42 ms; round 9's, which left them small, 2.2 to 3.6 s), and 3 to 4
+// ms once the first walk has given up; 16 Dates, 16 {}, or Maps of 16
+// {} -> {} or Date -> Date in turn, 0.89 to 1.06 times round 7's code.
+//
+// The kind check is cheap on purpose (this runs on every settle, over the whole
+// accumulator). `constructor` is an inherited, cached read; only when it
+// differs are the prototypes read. In a clone only a plain object or an array
+// can have an own `constructor` key (and an array leaves deepEq before this
+// check), and its value is never a function, so the same `constructor` on both
+// sides means the same kind, and `constructor` is String for a String object
+// only. A typed array goes to viewEq, and a String object is compared by its
+// value, before Object.keys (a plain object, whose constructor is Object,
+// skips the first check, and the second is one compare; see deepEq for why
+// the two are apart). A Map, a Set, a Date and a Number, Boolean or BigInt
+// object have no own keys once cloned, so their kind is looked at only after
+// Object.keys comes back empty.
+// Before it walks into a pair of values, each loop compares them with
+// Object.is, the rule deepEq starts with: most of an accumulator is numbers
+// and strings, and that skips a call for each equal one.
+
+// How many levels the first walk goes down before it gives up. A fold is
+// rarely more than a few levels deep, and a stack of DEEP levels is small.
+const DEEP = 100
+// How many values the first walk counts before it gives up too. It counts the
+// items of an array (every slot of a sparse one, since the walk steps over
+// each slot) and of a typed array, the own keys of an object, the entries of
+// a Map, the members of a Set and the characters of a String object, as it
+// enters each one, and again on each path it meets one by.
+// That is the walk's work, and a repeat is what makes it grow. Of the 19 folds
+// the cut-off's cost was measured on, every one with no cycle counts less:
+// the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
+const BUDGET = 1_000_000
+// What the first walk has left of BUDGET (only the first walk counts). A field
+// of one object measured a little cheaper to write than a module `let`.
+const budget = { left: 0 }
+const GIVE_UP = Symbol('deepEq: the first walk gives up')
+// On the second walk, each object of either clone that is not small (see FLAT)
+// and the one object of the other clone it was first compared with: ab for
+// the first clone's objects, ba for the second's. Then the last pair the walk
+// began to compare whose first object is small and holds an object (sa, sb),
+// and the last whose first object is flat (fa, fb): see keep.
+             
+                         
+                         
+                   
+                   
+                   
+                   
+ 
+
+// What a reduce remembers of its cut-off: how many more settles start with
+// the noted walk (noted), and how many the next first walk that gives up
+// sets (wait). See sameClone.
+                                            
+// After a first walk gives up, the next FIRST_WAIT settles start with the
+// noted walk. Each retry that gives up again doubles that, up to LAST_WAIT.
+const FIRST_WAIT = 16
+const LAST_WAIT = 1024
+
+// The cut-off: are two clones of the accumulator the same value? A walk that
+// overflows the stack, or whose note outgrows a Map (both a RangeError), says
+// no: that may emit an unchanged value, never hide a change. deepEq runs no
+// user code (a clone holds no getters), so those are the only RangeErrors it
+// can meet.
+//
+// The first walk spends up to BUDGET counted values before it gives up (about
+// 60 to 70 ms here), however few objects the fold has, and it spent them again
+// on every settle: next to a Map of 28 tasks that each link the two tasks
+// before them, one unrelated write through fero held the event loop 50 to 56 ms
+// on round 9's code, though the noted walk takes 0.06 to 0.15 ms there. So each
+// reduce remembers a first walk that gave up (walks): the next wait settles
+// start with the noted walk, and the one after them tries the first walk again.
+// wait is FIRST_WAIT (16) after a first give-up, doubles after each retry that
+// gives up again, up to LAST_WAIT (1024), and starts again from FIRST_WAIT once
+// a first walk ends. That is safe:
+// - the noted walk compares the whole fold by itself: it is what compares a
+//   fold once the first walk has given up, from the top;
+// - when it says the same, the two clones are the same graph with the same
+//   contents, except which small objects are shared (see deepEq), so every
+//   path through them reads the same, and the first walk would say the same
+//   too. So starting with the noted walk never hides a change the first walk
+//   would emit. It may emit what the first walk would not: a change only in
+//   which objects that are not small are shared, or a RangeError where the
+//   note outgrows a Map. Both are emits, the allowed direction;
+// - a fold that never gave up never starts with the noted walk, and one that
+//   gave up and is back under the budget goes back to the first walk within
+//   wait + 1 settles.
+// The price. A fold back under the budget (no cycle, under DEEP levels) whose
+// first walk gave up before pays the noted walk, not the first walk, until the
+// next retry finds the first walk ends again: up to 16 settles after one
+// give-up, and up to 1024 after many. On such a fold the noted walk costs more
+// than the first walk, the more so the more objects it notes. Review 10
+// measured the cut-off alone on folds of 0.3 to 0.9 million counted values, at
+// load 5: a Map of { id, tags } 1.5 to 1.7 times, flat rows { a, b } 1.8 to
+// 2.2, a Map of rows that hold two objects 2.2 to 2.6, arrays of 17 numbers 2.4
+// to 2.7, rows that hold two objects or a level deeper 3.2 to 3.7,
+// [i, [i], [i]] 6.0 to 6.2, chains of 5 one-slot arrays 8.3 to 10.7, and chains
+// of 30 13.3 to 15.3 (667 to 677 ms against 44 to 51 ms); and a whole settle
+// 1.3 to 1.8 times on the chains of 5, [i, [i], [i]] and the rows that hold two
+// objects, and 1.8 to 2.4 on the chains of 30, the worst measured (review 12,
+// six passes; round 11's re-run: the cut-off 1.3 to 16.8 times, a whole settle
+// 0.85 to 1.2 on flat rows and a Map of small rows). Then the next give-up
+// waits 16 again. On the chains of 30 the price is about 620 ms more a settle
+// for the cut-off, for up to 1024 settles. A shorter wait would cut it, but a
+// fold that stays past the budget, which is what the memory is for, would then
+// spend a whole first walk (60 to 70 ms) more often: through fero, next to 28
+// linked tasks (2.7 to 2.8 ms a write, 48 to 75 ms on a retry), a retry once in
+// 1025 settles adds 1.6 to 2.6 in a hundred to the average write, once in 257
+// (a cap of 256) 6 to 10.
+// A fold whose paths count just under BUDGET never gives up, so it pays the
+// whole first walk on every settle: this does not help there.
+function sameClone(a         , b         , walks       )          {
+  try {
+    if (walks.noted > 0) walks.noted--
+    else {
+      try {
+        budget.left = BUDGET
+        const same = deepEq(a, b, 0, null)
+        walks.wait = 0
+        return same
+      } catch (e) {
+        if (e !== GIVE_UP) throw e
+      }
+      walks.noted = walks.wait = walks.wait === 0 ? FIRST_WAIT : Math.min(2 * walks.wait, LAST_WAIT)
+    }
+    return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map(), sa: null, sb: null, fa: null, fb: null })
+  } catch (e) {
+    if (e instanceof RangeError) return false
+    throw e
+  }
+}
+
+function deepEq(a         , b         , depth        , seen             )          {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  if (Array.isArray(a)) {
+  if (depth > DEEP) {
+    const met = metBefore(a, b, seen)
+    if (met !== undefined) return met
+  }
+  depth++
+  const isArray = Array.isArray(a)
+  if (isArray !== Array.isArray(b)) return false
+  if (isArray) {
+    const aa = a             
     const bb = b             
-    return a.length === bb.length && a.every((v, i) => deepEq(v, bb[i]))
+    if (aa.length !== bb.length) return false
+    if (seen === null && (budget.left -= aa.length) < 0) throw GIVE_UP
+    for (let i = 0; i < aa.length; i++) {
+      const x = aa[i]
+      if (x === undefined) {
+        // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
+        if (!(i in aa)) return holeyEq(aa, bb, i, depth, seen)
+        if (!(i in bb)) return false
+      }
+      const y = bb[i]
+      if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
+    }
+    return true
+  }
+  const c = (a       ).constructor
+  if (c !== (b       ).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
+  // A plain object, the common case, skips the typed-array check.
+  if (c !== Object && ArrayBuffer.isView(a)) return viewEq(a, b                   , seen)
+  // A String object's own keys are its characters: compared by them, it cost
+  // a key listing and a read per character, and an empty one, with no keys,
+  // counted as changed. The first walk still counts its characters: a clone
+  // keeps a String object shared, and each compare costs its length, so with
+  // them uncounted, 20000 rows that share one String object of a million
+  // characters took 2.8 s a settle, and the first walk never gave up.
+  // This check stands on its own, after the typed-array line, on purpose.
+  // Nested with that line inside one `if (c !== Object) { ... }` (round 11),
+  // it changed V8's optimized code for a Date, a Map or a Set held directly
+  // in an array, and for a small Map in a Map: there it no longer folded
+  // Object.getPrototypeOf below to a constant, and called it as a builtin on
+  // each one. The first walk then cost 1.4 to 1.6 times as much on an array
+  // of 20000 Dates, and 1.1 to 1.3 times on a Map of 5000 small Maps (review
+  // 11). Here a plain object pays one compare more; on trees and rows of
+  // plain objects V8 folds it away (deepEq's optimized code there is the
+  // size of round 10's).
+  if (c === String) {
+    if (seen === null && (budget.left -= (a          ).length) < 0) throw GIVE_UP
+    return (a          ).valueOf() === (b          ).valueOf()
   }
   const ka = Object.keys(a          )
   const kb = Object.keys(b          )
   if (ka.length !== kb.length) return false
-  for (const k of ka) if (!deepEq((a       )[k], (b       )[k])) return false
+  if (seen === null) {
+    if ((budget.left -= ka.length) < 0) throw GIVE_UP
+  } else if (c === Object || Object.getPrototypeOf(a) === Object.prototype) {
+    // The second walk notes a plain object here, once it has its keys, unless
+    // it is small (see FLAT), and keeps it if it is (see keep). metBefore has
+    // noted or kept every other kind (a Map, a Set, a Date, a String object,
+    // ...) already, by its own size and values, so it is not kept again here
+    // as if it were a plain object of no keys. `c` is Object for a plain
+    // object only, but not for every one: a plain object with an own
+    // "constructor" key reads that key there. Such an object would then be
+    // neither noted nor kept, so a cycle through it would never end, and a
+    // shared object of that kind would be walked again on every path to it.
+    // So when `c` is not Object the prototype tells, as in kindNow.
+    keep(a, b, ka.length > FLAT ? NOT_SMALL : heldKind(a, ka, seen), seen)
+  }
+  if (ka.length === 0) {
+    // The first walk counts a Map's entries and a Set's members here, not in
+    // the functions below. V8 inlines noKeysEq and mapEq into deepEq only while
+    // they stay small (mapEq is 441 of the 460 bytes of bytecode it inlines),
+    // and a count in either made each level of nested Maps pay one more call.
+    // deepEq itself is too big to be inlined, so a count here costs no more.
+    const proto = Object.getPrototypeOf(a)
+    if (seen === null && (proto === Map.prototype || proto === Set.prototype)) {
+      if ((budget.left -= (a                ).size) < 0) throw GIVE_UP
+    }
+    return noKeysEq(a, b, proto, depth, seen)
+  }
+  for (const k of ka) {
+    const av = (a       )[k]
+    const bv = (b       )[k]
+    // A key that b lacks reads there as undefined, as a function b inherits,
+    // or for "__proto__" as b's prototype, Object.prototype. No cloned value is
+    // a function, and none equals Object.prototype (see noKeysEq). So only two
+    // values that are both undefined need b's own keys: { x: undefined } is
+    // not { y: undefined }.
+    if (Object.is(av, bv)) {
+      if (av === undefined && lacks(b          , k)) return false
+    } else if (!deepEq(av, bv, depth, seen)) return false
+  }
+  return true
+}
+
+// Whether b lacks the own key k. A function of its own on purpose: with
+// Object.hasOwn called in deepEq's loop, though it ran only for two undefined
+// values, a tree of 511 small plain objects compared 1.11 to 1.13 times as
+// slowly as the old code did; with this, 1.03 to 1.05 (in one process).
+function lacks(b        , k        )          {
+  return !Object.hasOwn(b, k)
+}
+
+// Two arrays of the same length, the first with its first hole at `from`. A
+// fold that sets h[id] from a [] seed can leave most slots empty, and a step of
+// the loop above costs about three times what a hole costs every() or
+// forEach(), which skip holes. So walk only the items: each item of a must sit
+// at the same index of b and match, and b must hold no more items than a. The
+// loop above has matched the items before `from` already, and both sides hold
+// every one of them, so they are counted and not compared again: comparing
+// them again would double the work at every level of a nested array.
+function holeyEq(a           , b           , from        , depth        , seen             )          {
+  let na = 0
+  const each = a.every((x, i) => {
+    na++
+    if (i < from) return true
+    const y = b[i]
+    if (y === undefined) return x === undefined && i in b
+    return Object.is(x, y) || deepEq(x, y, depth, seen)
+  })
+  if (!each) return false
+  let nb = 0
+  b.forEach(() => {
+    nb++
+  })
+  return na === nb
+}
+
+// More than DEEP levels down. On the first walk, give up: sameClone walks again
+// with a note. On that walk: true when this pair was met before (it counts as
+// equal), false when one of the two was met with another partner (the shape
+// changed), and undefined when both are new, to compare in full. A new pair
+// is noted unless a is small (see FLAT), and kept if it is (see keep): here
+// when a is of any kind but a plain object (an array, a Map, a Set, a typed
+// array, a String object, a Date, ...), and in deepEq when a is a plain
+// object. So each pair is noted or kept once, by its own kind. The kept pairs
+// and the note are looked in first, so a noted object met again costs two
+// lookups, however big it is.
+function metBefore(a        , b        , seen             )                      {
+  if (seen === null) throw GIVE_UP
+  if (a === seen.sa ? b === seen.sb : a === seen.fa && b === seen.fb) return true
+  const pa = seen.ab.get(a)
+  const pb = seen.ba.get(b)
+  if (pa === undefined && pb === undefined) {
+    const kind = kindNow(a, seen)
+    if (kind !== PLAIN) keep(a, b, kind, seen)
+    return undefined
+  }
+  // The two notes are made together, so pa === b means pb === a.
+  return pa === b
+}
+
+// The most values a flat or a small object holds. Every check below counts
+// an object's values as deepEq walks them: an array's slots (holes included),
+// a plain object's own keys, a Map's entries (each once), a Set's members, a
+// typed array's items and a String object's characters (deepEq compares them
+// in one string compare, at the cost of their length), and none for any other
+// kind (a Date, a Number, Boolean or BigInt object, a RegExp, an Error, an
+// ArrayBuffer, a DataView), which deepEq compares in one step or counts as
+// changed. width counts them for every kind but a plain object, whose own
+// keys deepEq or flatObject list. The objects
+// an object holds are the objects among its items, the values of its keys, a
+// Map's keys and values, and a Set's members, each time one occurs there.
+// - A flat object holds FLAT values or fewer, none of them an object.
+// - A small object holds FLAT values or fewer, at most one of them an object,
+//   and that one flat: a row { id, tags: ['x', 'y'] }, a pair [i, [i]], a Map
+//   of one entry whose key is { k }. A flat object is small too. An object
+//   that holds more than FLAT values, two objects, or an object that is not
+//   flat, is not small.
+// The second walk does not note a small object, because a note costs 10 to 20
+// times what comparing a small object costs (two Maps that grow to a million
+// objects each), and a big fold is mostly small objects. That is safe, and
+// comparing one again stays cheap:
+// - comparing a small object walks into one flat object at most, and
+//   comparing a flat object into no object. So comparing a small object again
+//   costs at most 2 objects and 2 * FLAT values: about twice what a flat
+//   object costs, and the walk has never noted a flat object.
+// - an object on a cycle holds the next object of the cycle, which holds the
+//   one after it, so it is not small: the walk notes every object on a cycle,
+//   and it still ends. It goes into each noted object once, and below one it
+//   meets at most two levels of objects it does not note. (It steps through
+//   both clones at once, so when a is small and b is not, it stops within
+//   those two levels too, at a difference.)
+// - an object that holds a small object that is not flat is not small
+//   itself. So only the top and the objects the walk notes, which it goes
+//   into once each, lead to a small object that is not flat. Each of their
+//   values (an item, a key's value, a Map's key or value, a member) leads the
+//   walk to at most 2 objects and 2 * FLAT values, which it compares again on
+//   each path to them unless it kept them (see keep).
+// - when the walk says the same, each pair it compared holds the same values
+//   in the same places (any difference makes the whole answer false). So two
+//   objects it paired hold as many values, and an object in the same places,
+//   and those are both flat or neither: the two are both flat or neither, and
+//   both small or neither. So the walk asks a alone whether to note a pair.
+// - the walk notes only an object that is not small, so a noted object is not
+//   flat. So to tell whether a plain object that a holds is flat, the walk
+//   looks in its note first, and a big plain object that many objects of a
+//   few values each hold has its keys listed once, not once for each of them.
+// What it gives up: on a fold compared as a graph, a change only in which
+// small objects are shared is not seen, as on a fold compared by its paths.
+const FLAT = 16
+
+// The kinds of object the second walk tells apart, by what it does with a new
+// pair whose first object is of that kind (see FLAT and keep): a flat object
+// and a small one that holds an object, which it keeps, and one that is not
+// small, which it notes. PLAIN is kindNow's answer for a plain object, which
+// deepEq tells once it has its keys.
+const IS_FLAT = 0
+const IS_SMALL = 1
+const NOT_SMALL = 2
+const PLAIN = -1
+
+// The second walk compares a small object in full on each path to it (see
+// FLAT), so a fold that holds many paths to one small object, such as an
+// array filled with one row, would have it compared once for each slot. So
+// the walk keeps the last pair it began to compare whose first object is small
+// and holds an object, and the last whose first object is flat, and meeting
+// either pair again counts as equal at once (metBefore). metBefore keeps a
+// pair of any kind but a plain object by kindNow, and deepEq a plain object by
+// its keys, so each pair is kept or noted once, by its own kind, and a kept
+// pair's first object is always of the kind it is kept as. That is safe:
+// - the walk keeps a pair just before it compares it. Comparing a small
+//   object meets one flat object at most, and comparing a flat one meets no
+//   object, so the walk neither keeps another pair of that kind nor meets
+//   this pair again before that comparison ends. And it ends by saying the
+//   same, since any difference makes the whole walk say no at once;
+// - comparing the pair again would say the same again. Comparing a small
+//   pair writes no note (a small object is never noted, and the walk asks a
+//   alone). It reads the note only for the two objects of the pair and the
+//   flat objects they hold. The first clone's are never noted. One of the
+//   second clone's is noted only with a partner that is not small, and a
+//   small object never reads the same as one that is not (that one holds
+//   more than FLAT values, an object where the small one holds none, two
+//   objects where it holds one, or an object that is not flat where it holds
+//   a flat one). Comparing those two meets only the values of the noted one,
+//   never the kept pair, so the walk says no before it meets the kept pair
+//   again.
+// It keeps one pair of each kind only, so a small object met again after
+// another of its kind is compared in full again: a fold that interleaves the
+// paths to two shared small objects pays on each path what a copy would.
+function keep(a        , b        , kind        , seen      )       {
+  if (kind === NOT_SMALL) {
+    seen.ab.set(a, b)
+    seen.ba.set(b, a)
+  } else if (kind === IS_SMALL) {
+    seen.sa = a
+    seen.sb = b
+  } else {
+    seen.fa = a
+    seen.fb = b
+  }
+}
+
+// The kind of a new pair's first object, for metBefore. A plain object is
+// left to deepEq (PLAIN), since only its keys tell, and a listing of the keys
+// of a big one costs as much as comparing it. An array, the commonest kind
+// here, is told first and straight: through otherKind it cost 1.2 to 1.9 times
+// as much past the budget on rows of [], [i, i] and [i, [i]].
+function kindNow(a        , seen      )         {
+  if (Array.isArray(a)) return width(a, Array.prototype) > FLAT ? NOT_SMALL : oneKind(itemsHeld(a), seen)
+  const proto = Object.getPrototypeOf(a)
+  return proto === Object.prototype ? PLAIN : otherKind(a, proto, seen)
+}
+
+// kindNow for any kind but a plain object, of prototype proto: apart, so that
+// kindNow stays small enough for V8 to inline.
+function otherKind(a        , proto               , seen      )         {
+  return width(a, proto) > FLAT ? NOT_SMALL : oneKind(held(a, proto), seen)
+}
+
+// The kind of a plain object of FLAT keys or fewer, ka, by the values of
+// those keys. Like held, it stops at the second object.
+function heldKind(a        , ka          , seen      )         {
+  let one                = null
+  for (let i = 0; i < ka.length; i++) {
+    const x = (a       )[ka[i]]
+    if (typeof x === 'object' && x !== null) {
+      if (one !== null) return NOT_SMALL
+      one = x
+    }
+  }
+  return oneKind(one, seen)
+}
+
+// The kind of an object of FLAT values or fewer, by the objects it holds
+// (see held): flat when none, small when one that is flat, and not small
+// when one that is not flat, or two or more.
+function oneKind(one               , seen      )         {
+  if (one === null) return IS_FLAT
+  return one !== MANY && flatObject(one, seen) ? IS_SMALL : NOT_SMALL
+}
+
+// How many values deepEq walks in x, an object of any kind but a plain one,
+// of prototype proto (see FLAT). A DataView is a view too, but deepEq does
+// not walk its bytes (it counts as changed), and its length is undefined. A
+// String object counts its characters: deepEq compares them in one string
+// compare, but each compare costs their length, so a long one is not flat,
+// and the walk notes it and its holders rather than compare it again on each
+// path to it.
+function width(x        , proto               )         {
+  if (proto === Array.prototype) return (x             ).length
+  if (proto === Map.prototype || proto === Set.prototype) return (x                ).size
+  if (proto === String.prototype) return (x          ).length
+  return ArrayBuffer.isView(x) && !(x instanceof DataView) ? (x                ).length : 0
+}
+
+// The objects that x, an object of any kind but a plain one, of prototype
+// proto, holds (see FLAT): null when none, the object when one, and MANY at
+// the second. A String object's characters and a typed array's items are
+// never objects, and the cut-off does not walk into any other kind.
+const MANY         = {}
+function held(x        , proto               )                {
+  if (proto === Array.prototype) return itemsHeld(x             )
+  let one                = null
+  if (proto === Map.prototype) {
+    for (const [k, v] of x                         ) {
+      if (typeof k === 'object' && k !== null) {
+        if (one !== null) return MANY
+        one = k
+      }
+      if (typeof v === 'object' && v !== null) {
+        if (one !== null) return MANY
+        one = v
+      }
+    }
+  } else if (proto === Set.prototype) {
+    for (const v of x                ) {
+      if (typeof v === 'object' && v !== null) {
+        if (one !== null) return MANY
+        one = v
+      }
+    }
+  }
+  return one
+}
+
+// held for an array: apart, so that kindNow and flatObject call it straight.
+function itemsHeld(a           )                {
+  let one                = null
+  for (let i = 0; i < a.length; i++) {
+    const v = a[i]
+    if (typeof v === 'object' && v !== null) {
+      if (one !== null) return MANY
+      one = v
+    }
+  }
+  return one
+}
+
+// Whether the object x is flat (see FLAT). x is a value of the first clone. A
+// noted object is not flat, so a plain object is looked up before its keys
+// are listed. An array is told first, as in kindNow.
+function flatObject(x        , seen      )          {
+  if (Array.isArray(x)) return width(x, Array.prototype) <= FLAT && itemsHeld(x) === null
+  const proto = Object.getPrototypeOf(x)
+  if (proto === Object.prototype) {
+    if (seen.ab.has(x)) return false
+    const kx = Object.keys(x)
+    return kx.length <= FLAT && !holdsObject(x, kx)
+  }
+  return width(x, proto) <= FLAT && held(x, proto) === null
+}
+
+// Whether a plain object holds an object among the values of its keys ka.
+function holdsObject(a        , ka          )          {
+  for (let i = 0; i < ka.length; i++) if (isObject((a       )[ka[i]])) return true
+  return false
+}
+
+const isObject = (x         )          => typeof x === 'object' && x !== null
+
+// Two objects of the same kind, neither with own keys, and a's prototype.
+// Neither is an array, a typed array or a String object: deepEq compares
+// those itself.
+// Object.prototype has the constructor of a plain object and no own keys
+// Object.keys lists, so an empty {} would equal it. deepEq meets it only where
+// it reads an own "__proto__" key that b lacks, and no cloned value is it, so
+// an empty {} never equals it. Every other kind differs from it before here:
+// by its type, by Array.isArray, by its keys, or by its prototype.
+function noKeysEq(a        , b        , proto               , depth        , seen             )          {
+  if (proto === Object.prototype) return b !== Object.prototype
+  if (proto === Map.prototype) return mapEq(a                         , b                         , depth, seen)
+  if (proto === Set.prototype) return setEq(a                , b                , depth, seen)
+  if (proto === Date.prototype) return Object.is((a        ).getTime(), (b        ).getTime())
+  return boxEq(a, b, proto)
+}
+
+// Two Number, Boolean or BigInt objects of the same kind, by their values,
+// with Object.is: a clone keeps no own key on one, so its value says all.
+// Until round 12 they counted as changed, so an unchanged fold that held one
+// re-emitted on every settle (the keys-only cut-off before this lane was
+// silent there). Any other kind that reaches here (a RegExp, an Error, an
+// ArrayBuffer; a DataView goes to viewEq) counts as changed. A function of
+// its own, after the Date line, so that noKeysEq, which V8 inlines into
+// deepEq, grows by one call only, and a Date, a Map or a Set never reaches
+// these compares.
+function boxEq(a        , b        , proto               )          {
+  if (proto === Number.prototype || proto === Boolean.prototype || proto === BigInt.prototype)
+    return Object.is((a          ).valueOf(), (b          ).valueOf())
+  return false
+}
+
+// Two typed arrays of the same kind, item by item, by index. Object.keys would
+// make a string of each index: that cost 20 to 60 times as much, on typed
+// arrays of 64 to a million items. A clone of a typed array holds no named
+// key, so its items are all there is to compare. A DataView keeps its bytes
+// where this cannot see them, so it counts as changed.
+function viewEq(a                 , b                 , seen             )          {
+  if (a instanceof DataView) return false
+  const x = a                
+  const y = b                
+  const n = x.length
+  if (n !== y.length) return false
+  if (seen === null && (budget.left -= n) < 0) throw GIVE_UP
+  for (let i = 0; i < n; i++) if (!Object.is(x[i], y[i])) return false
+  return true
+}
+
+function mapEq(a                       , b                       , depth        , seen             )          {
+  if (a.size !== b.size) return false
+  let n = 0
+  for (const [k, v] of a) {
+    if (!b.has(k)) return typeof k === 'object' && k !== null && mapOrder(a, b, n, depth, seen)
+    const w = b.get(k)
+    if (!Object.is(v, w) && !deepEq(v, w, depth, seen)) return false
+    n++
+  }
+  return true
+}
+
+// Two Maps of the same size, side by side, where mapEq has matched the first n
+// entries of a by key already. Each of those keys is a primitive (b has it),
+// so the same entry sits at the same place in b exactly when the keys there
+// are the same, and its value is not compared again: comparing it again would
+// double the work at every level of nested Maps.
+function mapOrder(
+  a                       ,
+  b                       ,
+  n        ,
+  depth        ,
+  seen             ,
+)          {
+  const ib = b.entries()
+  let i = 0
+  for (const [k, v] of a) {
+    const [l, w] = ib.next().value 
+    if (i++ < n) {
+      if (!Object.is(k, l)) return false
+    } else if (!(Object.is(k, l) || deepEq(k, l, depth, seen)) || !(Object.is(v, w) || deepEq(v, w, depth, seen)))
+      return false
+  }
+  return true
+}
+
+function setEq(a              , b              , depth        , seen             )          {
+  if (a.size !== b.size) return false
+  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && setOrder(a, b, depth, seen)
+  return true
+}
+
+// Two Sets of the same size, side by side. The members setEq found in b
+// already are primitives, so comparing them again costs one Object.is each.
+function setOrder(a              , b              , depth        , seen             )          {
+  const ib = b.values()
+  for (const x of a) {
+    const y = ib.next().value
+    if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
+  }
   return true
 }
 
@@ -360,6 +1157,9 @@ export class ReduceIncrementalNode     extends ScalarNode     {
                                                            
                    
                   
+  // The cut-off's memory of a first walk that gave up (see sameClone).
+                       
+                      
 
   constructor(
     runtime         ,
@@ -373,6 +1173,8 @@ export class ReduceIncrementalNode     extends ScalarNode     {
     this.addFn = addFn
     this.removeFn = removeFn
     this.init = init
+    this.noted = 0
+    this.wait = 0
     let acc = this.seed()
     parent.each((k, row) => { acc = addFn(acc, row      , k) })
     this.acc = acc
@@ -422,7 +1224,7 @@ export class ReduceIncrementalNode     extends ScalarNode     {
     if (input === null) return null
     for (const d of input.rows                           ) this.applyDelta(d)
     const next = this.publishable()
-    if (deepEq(this.cur, next)) return null // deep cut-off (clone ≠ ref equality)
+    if (sameClone(this.cur, next, this)) return null // deep cut-off (clone ≠ ref equality)
     const prev = this.cur
     this.cur = next
     return { seq, origin, rows: [], order: undefined, scalar: { prev, next } }
