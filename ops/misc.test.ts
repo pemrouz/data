@@ -1665,44 +1665,55 @@ test('reduce 3-arg: a fold whose first walk keeps giving up tries it again after
 })
 
 // A first walk that ends starts the wait again from 16, whether it ends by
-// saying the same or by finding a change. Here the ring's n comes first, so
-// on settle 18, the first retry, the first walk finds the change in n at
-// once, before it goes round the ring: it ends, and it lists the ring's keys
-// twice. Settle 19 changes nothing, so its first walk gives up again: that
-// is a first give-up, so it waits 16 settles, and the next retry is settle
-// 36. A memory that started the wait again only when a first walk said the
-// same would wait 32, with the next retry on settle 52.
+// saying the same or by finding a change, and whatever the wait was. Here the
+// ring's n comes first, so on a retry that writes n, the first walk finds the
+// change in n at once, before it goes round the ring: it ends, and it lists
+// the ring's keys twice. The next settle changes nothing, so its first walk
+// gives up again: that is a first give-up, so it waits 16 settles.
+// - n changes on settle 18, the first retry (the wait was 16). Settle 19
+//   gives up, and the next retries are settles 36 and 69. A memory that
+//   started the wait again only when a first walk said the same would wait
+//   32, with the next retry on settle 52.
+// - n changes on settle 116, the fourth retry (the wait was 64: retries on
+//   1, 18, 51 and 116). Settle 117 gives up, and the next retries are 134
+//   and 167. A memory that halved the wait instead of starting it again would
+//   wait 64 (16 halved is 8, which the next give-up doubles back to 16, so
+//   the first case cannot tell), with the next retry on settle 182.
 test('reduce 3-arg: a first walk that ends by finding a change starts the wait again from 16', () => {
-  const rt = new Runtime()
-  const src = new SourceNode<any>(rt, { a: { n: 0 } })
-  const ring = (r: any) => {
-    const top: any = { n: r.n }
-    top.self = top
-    return top
-  }
-  const seen = nexts(reduce(src, (_o: any, r: any) => ring(r), (o: any) => o, () => ring({ n: 0 })))
-  const keys = Object.keys
-  let n = 0
-  const tried: number[] = []
-  const listed: number[] = []
-  Object.keys = function (o: any) {
-    if (typeof o === 'object' && o !== null && Object.hasOwn(o, 'self')) n++
-    return keys(o)
-  } as typeof Object.keys
-  try {
-    for (let i = 1; i <= 70; i++) {
-      n = 0
-      if (i === 18) src.write('a', ['n'], 1) // the first retry finds a change
-      else src.write('a', ['tag'], i) // a field the fold does not read
-      listed.push(n)
-      if (n > 10) tried.push(i)
+  const retries = (change: number, settles: number) => {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 0 } })
+    const ring = (r: any) => {
+      const top: any = { n: r.n }
+      top.self = top
+      return top
     }
-  } finally {
-    Object.keys = keys
+    const seen = nexts(reduce(src, (_o: any, r: any) => ring(r), (o: any) => o, () => ring({ n: 0 })))
+    const keys = Object.keys
+    let n = 0
+    const tried: number[] = []
+    const listed: number[] = []
+    Object.keys = function (o: any) {
+      if (typeof o === 'object' && o !== null && Object.hasOwn(o, 'self')) n++
+      return keys(o)
+    } as typeof Object.keys
+    try {
+      for (let i = 1; i <= settles; i++) {
+        n = 0
+        if (i === change) src.write('a', ['n'], 1) // the retry finds a change
+        else src.write('a', ['tag'], i) // a field the fold does not read
+        listed.push(n)
+        if (n > 10) tried.push(i)
+      }
+    } finally {
+      Object.keys = keys
+    }
+    same(seen.length, 1, 'the change in n re-emits, and the same ring is silent')
+    same(listed[change - 1], 2, `settle ${change} tried the first walk, and it ended at n`)
+    return tried
   }
-  same(seen.length, 1, 'the change in n re-emits, and the same ring is silent')
-  same(listed[17], 2, 'settle 18 tried the first walk, and it ended at n')
-  same(tried, [1, 19, 36, 69], 'a give-up after a first walk that ended waits 16, then 32')
+  same(retries(18, 70), [1, 19, 36, 69], 'from a wait of 16: a give-up after a first walk that ended waits 16, then 32')
+  same(retries(116, 200), [1, 18, 51, 117, 134, 167], 'from a wait of 64: a give-up after a first walk that ended waits 16, then 32')
 })
 
 // The second walk pairs each object of one clone with one object of the
