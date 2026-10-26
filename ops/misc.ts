@@ -416,8 +416,9 @@ function assertPlainInit(init: unknown): void {
 // for each path to that object, at its length each time, uncounted. So 20000
 // rows that share one { body } of a million characters cost 1.7 to 3.6 s a
 // settle, the same in an array, a plain object, a Map or a Set at one load
-// (their clone 25 to 43 ms; review 12 read the array and the Map side by side,
-// 1.7 to 1.9 s each), and the first walk never gives up there.
+// (their clone 25 to 43 ms; round 12 and review 12 read the array and the Map
+// side by side, 1.7 to 1.9 s each, and a plain object or a Set takes the same
+// walk), and the first walk never gives up there.
 // { body } is flat, so the noted walk would not note it either: it would
 // compare one shared { body } once (the kept pair, see keep), but two or more
 // met in turn once for each path (2000 rows that share two in turn, of a
