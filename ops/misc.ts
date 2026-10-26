@@ -295,9 +295,9 @@ function assertPlainInit(init: unknown): void {
 //   keeps its characters as its own keys and no other key, so its value says
 //   all. Its characters still count as its values (see BUDGET and FLAT): a
 //   clone keeps a String object shared, and comparing one costs its length
-//   on each path to it. A clone gives own keys to no other kind but a plain
-//   object, an array and a typed array, and any other kind with own keys
-//   would compare by those keys;
+//   on each path to it. Besides a String object, a clone gives own keys
+//   only to a plain object, an array and a typed array, and any other kind
+//   with own keys would compare by those keys;
 // - a typed array by its items, by index (so two empty ones of the same kind
 //   are equal), and by them only: its offset into its buffer and the bytes
 //   outside its view are not compared, as util.isDeepStrictEqual does not
@@ -409,7 +409,7 @@ function assertPlainInit(init: unknown): void {
 // string at each place it sits, so comparing one costs no more than copying
 // it did, except a string inside a shared object: the walk compares it once
 // for each path to that object, at its length each time, uncounted. So 20000
-// rows that share one { body } of a million characters cost 3.2 to 3.4 s a
+// rows that share one { body } of a million characters cost 3.2 to 3.6 s a
 // settle (their clone 25 to 43 ms), as on the old code and round 10's, and
 // the first walk never gives up there; { body } is flat, so the noted walk
 // would compare it on each path too. A String object's characters do count
@@ -461,8 +461,9 @@ function assertPlainInit(init: unknown): void {
 // place and walks the Map again in insertion order. A small object that holds
 // a String object of FLAT characters or fewer compares it in one string
 // compare: 0.4 to 1.7 times round 7's worst, a Map keyed by one the dearest
-// (round 11; before, it listed the String object's keys, 4.7 to 5.5 times
-// round 7's worst). An object that holds two objects
+// (round 11; before, it listed the String object's keys, 4 to 7 times round
+// 7's worst). Round 7's code noted such a holder, so on the very same shape
+// it paid 6 to 11 times less. An object that holds two objects
 // or more is noted, so meeting it again costs two lookups: 100000 paths that
 // alternate between two Maps of 16 flat objects, two of 16 flat keys and
 // values, or two objects of 16 flat objects take 29 to 39 ms (round 7's code

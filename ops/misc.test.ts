@@ -884,7 +884,7 @@ test('reduce 3-arg: an empty typed array that stays empty is silent, and a DataV
 // settle (the keys-only cut-off before this lane was silent there), and any
 // other cost a key listing and a read per character on each path to it: a
 // small object that held a String object of 16 characters, met on paths in
-// turn, cost 5 to 7 times the dearest small object (review 10). This pins
+// turn, cost 4 to 7 times round 7's own worst (review 10). This pins
 // both, under the budget (the first walk) and past it (the noted walk): the
 // empty one stays silent, and no settle lists a String object's keys.
 test('reduce 3-arg: a String object compares by its value: an empty one that stays empty is silent, and its keys are never listed', () => {
