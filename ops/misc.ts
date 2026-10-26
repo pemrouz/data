@@ -371,9 +371,11 @@ function assertPlainInit(init: unknown): void {
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are a named key on an array, which objects a fold compared by
 // its paths shares, which small objects a fold compared as a graph shares, a
-// new order of a Map whose keys, or a Set whose members, are all primitives,
-// a typed array's offset and the bytes outside its view, which typed arrays
-// share one buffer, and the items of a typed array on a SharedArrayBuffer.
+// new order of a plain object's keys, or of a Map whose keys, or a Set whose
+// members, are all primitives (value() keeps the old order until the next
+// real change), a typed array's offset and the bytes outside its view, which
+// typed arrays share one buffer, and the items of a typed array on a
+// SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
 // levels deep and BUDGET values, each item and entry is compared once. On a
@@ -412,18 +414,19 @@ function assertPlainInit(init: unknown): void {
 // string at each place it sits, so comparing one costs no more than copying
 // it did, except a string inside a shared object: the walk compares it once
 // for each path to that object, at its length each time, uncounted. So 20000
-// rows that share one { body } of a million characters cost 3.2 to 3.6 s a
-// settle (their clone 25 to 43 ms), and the first walk never gives up there.
+// rows that share one { body } of a million characters cost 1.7 to 3.6 s a
+// settle, the same in an array, a plain object, a Map or a Set at one load
+// (their clone 25 to 43 ms; review 12 read the array and the Map side by side,
+// 1.7 to 1.9 s each), and the first walk never gives up there.
 // { body } is flat, so the noted walk would not note it either: it would
 // compare one shared { body } once (the kept pair, see keep), but two or more
 // met in turn once for each path (2000 rows that share two in turn, of a
 // million characters each: about 0.2 s for the noted walk alone). For
 // rows in an array or a plain object, the old code and round 10's paid the
 // same. For rows in a Map or a Set the cost is new, since the old code never
-// looked inside one: a Map of those 20000 rows costs about 2.7 s for the
-// cut-off alone, where the old code took 0 ms (review 11). A String object's
-// characters do count (see deepEq): 20000 rows that share one String object
-// of a million characters cost 36 ms.
+// looked inside one: it took 0 ms on the same Map (reviews 11 and 12). A
+// String object's characters do count (see deepEq): 20000 rows that share
+// one String object of a million characters cost 36 ms.
 //
 // The noted walk's price. It goes into each object that is not small once,
 // and into a small object once for each path to it from one of those or from
@@ -575,7 +578,8 @@ const LAST_WAIT = 1024
 // [i, [i], [i]] 6.0 to 6.2, chains of 5 one-slot arrays 8.3 to 10.7, and chains
 // of 30 13.3 to 15.3 (667 to 677 ms against 44 to 51 ms); and a whole settle
 // 1.3 to 1.8 times on the chains of 5, [i, [i], [i]] and the rows that hold two
-// objects (round 11's re-run: the cut-off 1.3 to 16.8 times, a whole settle
+// objects, and 1.8 to 2.4 on the chains of 30, the worst measured (review 12,
+// six passes; round 11's re-run: the cut-off 1.3 to 16.8 times, a whole settle
 // 0.85 to 1.2 on flat rows and a Map of small rows). Then the next give-up
 // waits 16 again. On the chains of 30 the price is about 620 ms more a settle
 // for the cut-off, for up to 1024 settles. A shorter wait would cut it, but a
