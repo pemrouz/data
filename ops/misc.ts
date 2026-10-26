@@ -648,7 +648,8 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   // called it as a builtin on each one. The first walk then cost 1.4 to 1.6
   // times as much on an array of 20000 Dates, and 1.1 to 1.3 times on a Map
   // of 5000 small Maps (review 11). Here a plain object pays one compare
-  // more, which V8 folds away where it has met one kind of object only.
+  // more; on trees and rows of plain objects V8 folds it away (deepEq's
+  // optimized code there is the size of round 10's).
   if (c === String) {
     if (seen === null && (budget.left -= (a as String).length) < 0) throw GIVE_UP
     return (a as String).valueOf() === (b as String).valueOf()
@@ -993,10 +994,11 @@ function noKeysEq(a: object, b: object, proto: object | null, depth: number, see
 // with Object.is: a clone keeps no own key on one, so its value says all.
 // Until round 12 they counted as changed, so an unchanged fold that held one
 // re-emitted on every settle (the keys-only cut-off before this lane was
-// silent there). Any other kind with no own keys (a RegExp, an Error, an
-// ArrayBuffer, a DataView) counts as changed. A function of its own, after
-// the Date line, so that noKeysEq, which V8 inlines into deepEq, grows by one
-// call only, and a Date, a Map or a Set never reaches these compares.
+// silent there). Any other kind that reaches here (a RegExp, an Error, an
+// ArrayBuffer; a DataView goes to viewEq) counts as changed. A function of
+// its own, after the Date line, so that noKeysEq, which V8 inlines into
+// deepEq, grows by one call only, and a Date, a Map or a Set never reaches
+// these compares.
 function boxEq(a: object, b: object, proto: object | null): boolean {
   if (proto === Number.prototype || proto === Boolean.prototype || proto === BigInt.prototype)
     return Object.is((a as Number).valueOf(), (b as Number).valueOf())

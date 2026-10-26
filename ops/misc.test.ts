@@ -939,14 +939,14 @@ test('reduce 3-arg: a String object compares by its value: an empty one that sta
 test('reduce 3-arg: a Number, a Boolean or a BigInt object compares by its value, so an unchanged one is silent', () => {
   const q = Array.from({ length: 10000 }, (_, i) => i)
   const build = (r: any, big: boolean) => {
-    const top: any = {
-      n: new Number(r.n),
-      b: new Boolean(r.b),
-      i: Object(BigInt(r.i)),
-      rows: Array.from({ length: 100 }, (_, k) => [k, new Number(r.n), new Boolean(r.b)]),
-      m: new Map<unknown, unknown>([[new Number(r.n), Object(BigInt(r.i))]]),
-    }
+    const top: any = {}
+    // First, so that the first walk gives up before it meets a boxed value.
     if (big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    top.n = new Number(r.n)
+    top.b = new Boolean(r.b)
+    top.i = Object(BigInt(r.i))
+    top.rows = Array.from({ length: 100 }, (_, k) => [k, new Number(r.n), new Boolean(r.b)])
+    top.m = new Map<unknown, unknown>([[new Number(r.n), Object(BigInt(r.i))]])
     return top
   }
   for (const big of [false, true]) {
