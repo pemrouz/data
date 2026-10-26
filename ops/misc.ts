@@ -413,8 +413,11 @@ function assertPlainInit(init: unknown): void {
 // it did, except a string inside a shared object: the walk compares it once
 // for each path to that object, at its length each time, uncounted. So 20000
 // rows that share one { body } of a million characters cost 3.2 to 3.6 s a
-// settle (their clone 25 to 43 ms), and the first walk never gives up there;
-// { body } is flat, so the noted walk would compare it on each path too. For
+// settle (their clone 25 to 43 ms), and the first walk never gives up there.
+// { body } is flat, so the noted walk would not note it either: it would
+// compare one shared { body } once (the kept pair, see keep), but two or more
+// met in turn once for each path (2000 rows that share two in turn, of a
+// million characters each: about 0.2 s for the noted walk alone). For
 // rows in an array or a plain object, the old code and round 10's paid the
 // same. For rows in a Map or a Set the cost is new, since the old code never
 // looked inside one: a Map of those 20000 rows costs about 2.7 s for the
@@ -643,13 +646,14 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   // characters took 2.8 s a settle, and the first walk never gave up.
   // This check stands on its own, after the typed-array line, on purpose.
   // Nested with that line inside one `if (c !== Object) { ... }` (round 11),
-  // it changed V8's optimized code for every other kind: on a Date, a Map or
-  // a Set, it no longer folded Object.getPrototypeOf below to a constant, and
-  // called it as a builtin on each one. The first walk then cost 1.4 to 1.6
-  // times as much on an array of 20000 Dates, and 1.1 to 1.3 times on a Map
-  // of 5000 small Maps (review 11). Here a plain object pays one compare
-  // more; on trees and rows of plain objects V8 folds it away (deepEq's
-  // optimized code there is the size of round 10's).
+  // it changed V8's optimized code for a Date, a Map or a Set held directly
+  // in an array, and for a small Map in a Map: there it no longer folded
+  // Object.getPrototypeOf below to a constant, and called it as a builtin on
+  // each one. The first walk then cost 1.4 to 1.6 times as much on an array
+  // of 20000 Dates, and 1.1 to 1.3 times on a Map of 5000 small Maps (review
+  // 11). Here a plain object pays one compare more; on trees and rows of
+  // plain objects V8 folds it away (deepEq's optimized code there is the
+  // size of round 10's).
   if (c === String) {
     if (seen === null && (budget.left -= (a as String).length) < 0) throw GIVE_UP
     return (a as String).valueOf() === (b as String).valueOf()
@@ -761,9 +765,10 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 // a plain object's own keys, a Map's entries (each once), a Set's members, a
 // typed array's items and a String object's characters (deepEq compares them
 // in one string compare, at the cost of their length), and none for any other
-// kind (a Date, a RegExp, an Error, an ArrayBuffer, a DataView, a boxed
-// number), whose contents the cut-off does not walk into. width counts them for every kind
-// but a plain object, whose own keys deepEq or flatObject list. The objects
+// kind (a Date, a Number, Boolean or BigInt object, a RegExp, an Error, an
+// ArrayBuffer, a DataView), which deepEq compares in one step or counts as
+// changed. width counts them for every kind but a plain object, whose own
+// keys deepEq or flatObject list. The objects
 // an object holds are the objects among its items, the values of its keys, a
 // Map's keys and values, and a Set's members, each time one occurs there.
 // - A flat object holds FLAT values or fewer, none of them an object.
