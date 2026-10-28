@@ -12,7 +12,7 @@ import type { DataNode } from '../kernel/node.ts'
 import type { CommitBatch, RowKey } from '../contract/delta.ts'
 import { filter } from './rowops.ts'
 import { registry } from './registry.ts'
-import { conform, conformScalar, assertOracle } from '../conformance/harness.ts'
+import { conform, conformScalar, assertOracle, assertScalarOracle } from '../conformance/harness.ts'
 import {
   max, min, some, every, reduce, distinct, tap, toValue, keysView, valuesView,
   tapHasParam,
@@ -687,6 +687,98 @@ test('reduce 3-arg: an array accumulator that grows by push re-emits', () => {
   src.remove('b') // and back to [a]: a shorter one
   same(seen.length, 2, 're-emits')
   same(ids.value(), ['a'])
+})
+
+// A named key on an array accumulator. structuredClone keeps an array's
+// named keys (h.total = 3 on a [] seed), and value() shows them, so a change
+// to one alone must re-emit. The cut-off compared an array's items only, so
+// it emitted nothing, and value() kept the old key. conformScalar hears only
+// what the view emits, so the check is against a fresh fold, through the
+// replay oracle (which compares named keys).
+const NAMED_KEYS_SKIP = 'the cut-off does not compare named keys on an array yet (lane 17, step 3)'
+test('reduce 3-arg: a named key on an array accumulator: the replay oracle sees a change to it alone', { skip: NAMED_KEYS_SKIP }, () => {
+  const rt = new Runtime()
+  const src = new SourceNode<{ n: number }>(rt, { a: { n: 1 }, b: { n: 2 } })
+  // The rows' total, kept as a named key on an array that holds no item.
+  const add = (h: any, r: { n: number }) => {
+    h.total = (h.total ?? 0) + r.n
+    return h
+  }
+  const remove = (h: any, r: { n: number }) => {
+    h.total -= r.n
+    return h
+  }
+  const totals = reduce(src, add, remove, () => [])
+  conformScalar(totals)
+  const seen = nexts(totals)
+  const fresh = () => {
+    let h: any = []
+    for (const r of src.snapshot().values()) h = add(h, r)
+    return h
+  }
+  assertScalarOracle(totals, fresh, 'the seed')
+  src.write('a', ['n'], 5) // only h.total moves, 3 to 7
+  assertScalarOracle(totals, fresh, 'only the named key changed')
+  same(seen.length, 1, 're-emits')
+  same((totals.value() as any).total, 7)
+  src.write('c', [], { n: 1 }) // a row joins: 7 to 8
+  assertScalarOracle(totals, fresh, 'a row joins')
+  same(seen.length, 2, 're-emits')
+  src.write('c', ['m'], 1) // a field the fold does not read
+  same(seen.length, 2, 'the same named key: silent')
+})
+
+// The same, kind by kind, on a fold compared by its paths and on the two
+// kinds compared as a graph (graphFolds, below). Each case builds an array
+// from a number v: 0 for the seed, 1 after the change.
+test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', { skip: NAMED_KEYS_SKIP }, () => {
+  const named = (xs: unknown[], keys: Record<string, unknown>): unknown[] => Object.assign(xs, keys)
+  const holey = (n: number, at: Record<number, unknown>): unknown[] => {
+    const h: unknown[] = new Array(n)
+    for (const [i, x] of Object.entries(at)) h[Number(i)] = x
+    return h
+  }
+  const cases: [string, (v: number) => unknown, number][] = [
+    ['a named key changes', (v) => named([1, 2], { total: v }), 1],
+    ['a named key on an empty array changes', (v) => named([], { total: v }), 1],
+    ['a named key appears', (v) => named([1, 2], v ? { total: 0 } : {}), 1],
+    ['a named key leaves', (v) => named([1, 2], v ? {} : { total: 0 }), 1],
+    ['an undefined named key moves', (v) => named([1], v ? { y: undefined } : { x: undefined }), 1],
+    ['a named key "01" changes', (v) => named([5, 6], { '01': v }), 1],
+    ['a named key "1e3" changes', (v) => named([5], { '1e3': v }), 1],
+    ['a named key "4294967295" (not an index) changes', (v) => named([], { '4294967295': v }), 1],
+    ['a named key "-0" changes', (v) => named([5], { '-0': v }), 1],
+    ['a named key that holds an object changes inside', (v) => named([1], { meta: { n: v } }), 1],
+    ['a holey array: a named key changes', (v) => named(holey(3, { 1: 'b' }), { n: v }), 1],
+    // A hole and a named key leave Object.keys as long as the array: a count
+    // of keys against the length would miss this one.
+    ['a holey array: a named key appears', (v) => named(holey(2, { 1: 'b' }), v ? { n: 0 } : {}), 1],
+    ['a sparse array: a named key changes', (v) => named(holey(1000, { 999: 1 }), { n: v }), 1],
+    ['a nested array: a named key changes', (v) => ({ rows: [[named([1], { n: v })]] }), 1],
+    ['an array in a Map: a named key changes', (v) => new Map([['k', named([1], { n: v })]]), 1],
+    ['an array in a Set: a named key changes', (v) => new Set([named([1], { n: v })]), 1],
+    ['the same named keys in another order: silent', (v) => named([1], v ? { a: 1, b: 2 } : { b: 2, a: 1 }), 0],
+    ['the same named key: silent', () => named([1], { total: 1 }), 0],
+    ['the length grows by a hole', (v) => { const h = [1]; if (v) h.length = 2; return h }, 1],
+  ]
+  const folds: [string, (top: any) => any][] = [['by its paths', (top) => top], ...graphFolds]
+  for (const [fold, wrap] of folds) {
+    for (const [what, body, emits] of cases) {
+      const name = `${fold}: ${what}`
+      const build = (v: number) => wrap({ body: body(v) })
+      const rt = new Runtime()
+      const src = new SourceNode<any>(rt, { a: { v: 0 } })
+      const acc = reduce(src, (_o: any, r: any) => build(r.v), (o: any) => o, () => build(0))
+      const seen = nexts(acc)
+      src.write('a', ['tag'], 1) // a field the fold does not read
+      same(seen.length, 0, `${name}: the same value: silent`)
+      src.write('a', ['v'], 1)
+      same(seen.length, emits, `${name}: ${emits ? 're-emits' : 'silent'}`)
+      assertScalarOracle(acc as any, () => build(1), `${name}: value() is the fold`)
+      src.write('a', ['tag'], 2)
+      same(seen.length, emits, `${name}: the same value again: silent`)
+    }
+  }
 })
 
 test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, other built-ins count as changed', () => {

@@ -76,5 +76,20 @@ export function assertScalarOracle(
 ): void {
   const actual = node.value()
   const expected = oracle()
-  if (!deepEq(actual, expected)) throw new Error(`${msg}: ${String(actual)} != ${String(expected)}`)
+  if (!deepEq(actual, expected)) throw new Error(`${msg}: ${show(actual)} != ${show(expected)}`)
+}
+
+// A value for a message: JSON, with a Map's entries, a Set's members and an
+// array's holes and named keys shown.
+function show(x: unknown): string {
+  try {
+    return JSON.stringify(x, (_k, v) =>
+      v instanceof Map ? { Map: [...v] }
+      : v instanceof Set ? { Set: [...v] }
+      : Array.isArray(v) && Object.keys(v).length !== v.length ? { ...v, length: v.length }
+      : v,
+    )
+  } catch {
+    return String(x)
+  }
 }
