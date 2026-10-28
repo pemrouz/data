@@ -320,19 +320,25 @@ function assertPlainInit(init: unknown): void {
 //   Error) keeps its contents where Object.keys cannot see them, so it counts
 //   as changed: the cut-off may emit an unchanged one, never hide a change.
 //
-// What "the same" means. The first walk keeps no note of the objects it has
-// met, so it says the same when every path through the two clones reads the
-// same, as util.isDeepStrictEqual does on data with no cycle. It does not see
-// a change only in which objects are shared: { l: c, r: c } and
+// What "the same" means. The first walk reads the two clones by their paths:
+// it says the same when every path through them reads the same, as
+// util.isDeepStrictEqual does on data with no cycle. It notes only the pairs
+// whose compare counted more than NOTE_AT values (see FIRST), so it does not
+// see a change only in which small objects are shared: { l: c, r: c } and
 // { l: c1, r: c2 }, with c1 and c2 equal to c, read the same on every path.
+// When c counts more than NOTE_AT values, the walk notes it, and that change
+// is emitted.
 //
 // A clone keeps a cycle (a tree whose nodes link back to their parent), and the
 // first walk would follow it until the stack overflows. A clone also keeps a
-// shared object, and the first walk meets it once for each path to it, so the
-// paths can grow as 2 to the power of the depth. So it gives up once it is more
+// shared object, and the first walk meets it once for each path to it: it
+// compares it once and notes it when it counts more than NOTE_AT values, but
+// a smaller one again on each path, so the paths through small parts can
+// still grow as 2 to the power of the depth. So it gives up once it is more
 // than DEEP levels down, or once it has counted more than BUDGET values (each
-// item, own key, entry or member, once for each path to it), and sameClone
-// walks again. The second walk pairs each object of either clone with the one
+// item, own key, entry or member, and a long string's characters, once for
+// each path to it that the note does not cut short), and sameClone walks
+// again. The second walk pairs each object of either clone with the one
 // object of the other clone it is first compared with, and notes the pair,
 // unless the object is small: FLAT (16) values or fewer, at most one of them
 // an object, and that one flat: FLAT values or fewer, none of them an object
@@ -369,12 +375,13 @@ function assertPlainInit(init: unknown): void {
 // so it never stops the view.
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
-// does not emit are which objects a fold compared by its paths shares, which
-// small objects a fold compared as a graph shares, a new order of a plain
-// object's keys, or of a Map whose keys, or a Set whose members, are all
-// primitives (value() keeps the old order until the next real change), a
-// typed array's offset and the bytes outside its view, which typed arrays
-// share one buffer, and the items of a typed array on a SharedArrayBuffer.
+// does not emit are which objects of NOTE_AT values or fewer a fold compared
+// by its paths shares, which small objects a fold compared as a graph shares,
+// a new order of a plain object's keys, or of a Map whose keys, or a Set whose
+// members, are all primitives (value() keeps the old order until the next
+// real change), a typed array's offset and the bytes outside its view, which
+// typed arrays share one buffer, and the items of a typed array on a
+// SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
 // levels deep and BUDGET values, each item and entry is compared once. On a
@@ -528,7 +535,9 @@ const DEEP = 100
 // items of an array (every slot of a sparse one, since the walk steps over
 // each slot) and of a typed array, the own keys of an object, the entries of
 // a Map, the members of a Set and the characters of a String object, as it
-// enters each one, and again on each path it meets one by.
+// enters each one, and again on each path it meets one by, unless it noted
+// the pair (see FIRST). It counts an array's named keys too, and one more
+// value for each LONG characters of a primitive string longer than LONG.
 // That is the walk's work, and a repeat is what makes it grow. Of the 19 folds
 // the cut-off's cost was measured on, every one with no cycle counts less:
 // the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
@@ -537,6 +546,67 @@ const BUDGET = 1_000_000
 // of one object measured a little cheaper to write than a module `let`.
 const budget = { left: 0 }
 const GIVE_UP = Symbol('deepEq: the first walk gives up')
+// FIRST: the first walk's note. A clone keeps a shared object shared, and the
+// first walk, which reads the two clones by their paths, used to meet it once
+// for each path to it and compare it in full each time: 23 tasks that each
+// link the two tasks before them counted 785568 values (50 to 100 ms) though
+// they hold about 120, and 20000 rows that share one { body } of a million
+// characters cost 1.7 to 3.6 s a settle, since a string's characters did not
+// count and the walk never gave up. So the first walk keeps a note of the
+// pairs worth noting: once comparing a pair has counted more than NOTE_AT
+// values and found them the same, it notes the pair (ab maps the first
+// clone's object to the second's, ba the other way), and meeting it again
+// counts as the same, for a lookup, and counts nothing against BUDGET. And a
+// primitive string longer than LONG characters counts one more value for
+// each LONG of its characters (it costs its length to compare), so an object
+// that holds a long string is noted too. A pair that counts NOTE_AT values or
+// fewer is not noted: comparing it again costs no more than noting it (two
+// writes to two Maps), and a big fold is mostly such pairs.
+// That is safe:
+// - a pair is noted only once its compare has ended and found the same.
+//   The walk compares paths, and the clones do not change while it runs, so
+//   comparing the pair again would find the same again: every path below it
+//   reads the same (each lookup made on the way met a pair noted the same
+//   way, by induction). So counting it as the same when met again hides
+//   nothing;
+// - the walk pairs objects along the same paths in both clones, so a fold
+//   whose sharing did not change meets each noted object with its one
+//   partner only. Meeting a noted object with another partner means the two
+//   clones share differently there (one object on two paths in one clone,
+//   two in the other): that counts as changed, so it is emitted, never
+//   hidden, where comparing the two by their paths would say the same if
+//   the copies are equal;
+// - nothing else changes. A pair met again while its compare is still
+//   running (a cycle) is not noted yet, so the walk follows it as before,
+//   until DEEP. The top pair is not noted: the walk meets it once.
+// What it costs and what it bounds:
+// - a walk that has noted nothing reads no note: one test of firstNote.ab for
+//   each object. Most folds note nothing until a part counting more than
+//   NOTE_AT values has been compared, and a pair is noted after the fact,
+//   so a fold made of small rows notes its rows' container at the end.
+// - once the note holds a pair, each object the walk meets costs a lookup in
+//   ab, and in ba when ab has no entry (a Map has no entry for an object it
+//   never saw, so a miss is cheap), and each noted pair two writes.
+// - a part that N paths share costs N + S counted values, not N x S: its S
+//   values once, and a lookup on each other path (1000 paths to one array of
+//   900 numbers: 901000 counted before, 1900 with the note). A part of
+//   NOTE_AT values or fewer is compared on each path: at most NOTE_AT values
+//   a path, and BUDGET bounds all of it.
+// - the note holds at most BUDGET / NOTE_AT pairs at each level of the walk
+//   (the pairs noted at one level count apart), and the walk goes DEEP levels.
+// - the second walk is as before: it keeps its own note, and it notes every
+//   object that is not small (see FLAT).
+// The first walk notes a pair once comparing it has counted more than NOTE_AT
+// values and found them the same (see FIRST). Smaller compares stay unnoted.
+const NOTE_AT = 256
+// A primitive string longer than LONG characters counts one more value for
+// each LONG of its characters, on the first walk (see FIRST).
+const LONG_SHIFT = 6
+const LONG = 1 << LONG_SHIFT
+// The first walk's note (see FIRST): ab maps each noted object of the first
+// clone to its partner in the second, ba the other way. null when the walk
+// has noted nothing yet, which is most walks: then it reads no note at all.
+const firstNote: { ab: Map<object, object> | null; ba: Map<object, object> | null } = { ab: null, ba: null }
 // On the second walk, each object of either clone that is not small (see FLAT)
 // and the one object of the other clone it was first compared with: ab for
 // the first clone's objects, ba for the second's. Then the last pair the walk
@@ -642,6 +712,8 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
         return same
       } catch (e) {
         if (e !== GIVE_UP) throw e
+      } finally {
+        firstNote.ab = firstNote.ba = null
       }
       walks.noted = walks.wait = walks.wait === 0 ? FIRST_WAIT : Math.min(2 * walks.wait, LAST_WAIT)
       named.saw = false
@@ -659,8 +731,14 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   if (depth > DEEP) {
     const met = metBefore(a, b, seen)
     if (met !== undefined) return met
+  } else if (firstNote.ab !== null) {
+    const met = metFirst(a, b)
+    if (met !== undefined) return met
   }
   depth++
+  // What the first walk had left of BUDGET as it began this pair: what it
+  // spends here, below, says whether the pair is worth noting (see noteIf).
+  const left = budget.left
   const isArray = Array.isArray(a)
   if (isArray !== Array.isArray(b)) return false
   if (isArray) {
@@ -672,18 +750,20 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
       const x = aa[i]
       if (x === undefined) {
         // A hole reads as undefined: [, 1] is neither [2, 1] nor [undefined, 1].
-        if (!(i in aa)) return holeyEq(aa, bb, i, depth, seen)
+        if (!(i in aa)) return holeyEq(aa, bb, i, depth, seen) && noteIf(aa, bb, left, depth)
         if (!(i in bb)) return false
       }
       const y = bb[i]
-      if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
+      if (Object.is(x, y)) {
+        if (typeof x === 'string' && x.length > LONG && seen === null) longString(x)
+      } else if (!deepEq(x, y, depth, seen)) return false
     }
-    return namedEq(aa, bb, aa.length, depth, seen)
+    return namedEq(aa, bb, aa.length, depth, seen) && noteIf(aa, bb, left, depth)
   }
   const c = (a as any).constructor
   if (c !== (b as any).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
   // A plain object, the common case, skips the typed-array check.
-  if (c !== Object && ArrayBuffer.isView(a)) return viewEq(a, b as ArrayBufferView, seen)
+  if (c !== Object && ArrayBuffer.isView(a)) return viewEq(a, b as ArrayBufferView, seen) && noteIf(a, b, left, depth)
   // A String object's own keys are its characters: compared by them, it cost
   // a key listing and a read per character, and an empty one, with no keys,
   // counted as changed. The first walk still counts its characters: a clone
@@ -702,7 +782,7 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
   // size of round 10's).
   if (c === String) {
     if (seen === null && (budget.left -= (a as String).length) < 0) throw GIVE_UP
-    return (a as String).valueOf() === (b as String).valueOf()
+    return (a as String).valueOf() === (b as String).valueOf() && noteIf(a, b, left, depth)
   }
   const ka = Object.keys(a as object)
   const kb = Object.keys(b as object)
@@ -732,7 +812,7 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     if (seen === null && (proto === Map.prototype || proto === Set.prototype)) {
       if ((budget.left -= (a as Set<unknown>).size) < 0) throw GIVE_UP
     }
-    return noKeysEq(a, b, proto, depth, seen)
+    return noKeysEq(a, b, proto, depth, seen) && noteIf(a, b, left, depth)
   }
   for (const k of ka) {
     const av = (a as any)[k]
@@ -743,10 +823,48 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     // values that are both undefined need b's own keys: { x: undefined } is
     // not { y: undefined }.
     if (Object.is(av, bv)) {
-      if (av === undefined && lacks(b as object, k)) return false
+      if (av === undefined) {
+        if (lacks(b as object, k)) return false
+      } else if (typeof av === 'string' && av.length > LONG && seen === null) longString(av)
     } else if (!deepEq(av, bv, depth, seen)) return false
   }
+  return noteIf(a, b, left, depth)
+}
+
+// The first walk, at the end of a pair it found the same: if comparing it
+// counted more than NOTE_AT values (it began with `left` of BUDGET), note it,
+// so that meeting it again costs a lookup (see FIRST). Not the top pair
+// (depth 1): the walk meets it once. The second walk counts nothing, so it
+// never notes here. Always true: it is the answer.
+function noteIf(a: object, b: object, left: number, depth: number): boolean {
+  if (left - budget.left > NOTE_AT && depth > 1) noteFirst(a, b)
   return true
+}
+
+function noteFirst(a: object, b: object): void {
+  if (firstNote.ab === null) {
+    firstNote.ab = new Map()
+    firstNote.ba = new Map()
+  }
+  firstNote.ab.set(a, b)
+  firstNote.ba!.set(b, a)
+}
+
+// The first walk meets a pair, and its note holds something: true when the
+// pair was noted (it was found the same), false when one of the two was noted
+// with another partner (the clones share differently there), and undefined
+// when neither is noted, to compare in full.
+function metFirst(a: object, b: object): boolean | undefined {
+  const pa = firstNote.ab!.get(a)
+  if (pa !== undefined) return pa === b
+  return firstNote.ba!.has(b) ? false : undefined
+}
+
+// A primitive string longer than LONG characters, which the first walk found
+// the same on both sides: comparing it cost its length. It counts one more
+// value for each LONG of its characters (see FIRST).
+function longString(x: string): void {
+  if ((budget.left -= x.length >> LONG_SHIFT) < 0) throw GIVE_UP
 }
 
 // Whether b lacks the own key k. A function of its own on purpose: with
@@ -772,7 +890,9 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
     if (i < from) return true
     const y = b[i]
     if (y === undefined) return x === undefined && i in b
-    return Object.is(x, y) || deepEq(x, y, depth, seen)
+    if (!Object.is(x, y)) return deepEq(x, y, depth, seen)
+    if (typeof x === 'string' && x.length > LONG && seen === null) longString(x)
+    return true
   })
   if (!each) return false
   let nb = 0
@@ -825,7 +945,9 @@ function namedEq(a: unknown[], b: unknown[], items: number, depth: number, seen:
     if (lacks(b, k)) return false
     const av = (a as any)[k]
     const bv = (b as any)[k]
-    if (!Object.is(av, bv) && !deepEq(av, bv, depth, seen)) return false
+    if (Object.is(av, bv)) {
+      if (typeof av === 'string' && av.length > LONG && seen === null) longString(av)
+    } else if (!deepEq(av, bv, depth, seen)) return false
   }
   return true
 }
@@ -1126,7 +1248,10 @@ function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number
   for (const [k, v] of a) {
     if (!b.has(k)) return typeof k === 'object' && k !== null && mapOrder(a, b, n, depth, seen)
     const w = b.get(k)
-    if (!Object.is(v, w) && !deepEq(v, w, depth, seen)) return false
+    if (Object.is(v, w)) {
+      if (typeof v === 'string' && v.length > LONG && seen === null) longString(v)
+    } else if (!deepEq(v, w, depth, seen)) return false
+    if (typeof k === 'string' && k.length > LONG && seen === null) longString(k)
     n++
   }
   return true
@@ -1158,7 +1283,10 @@ function mapOrder(
 
 function setEq(a: Set<unknown>, b: Set<unknown>, depth: number, seen: Seen | null): boolean {
   if (a.size !== b.size) return false
-  for (const v of a) if (!b.has(v)) return typeof v === 'object' && v !== null && setOrder(a, b, depth, seen)
+  for (const v of a) {
+    if (!b.has(v)) return typeof v === 'object' && v !== null && setOrder(a, b, depth, seen)
+    if (typeof v === 'string' && v.length > LONG && seen === null) longString(v)
+  }
   return true
 }
 

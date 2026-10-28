@@ -696,6 +696,7 @@ test('reduce 3-arg: an array accumulator that grows by push re-emits', () => {
 // it emitted nothing, and value() kept the old key. conformScalar hears only
 // what the view emits, so the check is against a fresh fold, through the
 // replay oracle (which compares named keys).
+const NAMED_KEYS_SKIP = 'the cut-off does not compare named keys on an array yet (lane 17, step 3)'
 test('reduce 3-arg: a named key on an array accumulator: the replay oracle sees a change to it alone', () => {
   const rt = new Runtime()
   const src = new SourceNode<{ n: number }>(rt, { a: { n: 1 }, b: { n: 2 } })
@@ -1045,14 +1046,14 @@ test('reduce 3-arg: an empty typed array that stays empty is silent, and a DataV
 // both, under the budget (the first walk) and past it (the noted walk): the
 // empty one stays silent, and no settle lists a String object's keys.
 test('reduce 3-arg: a String object compares by its value: an empty one that stays empty is silent, and its keys are never listed', () => {
-  const q = Array.from({ length: 10000 }, (_, i) => i)
+  const bulk = new Uint8Array(1_000_001)
   const build = (r: any, big: boolean) => {
     const top: any = {
       s: new String(r.s),
       rows: Array.from({ length: 100 }, (_, i) => [i, new String(r.s + 'ab')]),
       m: new Map([[new String('k'), new String(r.s)]]),
     }
-    if (big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    if (big) top.bulk = bulk // 1000001 counted values: the first walk gives up as it enters it
     return top
   }
   for (const big of [false, true]) {
@@ -1096,12 +1097,12 @@ test('reduce 3-arg: a String object compares by its value: an empty one that sta
 // pins it under the budget (the first walk) and past it (the noted walk), at
 // the top, in rows, and as a Map key and value.
 test('reduce 3-arg: a Number, a Boolean or a BigInt object compares by its value, so an unchanged one is silent', () => {
-  const q = Array.from({ length: 10000 }, (_, i) => i)
+  const bulk = new Uint8Array(1_000_001)
   const past53 = 2n ** 60n
   const build = (r: any, big: boolean) => {
     const top: any = {}
     // First, so that the first walk gives up before it meets a boxed value.
-    if (big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    if (big) top.bulk = bulk // 1000001 counted values: the first walk gives up as it enters it
     top.n = new Number(r.n)
     top.b = new Boolean(r.b)
     top.i = Object(past53 + BigInt(r.i))
@@ -1146,11 +1147,14 @@ test('reduce 3-arg: a Number, a Boolean or a BigInt object compares by its value
 // and the first walk never gave up; and paths in turn between two shared
 // ones compared them in full on each path. Here 2000 rows share two String
 // objects of 1000 characters, in turn, and this counts the string compares
-// (two valueOf calls each). The first walk counts 1 key, 2000 slots, then
-// 2 keys and 1000 characters a row, so it gives up on row 997, after 996
-// compares. The second walk notes both String objects, so it compares each
-// once: 998. The next settles start with the noted walk: 2.
-test('reduce 3-arg: String objects shared by many rows count their characters, so the first walk gives up and the second compares each once', () => {
+// (two valueOf calls each). The first walk notes a pair whose compare counted
+// more than 256 values (NOTE_AT), and a String object of 1000 characters
+// counts 1000: so it compares each String object once, notes it, and meets it
+// again by a lookup, on every settle: 2. (Before the first walk kept a note,
+// it gave up on row 997 and the second walk compared each once: 998, then 2.)
+// With its characters uncounted, a String object counts nothing, so neither
+// walk notes it or gives up: 2000 on every settle.
+test('reduce 3-arg: String objects shared by many rows count their characters, so the first walk notes each and compares it once', () => {
   const S = new String('s'.repeat(1000))
   const T = new String('t'.repeat(1000))
   const build = () => ({ rows: Array.from({ length: 2000 }, (_, i) => ({ i, s: i & 1 ? T : S })) })
@@ -1174,7 +1178,7 @@ test('reduce 3-arg: String objects shared by many rows count their characters, s
     String.prototype.valueOf = valueOf
   }
   same(seen.length, 0, 'the same value: silent')
-  same(compares, [998, 2, 2], 'string compares in each settle')
+  same(compares, [2, 2, 2], 'string compares in each settle')
 })
 
 // A key that one side lacks reads as undefined there, so { x: undefined }
@@ -1641,9 +1645,11 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
 // (BUDGET in misc.ts), and the noted second walk takes over, so a fold that
 // big is compared as a graph. The walk counts the items of an array, the own
 // keys of an object, the entries of a Map and the members of a Set, as it
-// enters each one, and again on each path it meets one by. Here one array of
-// 9000 numbers sits 100 times in bulk, so it counts 900000, and a Map, a Set
-// and plain objects count too. The fold counts exactly the budget, then one
+// enters each one, and again on each path it meets one by, unless it noted
+// the pair (it notes one whose compare counted more than 256 values,
+// NOTE_AT). Here one array of 50 numbers sits 18000 times in bulk: each
+// compare of it counts 50, so the walk does not note it and counts it again
+// on every path, 900000 in all. A Map, a Set and plain objects count too. The fold counts exactly the budget, then one
 // value more. At the budget, a change only in its sharing is silent (compared
 // by its paths). Past it, an unrelated write stays silent and that change
 // re-emits (compared as a graph: the shared object holds an object that holds
@@ -1655,8 +1661,8 @@ test('reduce 3-arg: a small fold with no cycle, under 100 levels deep, is compar
 // not past it, fails here.
 test('reduce 3-arg: a fold that counts more than a million values is compared as a graph, and one that counts a million by its paths', () => {
   const BUDGET = 1_000_000
-  const K = 100 // how many times one array sits in bulk
-  const S = 9000 // how many numbers it holds
+  const K = 18000 // how many times one array sits in bulk
+  const S = 50 // how many numbers it holds: too few for the first walk to note it
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   // { bulk, m, s, extra, l, r, t }: its 7 keys, the K items of bulk, K times
   // the array's S items, 10 entries in m, 10 members in s, the items of extra,
@@ -1705,8 +1711,9 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
 // counts as it enters an array, a typed array, a Map or a Set, so this one
 // crosses it there: the fold's last key, big, is one of those, and it takes
 // the count to exactly the budget, then one value past it. Before big the
-// fold counts 900112: its 4 keys, the 100 items of bulk and 100 times the
-// 9000 numbers of the one array that sits in bulk, then l and r, each
+// fold counts 918012: its 4 keys, the 18000 items of bulk and 18000 times
+// the 50 numbers of the one array that sits in bulk (too few for the first
+// walk to note it, as above), then l and r, each
 // { n, kid } (2 keys) with kid { m } (1 key) and m [1] (1 item). An unrelated
 // write stays silent
 // either way: the walk past the budget gives up, it does not count the fold
@@ -1715,7 +1722,7 @@ test('reduce 3-arg: a fold that counts more than a million values is compared as
 test('reduce 3-arg: the budget holds when the walk crosses it entering an array, a typed array, a Map or a Set', () => {
   const BUDGET = 1_000_000
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
-  const q = nums(9000)
+  const q = nums(50)
   const kinds: [string, (n: number) => unknown][] = [
     ['an array', (n) => nums(n)],
     ['a typed array', (n) => new Float64Array(n)],
@@ -1724,12 +1731,12 @@ test('reduce 3-arg: the budget holds when the walk crosses it entering an array,
   ]
   for (const [kind, mk] of kinds) {
     for (const over of [0, 1]) {
-      const size = BUDGET - 900112 + over
-      const what = `${kind}, ${900112 + size} values`
+      const size = BUDGET - 918012 + over
+      const what = `${kind}, ${918012 + size} values`
       const big = mk(size)
       const build = (r: any) => {
         const c = { n: 1, kid: { m: [1] } }
-        return { bulk: Array.from({ length: 100 }, () => q), l: c, r: r.share ? c : { n: 1, kid: { m: [1] } }, big }
+        return { bulk: Array.from({ length: 18000 }, () => q), l: c, r: r.share ? c : { n: 1, kid: { m: [1] } }, big }
       }
       const rt = new Runtime()
       const src = new SourceNode<any>(rt, { a: { share: true } })
@@ -1740,6 +1747,222 @@ test('reduce 3-arg: the budget holds when the walk crosses it entering an array,
       src.write('a', ['share'], false) // r gets its own copy: only the sharing changed
       same(seen.length, over, `${what}: ${over ? 'compared as a graph, the split re-emits' : 'compared by its paths, the split is silent'}`)
     }
+  }
+})
+
+// Lists of Object.keys calls on the objects that `mark` picks, in one settle.
+function listings(mark: (o: object) => string | undefined, settle: () => void): Record<string, number> {
+  const keys = Object.keys
+  const n: Record<string, number> = {}
+  Object.keys = function (o: any) {
+    const m = typeof o === 'object' && o !== null ? mark(o) : undefined
+    if (m !== undefined) n[m] = (n[m] ?? 0) + 1
+    return keys(o)
+  } as typeof Object.keys
+  try {
+    settle()
+  } finally {
+    Object.keys = keys
+  }
+  return n
+}
+
+// The first walk notes a pair once comparing it has counted more than 256
+// values (NOTE_AT) and found them the same, and meets it again by a lookup.
+// So a part that N paths share costs it N + S counted values, not N times S.
+// Here 400 paths reach one part of 2000 values: 800000 by its paths, under
+// the budget, so before the note the first walk compared it on every path
+// (its keys listed 800 times) and never gave up. Now each clone's copy is
+// listed once, and the walk ends: the top is listed once in each clone, not
+// again by a second walk. A plain object and an array (its keys are listed
+// once its items match, for its named keys) show it by their listings; a
+// Map by its has calls (2000 for one compare).
+test('reduce 3-arg: the first walk compares a part that many paths share once: N + S counted values, not N times S', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const N = 400
+  const S = 2000
+  const parts: [string, () => object][] = [
+    ['a plain object', () => Object.fromEntries(nums(S).map((i) => ['k' + i, i]))],
+    ['an array', () => Object.assign(nums(S), { mark: 1 })],
+  ]
+  for (const [what, mk] of parts) {
+    const part = mk()
+    const build = () => ({ top: 1, rows: nums(N).map(() => part) })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 0 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    const n = listings(
+      (o) => (Object.hasOwn(o, 'top') ? 'top' : Object.hasOwn(o, 'k0') || Object.hasOwn(o, 'mark') ? 'part' : undefined),
+      () => src.write('a', ['tag'], 1), // a field the fold does not read
+    )
+    same(seen.length, 0, `${what}: the same value: silent`)
+    same(n, { top: 2, part: 2 }, `${what}: listed once in each clone, by one walk`)
+  }
+  const m = new Map(nums(S).map((i) => [i, i]))
+  const build = () => ({ top: 1, rows: nums(N).map(() => m) })
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 0 } })
+  const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+  src.write('a', ['tag'], 0) // warm
+  const has = Map.prototype.has
+  let calls = 0
+  Map.prototype.has = function (this: Map<unknown, unknown>, k: unknown) {
+    if (this.size === S) calls++
+    return has.call(this, k)
+  }
+  try {
+    src.write('a', ['tag'], 1)
+  } finally {
+    Map.prototype.has = has
+  }
+  same(seen.length, 0, 'a Map: the same value: silent')
+  same(calls, S, 'a Map: its entries looked up once, not once for each path')
+})
+
+// The first walk notes a pair whose compare counted more than 256 values,
+// and no smaller one: a small part is cheap to compare again, and a note
+// costs two writes. So an array of 256 numbers that 100 paths share is
+// compared on each path, and one of 257 once. (Its keys are listed once for
+// each compare: the new clone's side. The published value was listed on an
+// earlier settle and holds no named key, see namedEq.)
+test('reduce 3-arg: the first walk notes a part that counts more than 256 values, and no smaller one', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  for (const [size, listed] of [[256, 100], [257, 1]]) {
+    const part = nums(size)
+    const build = () => ({ rows: nums(100).map(() => part) })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 0 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    const n = listings((o) => (Array.isArray(o) && o.length === size ? 'part' : undefined), () => src.write('a', ['tag'], 1))
+    same(seen.length, 0, `${size} numbers: the same value: silent`)
+    same(n.part, listed, `${size} numbers on 100 paths: its keys listed ${listed} times`)
+  }
+})
+
+// A primitive string longer than 64 characters counts one more value for each
+// 64 of its characters, on the first walk: comparing it costs its length,
+// and a clone keeps the object that holds it shared. So an object that holds
+// a long string counts more than 256 values, the first walk notes it, and
+// many rows that share it compare it once. Before, 20000 rows that shared one
+// { body } of a million characters cost 1.7 to 3.6 s a settle: the string was
+// compared on each path, uncounted, and the first walk never gave up. Here
+// 2000 rows share one { body } of 100000 characters (1562 more values), in an
+// array, a Map and a Set: it is listed once in each clone. A body of 64
+// characters counts nothing more, so it is compared on each path (listed
+// twice a path), as before.
+test('reduce 3-arg: an object that holds a long string counts its length, so the first walk compares it once on many paths', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const holders: [string, (rows: object[]) => unknown][] = [
+    ['an array', (rows) => rows],
+    ['a Map', (rows) => new Map(rows.map((r, i) => [i, r]))],
+    ['a Set', (rows) => new Set(rows)],
+  ]
+  for (const [chars, listed] of [[100_000, 2], [64, 4000]]) {
+    for (const [what, hold] of holders) {
+      const doc = { body: 'x'.repeat(chars) }
+      const build = () => ({ rows: hold(nums(2000).map((i) => ({ i, doc }))) })
+      const rt = new Runtime()
+      const src = new SourceNode<any>(rt, { a: { n: 0 } })
+      const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+      src.write('a', ['tag'], 0) // warm
+      const n = listings((o) => (Object.hasOwn(o, 'body') ? 'doc' : undefined), () => src.write('a', ['tag'], 1))
+      same(seen.length, 0, `${what}, a body of ${chars}: the same value: silent`)
+      same(n.doc, listed, `${what}, a body of ${chars} characters on 2000 paths: listed ${listed} times`)
+    }
+  }
+  // The same for a small Map whose key or value is the long string, and a
+  // small Set whose member is: each is noted, so its entries are looked up once
+  // in all, not once for each path (counted by has calls with the key 'body',
+  // or with the long string).
+  const long = 'x'.repeat(100_000)
+  const docs: [string, () => unknown, (k: unknown) => boolean][] = [
+    ['a Map whose value is the string', () => new Map([['body', long]]), (k) => k === 'body'],
+    ['a Map whose key is the string', () => new Map([[long, 1]]), (k) => typeof k === 'string' && k.length === long.length],
+    ['a Set whose member is the string', () => new Set([long]), (k) => typeof k === 'string' && k.length === long.length],
+  ]
+  for (const [what, mk, counts] of docs) {
+    const doc = mk()
+    const build = () => ({ rows: nums(2000).map((i) => ({ i, doc })) })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 0 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    const mapHas = Map.prototype.has
+    const setHas = Set.prototype.has
+    let calls = 0
+    Map.prototype.has = function (this: Map<unknown, unknown>, k: unknown) {
+      if (counts(k)) calls++
+      return mapHas.call(this, k)
+    }
+    Set.prototype.has = function (this: Set<unknown>, k: unknown) {
+      if (counts(k)) calls++
+      return setHas.call(this, k)
+    }
+    try {
+      src.write('a', ['tag'], 1)
+    } finally {
+      Map.prototype.has = mapHas
+      Set.prototype.has = setHas
+    }
+    same(seen.length, 0, `${what}: the same value: silent`)
+    same(calls, 1, `${what}, on 2000 paths: looked up once`)
+  }
+})
+
+// Long strings count against the budget too. Here bulk counts 990000 values
+// and s, one string of 640064 characters, 10001 more, so the fold counts
+// more than a million and the first walk gives up: the fold is compared as a
+// graph, and a change only in the sharing of x and y (an object that holds an
+// object that holds an object, which the second walk notes) re-emits. With
+// the string's characters uncounted, the fold would count 990012 values and
+// be compared by its paths, where that change is silent.
+test('reduce 3-arg: long strings count against the budget, so a fold of long strings past it is compared as a graph', () => {
+  const bulk = new Float64Array(990_000)
+  const s = 'x'.repeat(640_064)
+  const build = (r: any) => {
+    const c = { n: 1, kid: { m: [1] } }
+    return { bulk, s, x: c, y: r.share ? c : { n: 1, kid: { m: [1] } } }
+  }
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { share: true } })
+  const seen = nexts(reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true })))
+  src.write('a', ['tag'], 1) // a field the fold does not read
+  same(seen.length, 0, 'the same value: silent')
+  src.write('a', ['share'], false) // y gets its own copy: only the sharing changed
+  same(seen.length, 1, 'compared as a graph: the split re-emits')
+})
+
+// The first walk pairs objects along the same paths in both clones. A part
+// it noted, met again with another partner, means the clones share it
+// differently there: one part on two paths in one clone, two equal copies in
+// the other. That counts as changed, so it is emitted, never hidden: the
+// first walk compares paths, but it does not compare a noted part again. So
+// under the budget, with no cycle, a part of 2000 values that splits into two
+// equal copies re-emits, and so do two that merge (the second clone's part is
+// noted with the first copy, and met with the second). A small part that
+// splits or merges is not noted, so that change stays silent, as before.
+test('reduce 3-arg: on the first walk, a noted part that splits into equal copies, or copies that merge, re-emit', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const parts: [string, () => object, number][] = [
+    ['a part of 2000 values', () => Object.fromEntries(nums(2000).map((i) => ['k' + i, i])), 1],
+    ['a small part', () => ({ n: 1, kid: { m: [1] } }), 0],
+  ]
+  for (const [what, mk, emits] of parts) {
+    const shared = mk()
+    const build = (r: any) => ({ x: shared, y: r.share ? shared : mk() })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { share: true } })
+    const seen = nexts(reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true })))
+    src.write('a', ['tag'], 1) // a field the fold does not read
+    same(seen.length, 0, `${what}: the same value: silent`)
+    src.write('a', ['share'], false) // y gets an equal copy: a split
+    same(seen.length, emits, `${what}: the split ${emits ? 're-emits' : 'is silent'}`)
+    src.write('a', ['tag'], 2)
+    same(seen.length, emits, `${what}: the same value again: silent`)
+    src.write('a', ['share'], true) // x and y share one again: a merge
+    same(seen.length, 2 * emits, `${what}: the merge ${emits ? 're-emits' : 'is silent'}`)
   }
 })
 
@@ -1798,11 +2021,11 @@ test('reduce 3-arg: a Map of tasks that link the tasks they need settles in boun
 // the first walk on every settle: the same splits and merges are silent from
 // the start.
 test('reduce 3-arg: a fold whose first walk gave up starts with the noted walk for 16 settles, then tries the first walk again', () => {
-  const q = Array.from({ length: 10000 }, (_, i) => i)
+  const bulk = new Uint8Array(1_000_001)
   const build = (r: any) => {
     const c = { n: 1, kid: { m: [1] } }
     const top: any = { x: c, y: r.share ? c : { n: 1, kid: { m: [1] } } }
-    if (r.big) top.bulk = Array.from({ length: 101 }, () => q) // 1010101 counted values: past the budget
+    if (r.big) top.bulk = bulk // 1000001 counted values: the first walk gives up as it enters it
     return top
   }
   for (const big of [true, false]) {
@@ -2029,12 +2252,12 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
   const FLAT = 16
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const keyed = (n: number) => Object.fromEntries(nums(n).map((i) => ['k' + i, i]))
-  const q = nums(10000)
+  const bulk = new Uint8Array(1_000_001)
   const cyclic = (top: any) => {
     top.self = top
     return top
   }
-  const past = (top: any) => ({ bulk: Array.from({ length: 101 }, () => q), ...top }) // 1010101 counted
+  const past = (top: any) => ({ bulk, ...top }) // 1000001 counted: the first walk gives up as it enters bulk
   const cases: [string, () => unknown, number, (top: any) => any][] = [
     ['an array of 16 numbers', () => nums(FLAT), 0, cyclic],
     ['an array of 17 numbers', () => nums(FLAT + 1), 1, cyclic],
@@ -2108,34 +2331,39 @@ test('reduce 3-arg: a fold compared as a graph does not see which small objects 
 // Past the budget, the second walk notes no small object, by count. Its note
 // is two Maps (one for each clone), so the number of Map.prototype.set calls
 // with an object key in one unrelated settle is twice the number of pairs it
-// notes (the runtime makes no such call in a settle: 0 under the budget).
-// Each fold below holds bulk (101 times one array of 10000 numbers, so it is
-// past the budget) and 1000 rows. The walk notes four pairs: the top object,
-// bulk, the one array in it (met 101 times), and rows. Rows of
-// { a, kid: { b } }, [i, [i]] or { id, tags: ['x', 'y'] } are small, so it
-// notes none of them: 8 sets. A row { a, kid: { b, kid: { c } } } holds an
+// notes (the runtime makes no such call in a settle).
+// Each fold below holds bulk (a typed array of 1000001 bytes, so it is past
+// the budget: the first walk gives up as it enters it, before the rows) and
+// 1000 rows. The walk notes three pairs: the top object, bulk and rows. Rows
+// of { a, kid: { b } }, [i, [i]] or { id, tags: ['x', 'y'] } are small, so it
+// notes none of them: 6 sets. A row { a, kid: { b, kid: { c } } } holds an
 // object that holds an object, so it notes each row, but not the small kid
-// below it: 2008 sets. A walk that noted each object that holds an object
-// (the rule before round 8's) makes 2008 sets for the first three folds, and
-// 4008 for that one. A row { a: { b }, c: { d } } holds two flat objects, so
-// it is not small either: 2008 sets, where round 8's rule, which let a small
-// object hold up to 16 flat ones, made 8. A row that holds one DataView of 32
+// below it: 2006 sets. A walk that noted each object that holds an object
+// (the rule before round 8's) makes 2006 sets for the first three folds, and
+// 4006 for that one. A row { a: { b }, c: { d } } holds two flat objects, so
+// it is not small either: 2006 sets, where round 8's rule, which let a small
+// object hold up to 16 flat ones, made 6. A row that holds one DataView of 32
 // bytes is small: deepEq does not walk a DataView's bytes, so it counts as
 // holding none, and a walk that counted its bytes would note both the row and
-// the DataView (12 sets). A DataView counts as changed, so that fold re-emits
+// the DataView (10 sets). (Until the first walk kept a note of its own, bulk
+// was 101 paths to one array of 10000 numbers, and the counts were 2 higher:
+// the second walk noted that array too. The first walk now compares such a
+// shared array once, so it no longer gives up on that fold.) A DataView counts as changed, so that fold re-emits
 // on each settle, and the walk stops at the first one.
 test('reduce 3-arg: past the budget, the second walk notes no small object, by count', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
-  const q = nums(10000)
-  const bulk = () => Array.from({ length: 101 }, () => q)
+  const big = new Uint8Array(1_000_001)
+  const bulk = () => big
   const folds: [string, () => unknown, number][] = [
-    ['under the budget', () => ({ rows: nums(1000).map((i) => ({ a: i, kid: { b: i } })) }), 0],
-    ['1000 { a, kid: { b } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i } })) }), 8],
-    ['1000 [i, [i]]', () => ({ bulk: bulk(), rows: nums(1000).map((i) => [i, [i]]) }), 8],
-    ['a Map of 1000 { id, tags }', () => ({ bulk: bulk(), rows: new Map(nums(1000).map((i) => ['r' + i, { id: i, tags: ['x', 'y'] }])) }), 8],
-    ['1000 { a, kid: { b, kid: { c } } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i, kid: { c: i } } })) }), 2008],
-    ['1000 { a: { b }, c: { d } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: { b: i }, c: { d: i } })) }), 2008],
-    ['1000 { a, kid: DataView(32) }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: new DataView(new ArrayBuffer(32)) })) }), 8],
+    // Under the budget the second walk does not run. The first walk notes one
+    // pair, rows, whose compare counts 4000 values (more than 256: NOTE_AT).
+    ['under the budget', () => ({ rows: nums(1000).map((i) => ({ a: i, kid: { b: i } })) }), 2],
+    ['1000 { a, kid: { b } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i } })) }), 6],
+    ['1000 [i, [i]]', () => ({ bulk: bulk(), rows: nums(1000).map((i) => [i, [i]]) }), 6],
+    ['a Map of 1000 { id, tags }', () => ({ bulk: bulk(), rows: new Map(nums(1000).map((i) => ['r' + i, { id: i, tags: ['x', 'y'] }])) }), 6],
+    ['1000 { a, kid: { b, kid: { c } } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: { b: i, kid: { c: i } } })) }), 2006],
+    ['1000 { a: { b }, c: { d } }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: { b: i }, c: { d: i } })) }), 2006],
+    ['1000 { a, kid: DataView(32) }', () => ({ bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: new DataView(new ArrayBuffer(32)) })) }), 6],
   ]
   const set = Map.prototype.set
   for (const [what, build, sets] of folds) {
@@ -2166,44 +2394,46 @@ test('reduce 3-arg: past the budget, the second walk notes no small object, by c
 // fold with many paths in a row to one small object compares it once. By
 // count: Map.prototype.get calls with an object key in one unrelated settle.
 // The walk looks a new pair up in its note (two Maps, so two calls), but not
-// a kept pair it meets again (the runtime makes no such call in a settle: 0
-// under the budget). Each fold holds bulk (as above, past the budget) and
-// rows, an array of 1000 paths to one object: the top object, bulk, its one
-// array (met 101 times) and rows take 208 calls. One small object,
-// { a, kid: { b } }, takes two more, and so does its kid: 212. A walk that
-// kept no pair looks both up on each path: 4208. The same for a small array,
-// Map or Set. One flat object, { a } or [1, 2]: 210, or 2208. Two small
-// objects in turn are compared in full on each path, since
-// the pair the walk keeps is always the other one: 4208. Rows that each hold
-// one flat kid: each row is looked up, and the kid once: 2210, or 4208.
-// One { a: { x }, b: { y } } holds two objects, so it is not small: the walk
-// notes it, and looks it up on each path (2000), and its two flat kids once
-// each (4): 2212. Round 8's rule let it be small and kept it: 214. Two of
-// them in turn: each is looked up on each path, and each kid once: 2216
-// (round 8's rule compared both in full on each path: 6208).
+// a kept pair it meets again (the runtime makes no such call in a settle; under
+// the budget the first walk notes rows only once it has compared them, and
+// meets nothing after them: 0). Each fold holds bulk (as above, past the budget) and
+// rows, an array of 1000 paths to one object: the top object, bulk and rows
+// take 6 calls. One small object, { a, kid: { b } }, takes two more, and so
+// does its kid: 10. A walk that kept no pair looks both up on each path:
+// 4006. The same for a small array, Map or Set. One flat object, { a } or
+// [1, 2]: 8, or 2006. Two small objects in turn are compared in full on each
+// path, since the pair the walk keeps is always the other one: 4006. Rows
+// that each hold one flat kid: each row is looked up, and the kid once: 2008,
+// or 4006. One { a: { x }, b: { y } } holds two objects, so it is not small:
+// the walk notes it, and looks it up on each path (2000), and its two flat
+// kids once each (4): 2010. Round 8's rule let it be small and kept it: 12.
+// Two of them in turn: each is looked up on each path, and each kid once:
+// 2014 (round 8's rule compared both in full on each path: 6006).
 // Paths that alternate between one flat object and one Map of 17 entries,
 // which the walk notes: the flat object is looked up once (2), and the Map on
-// each of its 500 paths (1000), so 1210. The Map is noted, not kept, so the
+// each of its 500 paths (1000), so 1008. The Map is noted, not kept, so the
 // kept flat pair stays the flat object. A walk that also kept the Map as its
 // flat pair (as round 9's did, when deepEq found it had no own keys) loses
-// the flat object once and looks it up again: 1212.
+// the flat object once and looks it up again: 1010. (Until the first walk
+// kept a note of its own, bulk was 101 paths to one array, and each count
+// here was 202 higher: the second walk looked that array up on each path.)
 test('reduce 3-arg: past the budget, the second walk compares a small object once on paths in a row to it, by count', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
-  const q = nums(10000)
-  const bulk = () => Array.from({ length: 101 }, () => q)
+  const big = new Uint8Array(1_000_001)
+  const bulk = () => big
   const folds: [string, () => unknown, number][] = [
     ['under the budget', () => { const c = { a: 1, kid: { b: 2 } }; return { rows: nums(1000).map(() => c) } }, 0],
-    ['1000 paths to one { a, kid: { b } }', () => { const c = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
-    ['1000 paths to one [1, [2]]', () => { const c = [1, [2]]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
-    ['1000 paths to one Map whose value is { b }', () => { const c = new Map([['k', { b: 2 }]]); return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
-    ['1000 paths to one Set whose member is { b }', () => { const c = new Set([{ b: 2 }]); return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 212],
-    ['1000 paths to one { a }', () => { const c = { a: 1 }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 210],
-    ['1000 paths to one [1, 2]', () => { const c = [1, 2]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 210],
-    ['1000 paths to two { a, kid: { b } } in turn', () => { const c = { a: 1, kid: { b: 2 } }; const d = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 4208],
-    ['1000 rows that hold one flat kid', () => { const k = { b: 2 }; return { bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: k })) } }, 2210],
-    ['1000 paths to one { a: { x }, b: { y } }', () => { const c = { a: { x: 1 }, b: { y: 2 } }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 2212],
-    ['1000 paths to two { a: { x }, b: { y } } in turn', () => { const c = { a: { x: 1 }, b: { y: 2 } }; const d = { a: { x: 1 }, b: { y: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 2216],
-    ['1000 paths that alternate between one flat object and one noted Map', () => { const f = { a: 1 }; const m = new Map(nums(17).map((i) => [i, i])); return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? m : f)) } }, 1210],
+    ['1000 paths to one { a, kid: { b } }', () => { const c = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 10],
+    ['1000 paths to one [1, [2]]', () => { const c = [1, [2]]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 10],
+    ['1000 paths to one Map whose value is { b }', () => { const c = new Map([['k', { b: 2 }]]); return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 10],
+    ['1000 paths to one Set whose member is { b }', () => { const c = new Set([{ b: 2 }]); return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 10],
+    ['1000 paths to one { a }', () => { const c = { a: 1 }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 8],
+    ['1000 paths to one [1, 2]', () => { const c = [1, 2]; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 8],
+    ['1000 paths to two { a, kid: { b } } in turn', () => { const c = { a: 1, kid: { b: 2 } }; const d = { a: 1, kid: { b: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 4006],
+    ['1000 rows that hold one flat kid', () => { const k = { b: 2 }; return { bulk: bulk(), rows: nums(1000).map((i) => ({ a: i, kid: k })) } }, 2008],
+    ['1000 paths to one { a: { x }, b: { y } }', () => { const c = { a: { x: 1 }, b: { y: 2 } }; return { bulk: bulk(), rows: nums(1000).map(() => c) } }, 2010],
+    ['1000 paths to two { a: { x }, b: { y } } in turn', () => { const c = { a: { x: 1 }, b: { y: 2 } }; const d = { a: { x: 1 }, b: { y: 2 } }; return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? d : c)) } }, 2014],
+    ['1000 paths that alternate between one flat object and one noted Map', () => { const f = { a: 1 }; const m = new Map(nums(17).map((i) => [i, i])); return { bulk: bulk(), rows: nums(1000).map((i) => (i & 1 ? m : f)) } }, 1008],
   ]
   const get = Map.prototype.get
   for (const [what, build, gets] of folds) {
@@ -2227,8 +2457,9 @@ test('reduce 3-arg: past the budget, the second walk compares a small object onc
 })
 
 // The two kinds of fold the second walk compares, for the tests below: one
-// that links to itself, and one past the budget (101 times one array of 10000
-// numbers: 1010101 counted values), with no cycle. Each case builds its fold's
+// that links to itself, and one past the budget (bulk, a typed array of
+// 1000001 bytes, which the first walk gives up on as it enters it), with no
+// cycle. Each case builds its fold's
 // body from a number v: 0 for the seed, 1 after the change.
 const graphFolds: [string, (top: any) => any][] = [
   ['cyclic', (top) => {
@@ -2236,8 +2467,8 @@ const graphFolds: [string, (top: any) => any][] = [
     return top
   }],
   ['past the budget', (() => {
-    const q = Array.from({ length: 10000 }, (_, i) => i)
-    return (top: any) => ({ bulk: Array.from({ length: 101 }, () => q), ...top })
+    const bulk = new Uint8Array(1_000_001)
+    return (top: any) => ({ bulk, ...top })
   })()],
 ]
 function graphCases(cases: [string, (v: number) => unknown, number][]) {
