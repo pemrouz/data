@@ -472,7 +472,12 @@ function assertPlainInit(init: unknown): void {
 // values), the walk notes it and compares it once: 5.6 to 8.4 ms. The same for
 // a string that is an array's item or named key, a Map's key or value, or a
 // Set's member (a small Map that 20000 rows share, holding one such string:
-// 2.0 s to 6.3 ms). The second walk does not count a string's characters:
+// 2.0 s to 6.3 ms), also where a Map's first key or a Set's first member is
+// an object, so that the two are compared side by side (see mapOrder): 20000
+// rows that share Map [[{ k }, 0], ['body', a string of a million
+// characters]] took 1.9 to 2.0 s a whole settle while mapOrder did not count
+// it (lane 17's first review), and take 32 to 46 ms (2000 rows: 300 ms to 4
+// to 6 ms). The second walk does not count a string's characters:
 // { body } is flat for it, so after a give-up it compares one shared { body }
 // once (the kept pair, see keep), but two or more met in turn once for each
 // path (2000 rows that share two in turn, of a million characters each: about
