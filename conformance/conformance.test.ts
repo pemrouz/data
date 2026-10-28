@@ -164,7 +164,18 @@ const holey = (n: number, at: Record<number, unknown>): unknown[] => {
   return a
 }
 const ka = { id: 1 }
+// Two Maps whose object keys are tried in turn: a's first entry is tried
+// against b's first, { n: 2 }, and fails; then a's second entry, { n: 2 } ->
+// a's first key, meets b's first entry, { n: 2 } -> itself, and its value
+// pair is the pair that failed. A try that left its pairs behind would vouch
+// for it now and call the Maps the same.
+const failedTry = (): [Map<unknown, unknown>, Map<unknown, unknown>] => {
+  const a1 = { n: 1 }
+  const b2 = { n: 2 }
+  return [new Map<unknown, unknown>([[a1, 'p'], [{ n: 2 }, a1]]), new Map<unknown, unknown>([[b2, b2], [{ n: 1 }, 'p']])]
+}
 const oracleCases: [string, unknown, unknown, boolean][] = [
+  ['a Map: a failed try at a match leaves no trace', ...failedTry(), false],
   ['primitives: NaN is NaN', NaN, NaN, true],
   ['primitives: -0 is not 0', -0, 0, false],
   ['primitives: 1 is not "1"', 1, '1', false],
