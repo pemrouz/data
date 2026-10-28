@@ -13,6 +13,7 @@ import type { CommitBatch, RowKey } from '../contract/delta.ts'
 import { filter } from './rowops.ts'
 import { registry } from './registry.ts'
 import { conform, conformScalar, assertOracle, assertScalarOracle } from '../conformance/harness.ts'
+import { deepEq as oracleEq } from '../conformance/replay.ts'
 import {
   max, min, some, every, reduce, distinct, tap, toValue, keysView, valuesView,
   tapHasParam,
@@ -695,8 +696,7 @@ test('reduce 3-arg: an array accumulator that grows by push re-emits', () => {
 // it emitted nothing, and value() kept the old key. conformScalar hears only
 // what the view emits, so the check is against a fresh fold, through the
 // replay oracle (which compares named keys).
-const NAMED_KEYS_SKIP = 'the cut-off does not compare named keys on an array yet (lane 17, step 3)'
-test('reduce 3-arg: a named key on an array accumulator: the replay oracle sees a change to it alone', { skip: NAMED_KEYS_SKIP }, () => {
+test('reduce 3-arg: a named key on an array accumulator: the replay oracle sees a change to it alone', () => {
   const rt = new Runtime()
   const src = new SourceNode<{ n: number }>(rt, { a: { n: 1 }, b: { n: 2 } })
   // The rows' total, kept as a named key on an array that holds no item.
@@ -728,15 +728,50 @@ test('reduce 3-arg: a named key on an array accumulator: the replay oracle sees 
   same(seen.length, 2, 'the same named key: silent')
 })
 
+// Once a settle has listed every array of the published value and found no
+// named key, the next settles list only the new clone's arrays: the published
+// value does not change until the next emit. An emit publishes a value no walk
+// listed in full, so the listing starts again. Here a named key appears after
+// silent settles (the new clone's listing shows it), then, after more silent
+// settles, leaves: the published value holds it now, so it is listed again,
+// and the leave re-emits. A reduce that kept skipping the published value's
+// listing after the first emit would miss the leave.
+test('reduce 3-arg: a named key that appears after silent settles, then leaves, re-emits both times', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { on: false } })
+  const build = (r: any) => (r.on ? Object.assign([1, 2], { total: 3 }) : [1, 2])
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ on: false }))
+  const seen = nexts(acc)
+  const step = (k: string, v: unknown) => {
+    src.write('a', [k], v)
+    return seen.length
+  }
+  same([step('tag', 1), step('tag', 2)], [0, 0], 'the same value: silent')
+  same(step('on', true), 1, 'a named key appears: re-emits')
+  same((acc.value() as any).total, 3)
+  same([step('tag', 3), step('tag', 4)], [1, 1], 'the same value again: silent')
+  same(step('on', false), 2, 'the named key leaves: re-emits')
+  same(Object.keys(acc.value() as object), ['0', '1'])
+  same(step('tag', 5), 2, 'the same value again: silent')
+})
+
 // The same, kind by kind, on a fold compared by its paths and on the two
 // kinds compared as a graph (graphFolds, below). Each case builds an array
 // from a number v: 0 for the seed, 1 after the change.
-test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', { skip: NAMED_KEYS_SKIP }, () => {
+test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', () => {
   const named = (xs: unknown[], keys: Record<string, unknown>): unknown[] => Object.assign(xs, keys)
   const holey = (n: number, at: Record<number, unknown>): unknown[] => {
     const h: unknown[] = new Array(n)
     for (const [i, x] of Object.entries(at)) h[Number(i)] = x
     return h
+  }
+  const ring = (v: number): unknown => {
+    const a1: any = [1]
+    const a2: any = [2]
+    a1.next = a2
+    a2.next = a1
+    a2.v = v
+    return a1
   }
   const cases: [string, (v: number) => unknown, number][] = [
     ['a named key changes', (v) => named([1, 2], { total: v }), 1],
@@ -760,6 +795,12 @@ test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', 
     ['the same named keys in another order: silent', (v) => named([1], v ? { a: 1, b: 2 } : { b: 2, a: 1 }), 0],
     ['the same named key: silent', () => named([1], { total: 1 }), 0],
     ['the length grows by a hole', (v) => { const h = [1]; if (v) h.length = 2; return h }, 1],
+    // Arrays whose items are flat, in a ring through their named keys: the
+    // second walk tells an array's kind by its items, so without a note it
+    // would follow the ring until the stack overflows, and count an unchanged
+    // fold as changed on every settle.
+    ['a ring through the named keys of flat arrays, unchanged', () => ring(0), 0],
+    ['a ring through the named keys of flat arrays: a key on it changes', (v) => ring(v), 1],
   ]
   const folds: [string, (top: any) => any][] = [['by its paths', (top) => top], ...graphFolds]
   for (const [fold, wrap] of folds) {
@@ -774,7 +815,7 @@ test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', 
       same(seen.length, 0, `${name}: the same value: silent`)
       src.write('a', ['v'], 1)
       same(seen.length, emits, `${name}: ${emits ? 're-emits' : 'silent'}`)
-      assertScalarOracle(acc as any, () => build(1), `${name}: value() is the fold`)
+      ok(oracleEq((acc.value() as any).body, body(1)), `${name}: value() is the fold, by the replay oracle`)
       src.write('a', ['tag'], 2)
       same(seen.length, emits, `${name}: the same value again: silent`)
     }

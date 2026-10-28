@@ -284,10 +284,10 @@ function assertPlainInit(init: unknown): void {
 //   shows up, only the items are compared, by every() and forEach(): they
 //   step over a hole about three times faster than an index loop does, but
 //   they still step over every slot, so a sparse array costs about its
-//   length, not its items. A named key on an array (h.total = 3) is NOT
-//   compared, so a change to one alone is not emitted: seeing it would take
-//   Object.keys of every array, which made a dense one cost 4 to 5 times as
-//   much as the old keys-only code;
+//   length, not its items. Then, once the items matched, its named keys
+//   (h.total = 3, h["01"]), which structuredClone keeps and value() shows,
+//   by Object.keys (see namedEq): that costs more than the items do, on an
+//   unchanged fold (see What it costs);
 // - a plain object by its own keys, in any order, where a missing key is not
 //   an undefined one, and an own "__proto__" key is not the prototype that
 //   reading that name on the other side gives;
@@ -369,13 +369,12 @@ function assertPlainInit(init: unknown): void {
 // so it never stops the view.
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
-// does not emit are a named key on an array, which objects a fold compared by
-// its paths shares, which small objects a fold compared as a graph shares, a
-// new order of a plain object's keys, or of a Map whose keys, or a Set whose
-// members, are all primitives (value() keeps the old order until the next
-// real change), a typed array's offset and the bytes outside its view, which
-// typed arrays share one buffer, and the items of a typed array on a
-// SharedArrayBuffer.
+// does not emit are which objects a fold compared by its paths shares, which
+// small objects a fold compared as a graph shares, a new order of a plain
+// object's keys, or of a Map whose keys, or a Set whose members, are all
+// primitives (value() keeps the old order until the next real change), a
+// typed array's offset and the bytes outside its view, which typed arrays
+// share one buffer, and the items of a typed array on a SharedArrayBuffer.
 //
 // What it costs. On a fold with no shared object and no cycle, under DEEP
 // levels deep and BUDGET values, each item and entry is compared once. On a
@@ -392,6 +391,26 @@ function assertPlainInit(init: unknown): void {
 // settle is named, one tree per process; the old code (6b86b80) never looked
 // inside a Map or a Set, so for those it is not a fair base, and round 7's
 // code (a217796) is named instead.
+//
+// The named keys' price. Seeing an array's named keys takes Object.keys of
+// the array, and no cheaper way exists in JavaScript: every listing of an
+// array's keys lists its index keys first, a string for each, and V8 takes
+// its fast path (the enum cache) only for an object that holds no items. So
+// on an unchanged fold each array costs a listing as well as its items, about
+// 150 to 300 ns for the call and 15 ns an item: 6.5 to 8 times the items
+// alone for the cut-off (8 numbers 0.07 to 0.44 us, 64 numbers 0.43 to 2.8
+// us, 1000 numbers 7.3 to 54 us, 100 rows [i, i + 1] 7.7 to 60 us, with both
+// sides listed). A settle clones the fold, which costs more than its items,
+// so on a whole unchanged settle of a real reduce (the source write, the
+// clone and the cut-off), once the published clone's listing is skipped (see
+// namedEq), it costs 1.07 times the code before at 8 numbers (2.9 to 3.1 us),
+// 1.2 at 64 (4.9 to 5.9 us), 1.56 on 100 rows [i, i + 1] (38 to 59 us), and
+// 1.75 at 1000 numbers (39 to 69 us); listing both sides, 1.18, 1.75, 2.16
+// and 1.75. A changed fold pays about nothing more: the walk stops at the
+// change before it lists the arrays after it (the same as before within the
+// noise, 0.78 to 1.09). Rows of plain objects in one array pay one listing.
+// A refusal of named keys would cost the same: to refuse one, the cut-off
+// must find it, on every settle, since a fold can add one on any update.
 //
 // The first walk's price. BUDGET bounds these repeats: the first walk counts at
 // most BUDGET values, about 60 to 70 ms of work here, on any fold whose paths
@@ -533,7 +552,13 @@ type Seen = {
 // What a reduce remembers of its cut-off: how many more settles start with
 // the noted walk (noted), and how many the next first walk that gives up
 // sets (wait). See sameClone.
-type Walks = { noted: number; wait: number }
+type Walks = { noted: number; wait: number; plain: boolean }
+// The named keys of the published clone's arrays (see namedEq). plain: this
+// settle's first clone, the one the reduce published, holds no array with a
+// named key, as a whole listing of it found (the reduce's own plain, copied
+// in by sameClone). saw: this walk listed an array of the first clone that
+// has one.
+const named = { plain: false, saw: false }
 // After a first walk gives up, the next FIRST_WAIT settles start with the
 // noted walk. Each retry that gives up again doubles that, up to LAST_WAIT.
 const FIRST_WAIT = 16
@@ -592,6 +617,19 @@ const LAST_WAIT = 1024
 // A fold whose paths count just under BUDGET never gives up, so it pays the
 // whole first walk on every settle: this does not help there.
 function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
+  named.plain = walks.plain
+  named.saw = false
+  const same = walk(a, b, walks)
+  // A walk that says the same has met every array of a (each pair it noted or
+  // kept it compared once), so when it listed them all and none had a named
+  // key, a, which stays the published clone until the next emit, has none:
+  // the next settles need not list its arrays again (see namedEq). An emit
+  // publishes b, which no walk listed in full: plain starts again.
+  walks.plain = same && (walks.plain || !named.saw)
+  return same
+}
+
+function walk(a: unknown, b: unknown, walks: Walks): boolean {
   try {
     if (walks.noted > 0) walks.noted--
     else {
@@ -604,6 +642,7 @@ function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
         if (e !== GIVE_UP) throw e
       }
       walks.noted = walks.wait = walks.wait === 0 ? FIRST_WAIT : Math.min(2 * walks.wait, LAST_WAIT)
+      named.saw = false
     }
     return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map(), sa: null, sb: null, fa: null, fb: null })
   } catch (e) {
@@ -637,7 +676,7 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
       const y = bb[i]
       if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
     }
-    return true
+    return namedEq(aa, bb, aa.length, depth, seen)
   }
   const c = (a as any).constructor
   if (c !== (b as any).constructor && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
@@ -738,7 +777,55 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
   b.forEach(() => {
     nb++
   })
-  return na === nb
+  return na === nb && namedEq(a, b, na, depth, seen)
+}
+
+// The named keys of two arrays whose items matched: `items` of them on each
+// side, in the same places. structuredClone keeps an array's named keys
+// (h.total = 3 on a [] seed), and value() shows them, so a change to one alone
+// must count. Object.keys lists an array's index keys first, in order, and then
+// every other own key ("total", "01", "1e3", "4294967295": none of them is an
+// index), so an array has named keys exactly when it lists more keys than it
+// holds items, and they are the keys after its items. A named key b lacks is
+// looked up as an own key, never read: reading "__proto__" or "map" on b gives
+// what b inherits (Array.prototype, which is an array and would match an empty
+// one, or a function). Symbol keys are not listed: structuredClone drops them.
+// It runs only once the items matched, so a fold whose items changed pays
+// little for it, and an unchanged fold pays Object.keys of its arrays (see
+// The named keys' price, in the notes above deepEq). It lists both sides
+// until a settle that says the same has listed every array of the published
+// clone and found no named key; from then on, until the next emit, it lists
+// only the new clone's arrays, which must then hold no named key either (see
+// sameClone). That trusts the published clone not to change, as the cut-off
+// always has: it is what the reduce handed out, and the cut-off compares the
+// next clone with it. A reader that writes a named key into value() is not
+// seen. The first walk counts each
+// named key against BUDGET as a value; the index keys it lists are the items
+// it counted already. The second walk tells an array's kind by its items (see
+// FLAT), but a named key can hold an object, even one that leads back to the
+// array. So once its items matched, an array with named keys is noted, before
+// its named keys are walked: it is never left small, and a cycle through it
+// ends. A cycle through an array can only pass through a named key or through
+// an item that is an object; an array whose item is an object that is not
+// flat is noted already (see kindNow), and a flat object leads nowhere.
+function namedEq(a: unknown[], b: unknown[], items: number, depth: number, seen: Seen | null): boolean {
+  if (named.plain) return Object.keys(b).length === items
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  if (ka.length === items) return true
+  named.saw = true
+  if (seen === null) {
+    if ((budget.left -= ka.length - items) < 0) throw GIVE_UP
+  } else if (!seen.ab.has(a)) keep(a, b, NOT_SMALL, seen)
+  for (let i = items; i < ka.length; i++) {
+    const k = ka[i]
+    if (lacks(b, k)) return false
+    const av = (a as any)[k]
+    const bv = (b as any)[k]
+    if (!Object.is(av, bv) && !deepEq(av, bv, depth, seen)) return false
+  }
+  return true
 }
 
 // More than DEEP levels down. On the first walk, give up: sameClone walks again
@@ -1160,6 +1247,8 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   // The cut-off's memory of a first walk that gave up (see sameClone).
   declare noted: number
   declare wait: number
+  // Whether the published clone holds no array with a named key (see sameClone).
+  declare plain: boolean
 
   constructor(
     runtime: Runtime,
@@ -1175,6 +1264,7 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.init = init
     this.noted = 0
     this.wait = 0
+    this.plain = false
     let acc = this.seed()
     parent.each((k, row) => { acc = addFn(acc, row as In, k) })
     this.acc = acc
