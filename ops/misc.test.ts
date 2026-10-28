@@ -933,6 +933,51 @@ test('reduce 3-arg: the first walk lists arrays only once it has said the same, 
   }
 })
 
+// The old way (see LATER) helps only an update that says the same: on one
+// that changes the fold it lists both sides of each array before the change.
+// So OLD_WAY (16) updates in a row that change the fold end it, as a walk that
+// says the same and meets no named key does. First, a fold whose array lost
+// its named key and then changes v on every update: before, no walk said the
+// same, so the old way never ended, and every update listed the array's 300
+// numbers on both sides for good. Then a fold that keeps its named key: a walk
+// that says the same and meets it starts the count again, and once 16 updates
+// in a row have ended the old way, the next that says the same pays the two
+// walks again (the put-off listings find the named key, the old way follows).
+test('reduce 3-arg: the old way ends after 16 updates in a row that change the fold', () => {
+  const base = Array.from({ length: 300 }, (_, i) => i)
+  const build = (r: any) => ({ arr: r.named ? Object.assign([...base], { total: 1 }) : base, v: r.v })
+  const run = (fold: string, steps: [string, string, unknown, number, number][]) => {
+    const src = new SourceNode<any>(new Runtime(), { a: { v: 0, named: true } })
+    const seen = nexts(reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0, named: true })))
+    for (const [what, field, value, listed, emits] of steps) {
+      const n = listings((o) => (Array.isArray(o) && o.length === 300 ? 'arr' : undefined), () => src.write('a', [field], value))
+      same(seen.length, emits, `${fold}: ${what}: emits`)
+      same(n.arr ?? 0, listed, `${fold}: ${what}: listed ${listed} times`)
+    }
+  }
+  // what, field, value, listings, emits so far
+  const changes = (from: number, count: number, what: string, listed: number, emits: number) =>
+    Array.from({ length: count }, (_, i): [string, string, unknown, number, number] =>
+      [`${what} ${i + 1}`, 'v', from + i, listed, emits + i])
+  run('the named key leaves', [
+    ['the same: both sides hold one, then the old way lists both again', 'tag', 1, 4, 0],
+    ['the named key leaves: the old way lists both, the 1st update in a row that changes the fold', 'named', false, 2, 1],
+    ...changes(1, 15, 'the old way lists both, a change in a row', 2, 2),
+    ['the 17th change in a row: the old way has ended, nothing listed', 'v', 16, 0, 17],
+    ['the same: both sides from the put-off list', 'tag', 2, 2, 17],
+    ['the same: the new side alone', 'tag', 3, 1, 17],
+  ])
+  run('the named key stays', [
+    ['the same: both sides hold one, then the old way lists both again', 'tag', 1, 4, 0],
+    ...changes(1, 10, 'the old way lists both, a change in a row', 2, 1),
+    ['the same, and the named key: the count starts again', 'tag', 2, 2, 10],
+    ...changes(11, 16, 'after the new count, the old way lists both, a change in a row', 2, 11),
+    ['the 17th change in a row: the old way has ended, nothing listed', 'v', 27, 0, 27],
+    ['the same: the put-off listings find the named key, the old way follows', 'tag', 3, 4, 27],
+    ['the same: the old way alone', 'tag', 4, 2, 27],
+  ])
+})
+
 // The noted walk puts off its listings too (see LATER). Here bulk, a typed
 // array of 1000001 bytes, makes the first walk give up as it enters it, so
 // the fold is compared by the noted walk: on the settle that gives up, and

@@ -671,7 +671,7 @@ type Seen = {
 // What a reduce remembers of its cut-off: how many more settles start with
 // the noted walk (noted), and how many the next first walk that gives up
 // sets (wait). See sameClone.
-type Walks = { noted: number; wait: number; plain: boolean; inline: boolean }
+type Walks = { noted: number; wait: number; plain: boolean; inline: number }
 // The named keys of the published clone's arrays (see namedEq). plain: this
 // settle's first clone, the one the reduce published, holds no array with a
 // named key, as a whole listing of it found (the reduce's own plain, copied
@@ -724,7 +724,17 @@ const named = { plain: false, saw: false, later: false, both: false }
 // - a fold that keeps named keys on its arrays would then pay two walks on
 //   every settle that says the same. So once the old way has had to follow,
 //   the reduce keeps to it (walks.inline) until a walk that says the same
-//   meets no named key on the published clone (see sameClone).
+//   meets no named key on the published clone, or until OLD_WAY (16)
+//   updates in a row change the fold (see sameClone). The old way lists both
+//   sides of each array before the change on an update that changes the
+//   fold, and helps only an update that says the same. Without the second
+//   end, a fold whose named keys left and that then changed on every update
+//   never said the same, so it kept the old way for good: an array of 200000
+//   numbers before v cost 73 to 84 ms an update against 12 to 16 (lane 17's
+//   second review); now it pays that on 16 updates. A walk that says the
+//   same and meets a named key starts the count again. When 16 updates in a
+//   row end the old way, a fold that keeps its named keys pays the two walks
+//   again on its next update that says the same: at most once in 17 updates.
 // What it costs: three entries on a list for each array a walk puts off,
 // cleared at the end of the walk. A walk that says the same lists what it
 // listed before, and a fold whose arrays hold named keys pays the put-off
@@ -732,6 +742,8 @@ const named = { plain: false, saw: false, later: false, both: false }
 // The list holds three entries for each array: the first clone's array, the
 // second's, and how many items they hold.
 const later: unknown[] = []
+// How many updates in a row that change the fold end the old way (see LATER).
+const OLD_WAY = 16
 // After a first walk gives up, the next FIRST_WAIT settles start with the
 // noted walk. Each retry that gives up again doubles that, up to LAST_WAIT.
 const FIRST_WAIT = 16
@@ -814,9 +826,12 @@ function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
   // the next settles need not list its arrays again (see namedEq). An emit
   // publishes b, which no walk listed in full: plain starts again. Such a walk
   // also ends the old way's turn (see LATER): each walk puts off its listings
-  // again from the next settle.
+  // again from the next settle. A walk that says the same and meets a named
+  // key keeps the old way for OLD_WAY more updates that change the fold, and
+  // each of those takes one off.
   walks.plain = same && (walks.plain || !named.saw)
-  if (same && !named.saw) walks.inline = false
+  if (same) walks.inline = named.saw ? OLD_WAY : 0
+  else if (walks.inline > 0) walks.inline--
   return same
 }
 
@@ -847,14 +862,14 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 // old way, with a new note and, on the first walk, a whole budget.
 function compare(a: unknown, b: unknown, first: boolean, walks: Walks): boolean {
   try {
-    named.later = !walks.inline
+    named.later = walks.inline === 0
     named.both = false
     const same = once(a, b, first) && (!named.later || listLater())
     if (!named.both) return same
     // An array holds named keys on both sides: compare them where they sit,
-    // and keep to that way until a walk that says the same meets no named key
-    // (see sameClone).
-    walks.inline = true
+    // and keep to that way until a walk that says the same meets no named
+    // key, or OLD_WAY updates in a row change the fold (see sameClone).
+    walks.inline = OLD_WAY
     named.later = false
     return once(a, b, first)
   } finally {
@@ -1594,8 +1609,9 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   declare wait: number
   // Whether the published clone holds no array with a named key (see sameClone).
   declare plain: boolean
-  // Whether the next walk lists arrays the old way, in place (see LATER).
-  declare inline: boolean
+  // While more than 0, the next walk lists arrays the old way, in place: how
+  // many more updates that change the fold it does (see LATER).
+  declare inline: number
 
   constructor(
     runtime: Runtime,
@@ -1612,7 +1628,7 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.noted = 0
     this.wait = 0
     this.plain = false
-    this.inline = false
+    this.inline = 0
     let acc = this.seed()
     parent.each((k, row) => { acc = addFn(acc, row as In, k) })
     this.acc = acc
