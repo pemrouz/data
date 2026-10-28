@@ -663,15 +663,17 @@ const DEEP = 100
 // the cut-off's cost was measured on, every one with no cycle counts less:
 // the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
 const BUDGET = 1_000_000
-// What the first walk has left of BUDGET (only the first walk counts). A field
-// of one object measured a little cheaper to write than a module `let`. And
-// the first walk's road (see ROADS): it notes a pair once comparing it has
-// counted more than `at` values, NOTE_AT or 0; `hits` counts its lookups that
-// met a noted object again, and `objects` what it cost: one for each pair of
-// objects it compared, and NOTE_W for each pair it noted. A first walk that
-// measures the other road (see ROADS) gives up once that passes `cap`, which
-// is Infinity on every other walk.
-const budget = { left: 0, at: 0, hits: 0, objects: 0, cap: Infinity }
+// What the first walk has left of the values it may count (only the first
+// walk counts), and what it began with (from): BUDGET, or less on a walk that
+// measures the other road (see ROADS). A field of one object measured a
+// little cheaper to write than a module `let`. And the first walk's road (see
+// ROADS): it notes a pair once comparing it has counted more than `at`
+// values, NOTE_AT or 0; `hits` counts its lookups that met a noted object
+// again, and `objects` what it cost: one for each pair of objects it
+// compared, and NOTE_W for each pair it noted. A first walk that measures the
+// other road gives up once that passes `cap`, which is Infinity on every
+// other walk.
+const budget = { left: 0, from: 0, at: 0, hits: 0, objects: 0, cap: Infinity }
 const GIVE_UP = Symbol('deepEq: the first walk gives up')
 // FIRST: the first walk's note. A clone keeps a shared object shared, and the
 // first walk, which reads the two clones by their paths, used to meet it once
@@ -952,7 +954,7 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
       walks.stay = 0
       named.saw = false
     }
-    return compare(a, b, false, walks, BIG_PARTS, Infinity)
+    return compare(a, b, false, walks, BIG_PARTS, Infinity, BUDGET)
   } catch (e) {
     if (e instanceof RangeError) return false
     throw e
@@ -1009,9 +1011,29 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   against 0.96 to 1.02 (round 5's ab5.log and pair5.log);
 // - on EVERY_PART, after any walk.
 // The measure stops as soon as it has cost more than the walk on the road
-// kept, or at BUDGET, or on a RangeError: the other road then costs more. If
-// it ends costing less, the reduce takes the other road; a tie keeps the
-// road. Both walks read the same two clones, so they compare the same paths:
+// kept, or has counted more than MEASURE_VALUES (2) times the values that
+// walk counted, or at BUDGET, or on a RangeError: it has not ended, and the
+// road kept stays. If it ends costing less, the reduce takes the other road;
+// a tie keeps the road.
+// Two units, on purpose. Pairs of objects choose the road: by values, a walk
+// that saves repeats of a small array of numbers counted as cheaper while its
+// notes made it dearer (above). Values bound the measure's time: a pair of
+// wide plain objects costs its keys, and pairs do not see that. So with the
+// cap by pairs alone, on 2000 rows that share one plain object of 250 keys
+// (never noted on BIG_PARTS, see FIRST) next to 60 linked tasks, kept on
+// EVERY_PART, the measure of BIG_PARTS compared that object in full on every
+// row before its pairs passed the walk kept: 87 to 99 ms every 17th update,
+// against a median of 3 (lane 17's fifth review). The cap by values never
+// stops a measure of EVERY_PART: on the same two clones it counts no more
+// values than BIG_PARTS, since it compares in full only pairs that BIG_PARTS
+// compares in full too (a pair BIG_PARTS notes holds a value of its own, so
+// EVERY_PART has noted it, or a part that holds it, by the time BIG_PARTS
+// meets it again), and it stops at a change no later. MEASURE_VALUES is 2,
+// not 1: BIG_PARTS counts at least what EVERY_PART counts, so at 1 a fold
+// kept on EVERY_PART would go back only if it shared no part that holds a
+// value; at 2 it goes back while BIG_PARTS's repeats at most double the
+// values, and a measure still costs about two walks on the road kept at most.
+// Both walks read the same two clones, so they compare the same paths:
 // where the clones differ, both stop at the first path that reads
 // differently (a road cuts short only the paths through a part it noted, and
 // it noted only parts it found the same), unless one of them first meets a
@@ -1091,40 +1113,45 @@ const TRY_FROM = 4096
 // After a measure on a settle that changed the fold, how many first walks
 // keep to the road before the next measure (see ROADS).
 const SOON = 16
+// A measure stops once it has counted more than MEASURE_VALUES times the
+// values the walk on the road kept counted (see ROADS).
+const MEASURE_VALUES = 2
 // The last first walk's cost (the pairs of objects it compared, plus NOTE_W
-// for each pair it noted), and whether it is worth measuring EVERY_PART
-// against: it counted more than TRY_FROM values and met a noted object again
-// (see ROADS).
-const last = { cost: 0, worth: false }
+// for each pair it noted), the values it counted, and whether it is worth
+// measuring EVERY_PART against: it counted more than TRY_FROM values and met
+// a noted object again (see ROADS).
+const last = { cost: 0, values: 0, worth: false }
 
 // The first walk on the road the reduce keeps, which answers the settle; and
 // after it, when it is time, the first walk on the other road over the same
 // two clones, to measure that road (see ROADS).
 function first(a: unknown, b: unknown, walks: Walks): boolean {
   const road = walks.road === EVERY_PART ? EVERY_PART : BIG_PARTS
-  const same = compare(a, b, true, walks, road, Infinity)
+  const same = compare(a, b, true, walks, road, Infinity, BUDGET)
   if (walks.stay > 0) walks.stay--
   else if (road === EVERY_PART || last.worth) measure(a, b, walks, road, same)
   return same
 }
 
 // The first walk on the other road over the two clones that the walk on the
-// road kept has just compared, stopped once it costs more than that walk did.
-// Its answer is not used, and it leaves the named-key state as that walk left
-// it (see sameClone): it chooses only the road, and when the next measure
-// comes (see ROADS).
+// road kept has just compared, stopped once it costs more than that walk did,
+// or once it has counted more than MEASURE_VALUES times the values that walk
+// counted. Its answer is not used, and it leaves the named-key state as that
+// walk left it (see sameClone): it chooses only the road, and when the next
+// measure comes (see ROADS).
 function measure(a: unknown, b: unknown, walks: Walks, road: number, same: boolean): void {
   const kept = last.cost
+  const values = Math.min(BUDGET, MEASURE_VALUES * last.values)
   const other = road === EVERY_PART ? BIG_PARTS : EVERY_PART
   const saw = named.saw
   const inline = walks.inline
   let cheaper = false
   try {
-    compare(a, b, true, walks, other, kept)
+    compare(a, b, true, walks, other, kept, values)
     cheaper = last.cost < kept
   } catch (e) {
-    // Past the walk it is measured against, past BUDGET, or deeper than the
-    // stack: the other road costs more.
+    // Past the walk it is measured against, by pairs or by values, past
+    // BUDGET, or deeper than the stack: the other road is kept off.
     if (e !== GIVE_UP && !(e instanceof RangeError)) throw e
   }
   named.saw = saw
@@ -1136,25 +1163,27 @@ function measure(a: unknown, b: unknown, walks: Walks, road: number, same: boole
 // One walk, the first (first) or the noted one, with its listings put off
 // unless the reduce walks the old way (see LATER); and when the listings find
 // named keys on both sides of an array, the same walk again from the top, the
-// old way, with a new note and, on the first walk, a whole budget.
-function compare(a: unknown, b: unknown, first: boolean, walks: Walks, road: number, cap: number): boolean {
+// old way, with a new note and, on the first walk, its values to count again
+// (a whole budget, or on a measure its cap by values).
+function compare(a: unknown, b: unknown, first: boolean, walks: Walks, road: number, cap: number, values: number): boolean {
   try {
     named.later = walks.inline === 0
     named.both = false
-    let same = once(a, b, first, road, cap) && (!named.later || listLater())
+    let same = once(a, b, first, road, cap, values) && (!named.later || listLater())
     if (named.both) {
       // An array holds named keys on both sides: compare them where they sit,
       // and keep to that way until a walk that says the same meets no named
       // key, or OLD_WAY updates in a row change the fold (see sameClone).
       walks.inline = OLD_WAY
       named.later = false
-      same = once(a, b, first, road, cap)
+      same = once(a, b, first, road, cap, values)
     }
     if (first) {
-      // What the first walk cost, and whether it is worth measuring EVERY_PART
-      // against (see ROADS).
+      // What the first walk cost, the values it counted, and whether it is
+      // worth measuring EVERY_PART against (see ROADS).
       last.cost = budget.objects
-      last.worth = budget.hits > 0 && BUDGET - budget.left > TRY_FROM
+      last.values = budget.from - budget.left
+      last.worth = budget.hits > 0 && last.values > TRY_FROM
     }
     return same
   } finally {
@@ -1165,10 +1194,10 @@ function compare(a: unknown, b: unknown, first: boolean, walks: Walks, road: num
   }
 }
 
-function once(a: unknown, b: unknown, first: boolean, road: number, cap: number): boolean {
+function once(a: unknown, b: unknown, first: boolean, road: number, cap: number, values: number): boolean {
   if (!first) return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map(), sa: null, sb: null, fa: null, fb: null })
   firstNote.ab = firstNote.ba = null
-  budget.left = BUDGET
+  budget.left = budget.from = values
   budget.at = road === EVERY_PART ? 0 : NOTE_AT
   budget.cap = cap
   budget.hits = budget.objects = 0

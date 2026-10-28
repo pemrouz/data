@@ -2277,8 +2277,10 @@ test('reduce 3-arg: a Map of tasks that link the tasks they need settles in boun
 // it notes every part it found the same and compares each task once (listed
 // once in each clone: 120). That costs less, so from settle 2 the reduce
 // keeps EVERY_PART, and 1024 first walks later, on settle 1026, it measures
-// BIG_PARTS again: that walk stops once it costs more than the walk on
-// EVERY_PART, after 358 listings, and EVERY_PART is kept. By count: a walk on
+// BIG_PARTS again: that walk stops once it has counted more than twice the
+// values of the walk on EVERY_PART (720, against 360), after 330 listings,
+// and EVERY_PART is kept. (With the cap by pairs alone it stopped once it
+// cost more, after 358.) By count: a walk on
 // BIG_PARTS over the whole fold lists the tasks more than 1000 times. The
 // code before this rule listed them that often on every settle.
 const linked = (n: number) => {
@@ -2296,7 +2298,7 @@ test('reduce 3-arg: linked tasks: the first settle measures noting every part, t
   for (let i = 1; i <= 1030; i++) listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
   same(seen.length, 0, 'the same tasks: silent')
   same(listed[0], 5902 + 120, 'settle 1: BIG_PARTS, then the measure of EVERY_PART')
-  same(listed[1025], 120 + 358, 'settle 1026: EVERY_PART, then the measure of BIG_PARTS, stopped once it cost more')
+  same(listed[1025], 120 + 330, 'settle 1026: EVERY_PART, then the measure of BIG_PARTS, stopped once it counted more than twice the values')
   same(listed.filter((_, i) => i !== 0 && i !== 1025), Array(1028).fill(120), 'every other settle, on EVERY_PART: each task listed once in each clone')
   m.get('t3').done = true
   src.write('a', ['t'], 0)
@@ -2456,7 +2458,7 @@ test('reduce 3-arg: the two roads are measured on one settle, up to the first ch
 // measured only up to the change. Here, first, 60 linked tasks whose every
 // update changes the last task: settle 1 walks BIG_PARTS (5900 listings) and
 // measures EVERY_PART (120), which is kept, and every 17th settle measures
-// BIG_PARTS again (354 listings before it stops). Round 4's rule measured a
+// BIG_PARTS again (330 listings before it stops). Round 4's rule measured a
 // road only by a walk that said the same, so it walked BIG_PARTS on every
 // update there (5900 listings each). Then the mirror: the tasks give way on
 // settle 3 to 500 rows that share nothing, and every update from settle 4
@@ -2473,7 +2475,7 @@ test('reduce 3-arg: a fold that changes on every update still finds the cheaper 
     listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
   }
   same(seen.length, 60, 'every update re-emits')
-  same(listed, [5900 + 120, ...[0, 1, 2].flatMap(() => [...Array(16).fill(120), 120 + 354]), ...Array(8).fill(120)], 'EVERY_PART from settle 2, BIG_PARTS measured every 17th settle')
+  same(listed, [5900 + 120, ...[0, 1, 2].flatMap(() => [...Array(16).fill(120), 120 + 330]), ...Array(8).fill(120)], 'EVERY_PART from settle 2, BIG_PARTS measured every 17th settle')
 
   let fold: unknown = linked(60)
   const rows = new Map(Array.from({ length: 500 }, (_, i) => [i, { id: i, n: 0 }]))
@@ -2499,6 +2501,41 @@ test('reduce 3-arg: a fold that changes on every update still finds the cheaper 
   }
   same(noted.slice(3, 1026), Array(1023).fill(998), 'settles 4 to 1026, on EVERY_PART: the rows before the change noted')
   same(noted.slice(1026), [0, 0, 0, 0], 'the measure on settle 1026 found BIG_PARTS cheaper up to the change: kept')
+})
+
+// A measure stops by values too, not only by pairs. Pairs choose the road,
+// but a pair of wide plain objects costs its keys, which pairs do not see.
+// Here 200 rows share one plain object S of 250 keys, next to 60 linked
+// tasks, and every update changes v. On BIG_PARTS a row's compare counts 252
+// values, not more than NOTE_AT, so S is compared on every row path (listed
+// 200 times in each clone); the tasks keep the reduce on EVERY_PART, which
+// compares S once, and counts 1210 values in all. Settle 1 walks BIG_PARTS
+// and measures EVERY_PART, which is kept; then every 17th settle (SOON)
+// measures BIG_PARTS, which stops once it has counted more than twice 1210
+// values (MEASURE_VALUES): in its 9th row, S listed 9 times in each clone.
+// With the cap by pairs alone, that measure walked all 200 rows (S listed
+// 400 times) and the tasks, before its pairs passed EVERY_PART's: on 2000
+// such rows, 87 to 99 ms every 17th update against a median of 3 (lane 17's
+// fifth review). The road is the same: EVERY_PART on every settle after the
+// first, each task listed once in each clone.
+test('reduce 3-arg: a measure stops once it has counted more than twice the values of the walk on the road kept', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const S = Object.fromEntries(nums(250).map((i) => ['k' + i, i]))
+  const fold: any = { rows: nums(200).map((i) => ({ id: i, s: S })), tasks: linked(60), v: 0 }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const mark = (o: object) => (Object.hasOwn(o, 'k249') ? 'S' : isTask(o))
+  const s: number[] = []
+  const t: number[] = []
+  for (let i = 1; i <= 60; i++) {
+    fold.v = i
+    const n = listings(mark, () => src.write('a', ['t'], i))
+    s.push(n.S ?? 0)
+    t.push(n.task ?? 0)
+  }
+  same(seen.length, 60, 'every update re-emits')
+  same(s, [400 + 2, ...[0, 1, 2].flatMap(() => [...Array(16).fill(2), 2 + 18]), ...Array(8).fill(2)], 'S listed once in each clone on EVERY_PART; every 17th settle the measure of BIG_PARTS stops in its 9th row')
+  same(t, [5902 + 120, ...Array(59).fill(120)], 'EVERY_PART kept from settle 2; the measure of BIG_PARTS stops before the tasks')
 })
 
 // Measures that land on updates that change the fold decide the road too.
@@ -2539,6 +2576,33 @@ test('reduce 3-arg: a measure that went to BIG_PARTS on an early change measures
     listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
   }
   same(listed.slice(1024, 1029), [120, 24, 5902 + 120, 120, 120], 'settle 1026: BIG_PARTS cheaper up to t3; settle 1027: BIG_PARTS, then EVERY_PART measured and kept')
+  same(listed.flatMap((n, i) => (n > 1000 ? [i + 1] : [])), [1, 1027], 'BIG_PARTS over the whole fold only on settles 1 and 1027')
+})
+
+// The same, where the measure's walk on BIG_PARTS met a noted part again
+// before the change. A measure counts its values from what it began with
+// (twice the values of the walk on the road kept, here 1210), not from
+// BUDGET. Here one array of 300 numbers sits on two paths (p and q, noted
+// on either road, and met again at q), then 100 rows that share nothing,
+// then 60 linked tasks. Settle 1026 changes the last row: up to it BIG_PARTS
+// costs less (EVERY_PART notes each row), and its walk counted 605 values,
+// not more than 4096, so it says nothing of the rest of the fold: settle 1027
+// walks BIG_PARTS over the whole fold, measures EVERY_PART and keeps it.
+// Counted from BUDGET, that walk would seem to have counted more than 4096,
+// and BIG_PARTS would stay 16 first walks more.
+test('reduce 3-arg: a measure counts its values from what it began with', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const p = nums(300)
+  const fold: any = { p, q: p, rows: nums(100).map((i) => ({ id: i, n: 0 })), tasks: linked(60), v: 0 }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const listed: number[] = []
+  for (let i = 1; i <= 1100; i++) {
+    if (i === 1026) fold.rows[99].n = 1
+    listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
+  }
+  same(seen.length, 1, 'the change on settle 1026 re-emits')
+  same(listed.slice(1024, 1029), [120, 0, 5902 + 120, 120, 120], 'settle 1026: BIG_PARTS cheaper up to the last row; settle 1027: BIG_PARTS, then EVERY_PART measured and kept')
   same(listed.flatMap((n, i) => (n > 1000 ? [i + 1] : [])), [1, 1027], 'BIG_PARTS over the whole fold only on settles 1 and 1027')
 })
 
