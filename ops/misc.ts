@@ -391,11 +391,15 @@ function assertPlainInit(init: unknown): void {
 // levels deep and BUDGET values, each item and entry is compared once. On a
 // deeper or a bigger one, the second walk compares again all that the first
 // walk compared before it gave up, so each is compared at most twice. The
-// first walk keeps no note, so it pays again for every path to an object it
-// has met: a shared object is compared once for each path to it, so a fold
-// that links one object twice at each level costs 2 to the power of its depth,
-// and a Map of tasks that each link the two tasks before them costs about 1.6
-// to the power of their number. On a cycle it goes round until it is DEEP
+// first walk notes a pair whose compare counted more than NOTE_AT values (see
+// FIRST), so it pays again only for paths to parts of NOTE_AT values or fewer:
+// a part that N paths share costs N + S counted values. A fold that links one
+// object twice at each level used to cost 2 to the power of its depth (24
+// levels: past BUDGET, 94 ms) and costs about twice its depth now (416
+// counted values, 0.1 ms), and a Map of tasks that each link the two tasks
+// before them, which cost about 1.6 to the power of their number (23 tasks:
+// 785568 counted values, 48 ms), about 5 a task (4983, 1.0 ms). On a cycle
+// the first walk still goes round until it is DEEP
 // levels down, comparing everything before the back link at each turn: a Map
 // of 10000 numbers that links to itself costs about 100 times the same Map
 // with no link. All the numbers below are the cut-off alone unless a whole
@@ -408,58 +412,73 @@ function assertPlainInit(init: unknown): void {
 // array's keys lists its index keys first, a string for each, and V8 takes
 // its fast path (the enum cache) only for an object that holds no items. So
 // on an unchanged fold each array costs a listing as well as its items, about
-// 150 to 300 ns for the call and 15 ns an item. For the cut-off alone, with
+// 150 to 300 ns for the call and 15 ns an item, and about 80 ns an item past
+// the 16000 or so index strings V8 keeps cached. For the cut-off alone, with
 // the published clone's listing skipped (see namedEq), that is 3.2 to 3.7
 // times the items alone: 8 numbers 0.07 to 0.25 us, 64 numbers 0.38 to 1.21
 // us, 1000 numbers 5.4 to 18.3 us (listing both sides: 0.40, 2.1 and 33 us,
-// 6 times; 100 rows [i, i + 1] 7.7 to 60 us). A settle clones the fold,
-// which costs more than its items, so on a whole unchanged settle of a real
-// reduce (the source write, the clone and the cut-off) it costs 1.07 times
-// the code before at 8 numbers (2.9 to 3.1 us), 1.2 at 64 (4.9 to 5.9 us),
-// 1.56 on 100 rows [i, i + 1] (38 to 59 us), and about 1.3 to 1.75 at 1000
-// numbers (39 to 69 us; this one swung most between passes). Listing both
-// sides it was 1.18, 1.75, 2.16 and 1.75. A changed fold pays about nothing
-// more: the walk stops at the change before it lists the arrays after it
-// (the same as before within the noise, 0.78 to 1.09). Rows of plain objects
-// in one array pay one listing.
+// 6 times; 100 rows [i, i + 1] 7.7 to 60 us; an array of 20000 Dates 1.1 to
+// 4.4 ms, of 100000 plain rows 12.5 to 27 ms, a Map of 100000 rows that each
+// hold a 2-item array 40 to 77 ms). A settle clones the fold, which costs
+// more than its items, so on a whole unchanged settle of a real reduce (the
+// source write, the clone and the cut-off) it costs 1.05 times the code
+// before at 8 numbers (3.7 to 3.9 us), 1.24 at 64 (5.9 to 7.3 us), 1.35 at
+// 1000 (48 to 65 us) and 1.36 on 100 rows [i, i + 1] (67 to 91 us), the
+// medians of five passes against an A/A copy that read the same within 0.1;
+// listing both sides, 1.18, 1.75, 1.75 and 2.16. Rows of 150000 [i, [i],
+// [i]] (450000 arrays) take about 1.3 times as long on a whole settle (233 to
+// 307 ms), and chains of 30 one-slot arrays about 1.2 times (318 to 381 ms).
+// A changed fold pays about nothing more: the walk stops at the change before
+// it lists the arrays after it (0.94 to 1.04, and 1.22 at 64 numbers). Rows
+// of plain objects in one array pay one listing (0.92).
 // A refusal of named keys would cost the same: to refuse one, the cut-off
 // must find it, on every settle, since a fold can add one on any update.
 //
-// The first walk's price. BUDGET bounds these repeats: the first walk counts at
-// most BUDGET values, about 60 to 70 ms of work here, on any fold whose paths
-// count that many, however few objects it has. Its worst case is a fold that
-// counts just under BUDGET: it never gives up, so it pays that on every settle
-// (23 linked tasks count 785568 values and take about 50 ms in data alone). A
-// fold that counts more gives up, and the reduce remembers it (see sameClone):
-// it pays the first walk once in 17 to 1025 settles, not on each, but once it
-// is back under the budget it pays the noted walk until the next retry. 24 to
-// 60 linked tasks give up: their first walk takes about 60 to 70 ms, their
-// noted walk 0.06 to 0.15 ms. Through fero, one write to a field the fold does
-// not read, next to a Map of 28 or 60 such tasks, holds the event loop 2.7 to
-// 2.8 ms (the median of 60 writes; the old data, which never looked inside a
-// Map, 2.6 to 2.9 ms; round 9's code 50 to 56 ms on every write), and 48 to 75
-// ms on the writes that try the first walk again (the 1st, 18th and 51st of
-// 60); 23 tasks, which never give up, 40 to 44 ms on every write. The cyclic
-// Map of 10000 numbers costs 47 ms on a settle that tries the first walk, 0.6
-// ms on the others.
-// BUDGET counts values, not the characters of a string. A clone copies a
-// string at each place it sits, so comparing one costs no more than copying
-// it did, except a string inside a shared object: the walk compares it once
-// for each path to that object, at its length each time, uncounted. So 20000
-// rows that share one { body } of a million characters cost 1.7 to 3.6 s a
-// settle, the same in an array, a plain object, a Map or a Set at one load
-// (their clone 25 to 43 ms; round 12 and review 12 read the array and the Map
-// side by side, 1.7 to 1.9 s each, and a plain object or a Set takes the same
-// walk), and the first walk never gives up there.
-// { body } is flat, so the noted walk would not note it either: it would
-// compare one shared { body } once (the kept pair, see keep), but two or more
-// met in turn once for each path (2000 rows that share two in turn, of a
-// million characters each: about 0.2 s for the noted walk alone). For
-// rows in an array or a plain object, the old code and round 10's paid the
-// same. For rows in a Map or a Set the cost is new, since the old code never
-// looked inside one: it took 0 ms on the same Map (reviews 11 and 12). A
-// String object's characters do count (see deepEq): 20000 rows that share
-// one String object of a million characters cost 36 ms.
+// The first walk's price. BUDGET bounds what it walks: it counts at most
+// BUDGET values, about 60 to 70 ms of work here. With the note, a fold reaches
+// that by its own size, by a cycle walked round until DEEP, or by repeats of
+// parts of NOTE_AT values or fewer, not by repeats of a bigger part. A fold
+// that counts just under BUDGET never gives up, so it pays that on every
+// settle; that is now mostly a fold of about a million values of its own,
+// which costs that much to compare anyway. A fold that counts more gives up,
+// and the reduce remembers it (see sameClone): it pays the first walk once in
+// 17 to 1025 settles, not on each, but once it is back under the budget it
+// pays the noted walk until the next retry. Linked tasks no longer give up:
+// 23, 28 and 60 tasks cost the cut-off 1.0, 1.0 and 1.6 ms (before, 48, 63
+// and 55 ms, the last two by giving up). Through fero, one write to a field
+// the fold does not read, next to a Map of 23, 28 or 60 such tasks, holds the
+// event loop 2.6 to 2.7 ms (the median of 60 writes, as before) and at most 7
+// to 10 ms on any write; before, the first write held it 57 to 75 ms (the
+// retries that followed it: the 18th and 51st), and 23 tasks, which never gave
+// up, held it about 40 ms on every write in one run of three. The cyclic Map of 10000
+// numbers cost 47 ms on a settle that tries the first walk and 0.6 ms on the
+// others (measured before the note; the note does not change a cycle).
+// What the note costs a fold that shares nothing: nothing while it notes
+// nothing, and once it holds a pair, a lookup or two for each object the walk
+// meets after that. A binary tree of 8191 small plain objects notes its
+// subtrees of more than NOTE_AT values and then pays those lookups: 1.2 to 1.4
+// times the cut-off alone before the note (1.14 to 1.58 ms). On rows of plain
+// objects or Maps of rows, the container of the rows is noted only after its
+// rows, so they pay nothing.
+// Long strings. A primitive string longer than LONG (64) characters counts one
+// more value for each LONG of its characters, on the first walk. A clone
+// copies a string at each place it sits, so comparing one costs no more than
+// copying it did, except a string inside a shared object, which the walk used
+// to compare once for each path to that object, at its length each time,
+// uncounted: 20000 rows that share one { body } of a million characters cost
+// the cut-off 1.9 to 2.3 s a settle in an array or a Map (1.7 to 3.6 s in
+// reviews 11 and 12; their clone 25 to 43 ms), and the first walk never gave
+// up there. Now the object that holds the string counts it (15625 more
+// values), the walk notes it and compares it once: 5.6 to 8.4 ms. The same for
+// a string that is an array's item or named key, a Map's key or value, or a
+// Set's member (a small Map that 20000 rows share, holding one such string:
+// 2.0 s to 6.3 ms). The second walk does not count a string's characters:
+// { body } is flat for it, so after a give-up it compares one shared { body }
+// once (the kept pair, see keep), but two or more met in turn once for each
+// path (2000 rows that share two in turn, of a million characters each: about
+// 0.2 s for the noted walk alone). A String object's characters count on both
+// walks (see deepEq): 20000 rows that share one String object of a million
+// characters cost 36 ms.
 //
 // The noted walk's price. It goes into each object that is not small once,
 // and into a small object once for each path to it from one of those or from
@@ -698,6 +717,15 @@ const LAST_WAIT = 1024
 // (a cap of 256) 6 to 10.
 // A fold whose paths count just under BUDGET never gives up, so it pays the
 // whole first walk on every settle: this does not help there.
+// Since the first walk notes a big part that many paths share (see FIRST), a
+// fold that gave up only because of such repeats, such as linked tasks, no
+// longer does, and pays neither the retries nor the window. The memory still
+// serves folds that give up by their size, a cycle or their depth, and the
+// note changes neither what a retry costs them nor the window's price:
+// re-measured on whole settles with a bulk that passes the budget (three
+// passes), the window cost 1.0 to 1.7 times a settle that starts with the
+// first walk on rows [i, [i], [i]], chains of 5 and of 30 one-slot arrays, a
+// Map of small rows and flat rows, and 1.1 to 1.7 times before the note.
 function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
   named.plain = walks.plain
   named.saw = false
