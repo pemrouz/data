@@ -778,6 +778,24 @@ test('reduce 3-arg: a holey array as long as its keys re-emits when its named ke
   same(0 in (acc.value() as any), false, 'the hole is kept')
 })
 
+// The first settle puts off the listings (see LATER). An array of more than
+// 256 items, below the top, is noted once its items match, before its named
+// keys are compared; the listings then find named keys on both sides, and the
+// fold is compared again the old way. That walk must start with no note: met
+// by the first walk's note, the array would count as the same, and a change
+// to its named key on this settle alone would be hidden.
+test('reduce 3-arg: an array of 300 items re-emits when its named key changes on the first settle', () => {
+  const nums = Array.from({ length: 300 }, (_, i) => i)
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { v: 0 } })
+  const build = (r: any) => ({ body: Object.assign([...nums], { n: r.v }) })
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0 }))
+  const seen = nexts(acc)
+  src.write('a', ['v'], 1) // the first settle
+  same(seen.length, 1, 'the named key changes on the first settle: re-emits')
+  same((acc.value() as any).body.n, 1)
+})
+
 // The same, kind by kind, on a fold compared by its paths and on the two
 // kinds compared as a graph (graphFolds, below). Each case builds an array
 // from a number v: 0 for the seed, 1 after the change.
@@ -814,6 +832,10 @@ test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', 
     ['a holey array as long as its keys: a named key changes', (v) => named(holey(2, { 1: 'b' }), { n: v }), 1],
     ['a sparse array: a named key changes', (v) => named(holey(1000, { 999: 1 }), { n: v }), 1],
     ['a nested array: a named key changes', (v) => ({ rows: [[named([1], { n: v })]] }), 1],
+    // An array of more than 256 items is noted once its items match, before
+    // its named keys are compared (see LATER): the walk that compares them
+    // must not meet it by that note.
+    ['an array of 300 items: a named key changes', (v) => named(Array.from({ length: 300 }, (_, i) => i), { n: v }), 1],
     ['an array in a Map: a named key changes', (v) => new Map([['k', named([1], { n: v })]]), 1],
     ['an array in a Set: a named key changes', (v) => new Set([named([1], { n: v })]), 1],
     ['the same named keys in another order: silent', (v) => named([1], v ? { a: 1, b: 2 } : { b: 2, a: 1 }), 0],
@@ -844,6 +866,87 @@ test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', 
       same(seen.length, emits, `${name}: the same value again: silent`)
     }
   }
+})
+
+// The first walk puts off listing an array's keys until it has said the same
+// (see LATER), so an update that changes the fold lists no array: the walk
+// finds the change and stops. A walk that says the same lists them then: the
+// new clone's alone once the published one is known to hold no named key,
+// else both. When both sides of an array hold named keys, the listings cannot
+// answer alone: the fold is compared again the old way, which compares them
+// in place, and the reduce keeps to that way until a walk that says the same
+// meets no named key. Here one array of 300 numbers, with or without a named
+// key, sits before v, and each step counts how often its keys are listed.
+// Then an array of 2 numbers: when only the new side is listed, an array of
+// 16 items or fewer is listed in place, as before, so an update that changes
+// the fold after a settle that said the same lists it, once.
+test('reduce 3-arg: the first walk lists arrays only once it has said the same, and the old way while named keys stay', () => {
+  const base = Array.from({ length: 300 }, (_, i) => i)
+  const build = (r: any) => ({ arr: r.named ? Object.assign([...base], { total: 1 }) : base, v: r.v })
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { v: 0, named: false } })
+  const seen = nexts(reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0, named: false })))
+  const steps: [string, string, unknown, number, number][] = [
+    // what, field, value, listings, emits so far
+    ['the fold changes after the array: nothing listed', 'v', 1, 0, 1],
+    ['the same: both sides listed, the published one unknown', 'tag', 1, 2, 1],
+    ['the same: the new side alone', 'tag', 2, 1, 1],
+    ['a named key appears: the new side shows it', 'named', true, 1, 2],
+    ['the same: both sides hold one, then the old way lists both again', 'tag', 3, 4, 2],
+    ['the same: the old way alone', 'tag', 4, 2, 2],
+    ['the fold changes while the named key stays: the old way lists both', 'v', 2, 2, 3],
+    ['the named key leaves: the old way lists both', 'named', false, 2, 4],
+    ['the same, and no named key: the old way, for the last time', 'tag', 5, 2, 4],
+    ['the fold changes: nothing listed again', 'v', 3, 0, 5],
+    // The first settle after an emit lists both sides from the put-off list:
+    // a named key on one side only is a change there too.
+    ['a named key appears right after an emit: both sides listed', 'named', true, 2, 6],
+    ['it leaves right after an emit: both sides listed', 'named', false, 2, 7],
+    ['the fold changes: nothing listed', 'v', 4, 0, 8],
+  ]
+  for (const [what, field, value, listed, emits] of steps) {
+    const n = listings((o) => (Array.isArray(o) && o.length === 300 ? 'arr' : undefined), () => src.write('a', [field], value))
+    same(seen.length, emits, `${what}: emits`)
+    same(n.arr ?? 0, listed, `${what}: listed ${listed} times`)
+  }
+  const small = [1, 2]
+  const src2 = new SourceNode<any>(new Runtime(), { a: { v: 0 } })
+  const seen2 = nexts(reduce(src2, (_o: any, r: any) => ({ arr: small, v: r.v }), (o: any) => o, () => ({ arr: small, v: 0 })))
+  const smallSteps: [string, string, number, number, number][] = [
+    ['a small array, the fold changes after it: nothing listed', 'v', 1, 0, 1],
+    ['a small array, the same: both sides', 'tag', 1, 2, 1],
+    ['a small array, the same: the new side alone, in place', 'tag', 2, 1, 1],
+    ['a small array, the fold changes after a settle that said the same: the new side, in place', 'v', 2, 1, 2],
+    ['a small array, the fold changes right after an emit: nothing listed', 'v', 3, 0, 3],
+  ]
+  for (const [what, field, value, listed, emits] of smallSteps) {
+    const n = listings((o) => (Array.isArray(o) && o.length === 2 && o[0] === 1 ? 'arr' : undefined), () => src2.write('a', [field], value))
+    same(seen2.length, emits, `${what}: emits`)
+    same(n.arr ?? 0, listed, `${what}: listed ${listed} times`)
+  }
+})
+
+// When the listings the first walk put off find named keys on both sides,
+// the fold is compared again the old way, from the top, with a whole budget:
+// the walk that put them off spent part of it already. Here bulk counts
+// 600000 values, so a walk that went on with what the first one left would
+// give up, and the fold would be compared as a graph, where x and y splitting
+// into two equal copies re-emits (each holds an object that holds an object).
+// With a whole budget the fold is compared by its paths, where it is silent.
+test('reduce 3-arg: the old way, after put-off listings found named keys on both sides, walks with a whole budget', () => {
+  const bulk = new Float64Array(600_000)
+  const arr = Object.assign([1, 2], { total: 3 })
+  const build = (r: any) => {
+    const c = { n: 1, kid: { m: [1] } }
+    return { bulk, arr, x: c, y: r.share ? c : { n: 1, kid: { m: [1] } } }
+  }
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { share: true } })
+  const seen = nexts(reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ share: true })))
+  src.write('a', ['tag'], 1) // the first settle: both sides hold the named key, the old way follows
+  same(seen.length, 0, 'the same value: silent')
+  src.write('a', ['share'], false) // the old way again: y gets its own copy
+  same(seen.length, 0, 'compared by its paths: the split is silent')
 })
 
 test('reduce 3-arg: a change of kind re-emits, a typed array compares by item, other built-ins count as changed', () => {

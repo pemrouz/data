@@ -652,13 +652,64 @@ type Seen = {
 // What a reduce remembers of its cut-off: how many more settles start with
 // the noted walk (noted), and how many the next first walk that gives up
 // sets (wait). See sameClone.
-type Walks = { noted: number; wait: number; plain: boolean }
+type Walks = { noted: number; wait: number; plain: boolean; inline: boolean }
 // The named keys of the published clone's arrays (see namedEq). plain: this
 // settle's first clone, the one the reduce published, holds no array with a
 // named key, as a whole listing of it found (the reduce's own plain, copied
 // in by sameClone). saw: this walk listed an array of the first clone that
-// has one.
-const named = { plain: false, saw: false }
+// has one. later: the first walk puts off listing the arrays it matched until
+// it has said the same (see LATER); both: one of those arrays holds named
+// keys on both sides, so the listings cannot answer alone.
+const named = { plain: false, saw: false, later: false, both: false }
+// LATER: the first walk puts off listing the arrays it matched (see namedEq)
+// until it has said the same: every one when both sides must be listed (the
+// published clone is not known to hold no named key), and otherwise, when
+// only the new side is, each of more than FLAT items. So a walk that finds a
+// change lists no array then, or only the small arrays of the new side before
+// the change. Before, it listed every array it matched before the change, and
+// both sides of each on every settle after an emit: a fold that changes v
+// after an array of 200000 numbers paid about 4 times the code before named
+// keys were seen. A small array is listed in place when only the new side is,
+// as before: its listing is cheap, and putting them all off cost a settle that
+// says the same 3 to 33 in a hundred more on 150000 rows of [i, [i], [i]] and
+// 3 to 17 on 100 rows of [i, i + 1] (three passes, lane 17's second round). That is safe, and the
+// first walk's answer is what it was:
+// - namedEq does one of two things with two arrays whose items matched. When
+//   neither lists more keys than it holds items, it only lists them: the walk
+//   then goes on as before, since it goes into nothing there. When one does,
+//   it says changed (the two list another count), or compares the named keys
+//   in place (the same count on both sides). When only the new side is listed,
+//   it only lists, and says changed if that side holds a named key. So a walk
+//   that puts off some listings makes the same compares, counts, notes and
+//   lookups as the walk that lists in place would make if every array it put
+//   off held no named key; where it lists in place, it does what that walk
+//   does.
+// - when such a walk finds a difference, the two clones differ there: in a
+//   value or a kind, or a part it noted is met with another partner (they
+//   share differently). Either is an emit, the allowed direction, so it may
+//   say so without listing anything.
+// - when it says the same, listLater lists what namedEq would have listed.
+//   If no array holds a named key, that walk was the walk that lists in
+//   place, and its answer stands. If one side of an array holds a named key
+//   the other lacks, they list another count: changed, as namedEq says. If
+//   both sides hold named keys, the walk did not compare them, and it noted
+//   pairs as if they matched: its answer cannot stand, and nor can its note.
+//   So walk forgets the note and compares the fold again from the top, the
+//   old way, which lists and compares named keys in place, with a whole
+//   budget. Its answer is the answer.
+// - a fold that keeps named keys on its arrays would then pay two walks on
+//   every settle that says the same. So once the old way has had to follow,
+//   the reduce keeps to it (walks.inline) until a walk that says the same
+//   meets no named key on the published clone (see sameClone).
+// - the second walk (after a give-up, and in the memory's window) lists in
+//   place, as before.
+// What it costs: three entries on a list for each array the first walk puts
+// off, cleared at the end of the walk. A walk that says the same lists
+// what it listed before, and a fold whose arrays hold named keys pays the
+// put-off walk and the old way once, on the settle that finds them.
+// The list holds three entries for each array: the first clone's array, the
+// second's, and how many items they hold.
+const later: unknown[] = []
 // After a first walk gives up, the next FIRST_WAIT settles start with the
 // noted walk. Each retry that gives up again doubles that, up to LAST_WAIT.
 const FIRST_WAIT = 16
@@ -739,8 +790,11 @@ function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
   // kept it compared once), so when it listed them all and none had a named
   // key, a, which stays the published clone until the next emit, has none:
   // the next settles need not list its arrays again (see namedEq). An emit
-  // publishes b, which no walk listed in full: plain starts again.
+  // publishes b, which no walk listed in full: plain starts again. Such a walk
+  // also ends the old way's turn (see LATER): the first walk puts off its
+  // listings again from the next settle.
   walks.plain = same && (walks.plain || !named.saw)
+  if (same && !named.saw) walks.inline = false
   return same
 }
 
@@ -750,13 +804,27 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
     else {
       try {
         budget.left = BUDGET
-        const same = deepEq(a, b, 0, null)
+        named.later = !walks.inline
+        named.both = false
+        let same = deepEq(a, b, 0, null) && (!named.later || listLater())
+        if (named.both) {
+          // An array holds named keys on both sides: compare them where they
+          // sit, the old way, from the top (see LATER), and keep to that way
+          // until a walk that says the same meets no named key (sameClone).
+          walks.inline = true
+          named.later = false
+          firstNote.ab = firstNote.ba = null
+          budget.left = BUDGET
+          same = deepEq(a, b, 0, null)
+        }
         walks.wait = 0
         return same
       } catch (e) {
         if (e !== GIVE_UP) throw e
       } finally {
         firstNote.ab = firstNote.ba = null
+        named.later = false
+        later.length = 0
       }
       walks.noted = walks.wait = walks.wait === 0 ? FIRST_WAIT : Math.min(2 * walks.wait, LAST_WAIT)
       named.saw = false
@@ -946,7 +1014,9 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 }
 
 // The named keys of two arrays whose items matched: `items` of them on each
-// side, in the same places. structuredClone keeps an array's named keys
+// side, in the same places. The first walk puts off the listing of most
+// arrays unless it is walking the old way (see LATER): it notes the two on its
+// list, and listLater makes the same checks once the walk has said the same. structuredClone keeps an array's named keys
 // (h.total = 3 on a [] seed), and value() shows them, so a change to one alone
 // must count. Object.keys lists an array's index keys first, in order, and then
 // every other own key ("total", "01", "1e3", "4294967295": none of them is an
@@ -955,9 +1025,11 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // looked up as an own key, never read: reading "__proto__" or "map" on b gives
 // what b inherits (Array.prototype, which is an array and would match an empty
 // one, or a function). Symbol keys are not listed: structuredClone drops them.
-// It runs only once the items matched, so a fold whose items changed pays
-// little for it, and an unchanged fold pays Object.keys of its arrays (see
-// The named keys' price, in the notes above deepEq). It lists both sides
+// It runs only once the items matched, and on the first walk only once the
+// whole walk has said the same (see LATER), so an update that changes the
+// fold pays nothing for it on the first walk, and an unchanged fold pays
+// Object.keys of its arrays (see The named keys' price, in the notes above
+// deepEq). It lists both sides
 // until a settle that says the same has listed every array of the published
 // clone and found no named key; from then on, until the next emit, it lists
 // only the new clone's arrays, which must then hold no named key either (see
@@ -966,7 +1038,8 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // next clone with it. A reader that writes a named key into value() is not
 // seen. The reduce changes its published clone only in settle, after an
 // emit, which starts the listing again, and in its constructor. The first walk counts each
-// named key against BUDGET as a value; the index keys it lists are the items
+// named key against BUDGET as a value (it meets named keys only walking the
+// old way, see LATER); the index keys it lists are the items
 // it counted already. The second walk tells an array's kind by its items (see
 // FLAT), but a named key can hold an object, even one that leads back to the
 // array. So once its items matched, an array with named keys is noted, before
@@ -975,6 +1048,10 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // an item that is an object; an array whose item is an object that is not
 // flat is noted already (see kindNow), and a flat object leads nowhere.
 function namedEq(a: unknown[], b: unknown[], items: number, depth: number, seen: Seen | null): boolean {
+  if (named.later && seen === null && (items > FLAT || !named.plain)) {
+    later.push(a, b, items)
+    return true
+  }
   if (named.plain) return Object.keys(b).length === items
   const ka = Object.keys(a)
   const kb = Object.keys(b)
@@ -992,6 +1069,32 @@ function namedEq(a: unknown[], b: unknown[], items: number, depth: number, seen:
     if (Object.is(av, bv)) {
       if (typeof av === 'string' && av.length > LONG && seen === null) longString(av)
     } else if (!deepEq(av, bv, depth, seen)) return false
+  }
+  return true
+}
+
+// The listings the first walk put off (see LATER), once it has said the same:
+// for each array pair it matched, the same check namedEq makes. An array that
+// lists exactly its items holds no named key. When the published side is
+// known to hold none (named.plain), the new side must hold none either. Else
+// both sides are listed: another count means a named key on one side only,
+// a change. The same count past the items means named keys on both sides,
+// whose values must be compared: both is set, and walk compares the fold
+// again the old way.
+function listLater(): boolean {
+  for (let i = 0; i < later.length; i += 3) {
+    const items = later[i + 2] as number
+    const kb = Object.keys(later[i + 1] as object).length
+    if (named.plain) {
+      if (kb !== items) return false
+      continue
+    }
+    const ka = Object.keys(later[i] as object).length
+    if (ka !== kb) return false
+    if (ka !== items) {
+      named.saw = named.both = true
+      return true
+    }
   }
   return true
 }
@@ -1455,6 +1558,8 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   declare wait: number
   // Whether the published clone holds no array with a named key (see sameClone).
   declare plain: boolean
+  // Whether the next first walk lists arrays the old way, in place (see LATER).
+  declare inline: boolean
 
   constructor(
     runtime: Runtime,
@@ -1471,6 +1576,7 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.noted = 0
     this.wait = 0
     this.plain = false
+    this.inline = false
     let acc = this.seed()
     parent.each((k, row) => { acc = addFn(acc, row as In, k) })
     this.acc = acc
