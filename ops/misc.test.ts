@@ -1872,11 +1872,30 @@ test('reduce 3-arg: an object that holds a long string counts its length, so the
       same(n.doc, listed, `${what}, a body of ${chars} characters on 2000 paths: listed ${listed} times`)
     }
   }
+  // The same for an array whose item is the long string, a holey one, and one
+  // whose named key holds it: each is listed once (only the new clone's side:
+  // the published one was listed on an earlier settle), not once a path.
+  const long = 'x'.repeat(100_000)
+  const arrays: [string, () => unknown[]][] = [
+    ['an array whose item is the string', () => [long]],
+    ['a holey array whose item is the string', () => { const h: unknown[] = new Array(3); h[2] = long; return h }],
+    ['an array whose named key holds the string', () => Object.assign([1], { body: long })],
+  ]
+  for (const [what, mk] of arrays) {
+    const doc = mk()
+    const build = () => ({ rows: nums(2000).map((i) => ({ i, doc })) })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 0 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    const n = listings((o) => (Array.isArray(o) && o.length === doc.length ? 'doc' : undefined), () => src.write('a', ['tag'], 1))
+    same(seen.length, 0, `${what}: the same value: silent`)
+    same(n.doc, Object.hasOwn(doc, 'body') ? 2 : 1, `${what}, on 2000 paths: listed once`)
+  }
   // The same for a small Map whose key or value is the long string, and a
   // small Set whose member is: each is noted, so its entries are looked up once
   // in all, not once for each path (counted by has calls with the key 'body',
   // or with the long string).
-  const long = 'x'.repeat(100_000)
   const docs: [string, () => unknown, (k: unknown) => boolean][] = [
     ['a Map whose value is the string', () => new Map([['body', long]]), (k) => k === 'body'],
     ['a Map whose key is the string', () => new Map([[long, 1]]), (k) => typeof k === 'string' && k.length === long.length],
