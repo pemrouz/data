@@ -813,8 +813,8 @@ function sameClone(a: unknown, b: unknown, walks: Walks): boolean {
   // key, a, which stays the published clone until the next emit, has none:
   // the next settles need not list its arrays again (see namedEq). An emit
   // publishes b, which no walk listed in full: plain starts again. Such a walk
-  // also ends the old way's turn (see LATER): the first walk puts off its
-  // listings again from the next settle.
+  // also ends the old way's turn (see LATER): each walk puts off its listings
+  // again from the next settle.
   walks.plain = same && (walks.plain || !named.saw)
   if (same && !named.saw) walks.inline = false
   return same
@@ -1051,7 +1051,8 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // The named keys of two arrays whose items matched: `items` of them on each
 // side, in the same places. Each walk puts off the listing of most arrays
 // unless it walks the old way (see LATER): it notes the two on its list, and
-// listLater makes the same checks once the walk has said the same. structuredClone keeps an array's named keys
+// listLater makes the same checks once the walk has said the same.
+// structuredClone keeps an array's named keys
 // (h.total = 3 on a [] seed), and value() shows them, so a change to one alone
 // must count. Object.keys lists an array's index keys first, in order, and then
 // every other own key ("total", "01", "1e3", "4294967295": none of them is an
@@ -1108,13 +1109,13 @@ function namedEq(a: unknown[], b: unknown[], items: number, depth: number, seen:
   return true
 }
 
-// The listings the first walk put off (see LATER), once it has said the same:
-// for each array pair it matched, the same check namedEq makes. An array that
+// The listings a walk put off (see LATER), once it has said the same: for
+// each array pair on the list, the same check namedEq makes. An array that
 // lists exactly its items holds no named key. When the published side is
 // known to hold none (named.plain), the new side must hold none either. Else
 // both sides are listed: another count means a named key on one side only,
 // a change. The same count past the items means named keys on both sides,
-// whose values must be compared: both is set, and walk compares the fold
+// whose values must be compared: both is set, and compare walks the fold
 // again the old way.
 function listLater(): boolean {
   for (let i = 0; i < later.length; i += 3) {
@@ -1593,7 +1594,7 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   declare wait: number
   // Whether the published clone holds no array with a named key (see sameClone).
   declare plain: boolean
-  // Whether the next first walk lists arrays the old way, in place (see LATER).
+  // Whether the next walk lists arrays the old way, in place (see LATER).
   declare inline: boolean
 
   constructor(
