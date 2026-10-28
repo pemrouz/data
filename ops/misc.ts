@@ -643,9 +643,11 @@ const GIVE_UP = Symbol('deepEq: the first walk gives up')
 // counts as the same, for a lookup, and counts nothing against BUDGET. And a
 // primitive string longer than LONG characters counts one more value for
 // each LONG of its characters (it costs its length to compare), so an object
-// that holds a long string is noted too. A pair that counts NOTE_AT values or
-// fewer is not noted: comparing it again costs no more than noting it (two
-// writes to two Maps), and a big fold is mostly such pairs.
+// that holds a long string is noted too. On the road most folds keep
+// (BIG_PARTS, see ROADS), a pair that counts NOTE_AT values or fewer is not
+// noted: comparing it again costs no more than noting it (two writes to two
+// Maps), and a big fold is mostly such pairs. On EVERY_PART every pair that
+// counts a value is noted.
 // That is safe:
 // - a pair is noted only once its compare has ended and found the same.
 //   The walk compares paths, and the clones do not change while it runs, so
@@ -665,9 +667,9 @@ const GIVE_UP = Symbol('deepEq: the first walk gives up')
 //   until DEEP. The top pair is not noted: the walk meets it once.
 // What it costs and what it bounds:
 // - a walk that has noted nothing reads no note: one test of firstNote.ab for
-//   each object. Most folds note nothing until a part counting more than
-//   NOTE_AT values has been compared, and a pair is noted after the fact,
-//   so a fold made of small rows notes its rows' container at the end.
+//   each object. On BIG_PARTS most folds note nothing until a part counting
+//   more than NOTE_AT values has been compared, and a pair is noted after the
+//   fact, so a fold made of small rows notes its rows' container at the end.
 // - once the note holds a pair, each object the walk meets costs a lookup in
 //   ab, and in ba when ab has no entry (a Map has no entry for an object it
 //   never saw, so a miss is cheap), and each noted pair two writes.
@@ -684,8 +686,9 @@ const GIVE_UP = Symbol('deepEq: the first walk gives up')
 //   pair for each value counted: BUDGET in all.
 // - the second walk is as before: it keeps its own note, and it notes every
 //   object that is not small (see FLAT).
-// The first walk notes a pair once comparing it has counted more than NOTE_AT
-// values and found them the same (see FIRST). Smaller compares stay unnoted.
+// On BIG_PARTS (see ROADS) the first walk notes a pair once comparing it has
+// counted more than NOTE_AT values and found them the same (see FIRST).
+// Smaller compares stay unnoted there.
 const NOTE_AT = 256
 // A primitive string longer than LONG characters counts one more value for
 // each LONG of its characters, on the first walk (see FIRST).
@@ -945,21 +948,28 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 // the top of that, so the count picks EVERY_PART only where it is cheaper even
 // when notes cost their most, and misses some folds where it would be cheaper
 // (such as many paths to one small array of numbers): those pay what they
-// paid before this rule. The rule:
-// - a first walk on BIG_PARTS that counts more than TRY_FROM (4096) and meets
-//   a noted object again, so that the fold shares a big part and maybe
-//   smaller ones around it, makes the next first walk try EVERY_PART;
-// - a try walks the other road, and its answer is the settle's answer. The
-//   reduce then keeps the road whose walk cost less (a tie keeps the road it
-//   had);
+// paid before this rule. A walk that finds a change stops there, so its cost
+// says nothing about the whole fold: only a walk that says the same measures
+// a road (a try that stopped at a change on the first task of 60 linked
+// tasks would have sent them back to BIG_PARTS for 1024 settles). The rule:
+// - a first walk on BIG_PARTS that says the same, counts more than TRY_FROM
+//   (4096) values and meets a noted object again (with its partner, since it
+//   says the same), so that the fold shares a big part and maybe smaller ones
+//   around it, makes the next first walk try EVERY_PART;
+// - a try walks the other road, and its answer is the settle's answer. When
+//   it says the same, the reduce then keeps the road whose walk cost less: the
+//   try, or the last walk on the road kept that said the same (a tie keeps the
+//   road it had). A try that finds a change changes no road;
 // - after a try, the road kept is kept for LAST_WAIT (1024) first walks, and
-//   then the other road is tried again, so a fold whose shape changes finds
-//   the cheaper road again (as V4-73's memory does);
-// - a try that gives up leaves the road as it was, and that road answers the
-//   settle. A first walk that gives up on the road kept starts V4-73's memory
-//   (see sameClone) and sends the reduce back to BIG_PARTS.
+//   then the other road is tried again at the next first walk (on BIG_PARTS,
+//   the next after a walk that said the same and was worth it), so a fold
+//   whose shape changes finds the cheaper road again, as V4-73's memory does;
+// - a try that gives up leaves the road as it was, that road answers the
+//   settle, and the next try waits LAST_WAIT first walks too. A first walk
+//   that gives up on the road kept starts V4-73's memory (see sameClone) and
+//   sends the reduce back to BIG_PARTS.
 // So a fold whose first walk meets no noted object again, or counts TRY_FROM
-// values or fewer, never tries EVERY_PART: an array of numbers, and rows or a
+// values or fewer, or never says the same, never tries EVERY_PART: an array of numbers, and rows or a
 // Map of rows that share nothing, pay a few more writes a settle and nothing
 // else.
 // That is safe. A road changes only which pairs the first walk notes, and
@@ -996,7 +1006,10 @@ const TRY_FROM = 4096
 const last = { cost: 0, worth: false }
 
 // The first walk on the road the reduce keeps, or, when it is time, once on
-// the other road, which then answers the settle (see ROADS).
+// the other road, which then answers the settle (see ROADS). A walk that finds
+// a change stops there, so only a walk that says the same tells what the whole
+// fold costs: only such walks set walks.cost, and a try changes the road only
+// when it says the same too.
 function first(a: unknown, b: unknown, walks: Walks): boolean {
   const road = walks.road === EVERY_PART ? EVERY_PART : BIG_PARTS
   if (walks.stay > 0) walks.stay--
@@ -1005,7 +1018,7 @@ function first(a: unknown, b: unknown, walks: Walks): boolean {
     walks.stay = LAST_WAIT
     try {
       const same = compare(a, b, true, walks, other)
-      if (last.cost < walks.cost) {
+      if (same && last.cost < walks.cost) {
         walks.road = other
         walks.cost = worth(other)
       }
@@ -1017,7 +1030,7 @@ function first(a: unknown, b: unknown, walks: Walks): boolean {
     named.saw = false
   }
   const same = compare(a, b, true, walks, road)
-  walks.cost = worth(road)
+  if (same) walks.cost = worth(road)
   return same
 }
 
@@ -1176,10 +1189,12 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
 }
 
 // The first walk, at the end of a pair it found the same: if comparing it
-// counted more than NOTE_AT values (it began with `left` of BUDGET), note it,
-// so that meeting it again costs a lookup (see FIRST). Not the top pair
-// (depth 1): the walk meets it once. The second walk counts nothing, so it
-// never notes here. Always true: it is the answer.
+// counted more than budget.at values (it began with `left` of BUDGET; at is
+// NOTE_AT on BIG_PARTS and 0 on EVERY_PART, see ROADS), note it, so that
+// meeting it again costs a lookup (see FIRST). Not the top pair (depth 1):
+// the walk meets it once. The second walk counts nothing (budget.left does
+// not move), and budget.at is never below 0, so it never notes here. Always
+// true: it is the answer.
 function noteIf(a: object, b: object, left: number, depth: number): boolean {
   if (left - budget.left > budget.at && depth > 1) noteFirst(a, b)
   return true

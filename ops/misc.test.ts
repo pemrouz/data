@@ -2393,6 +2393,56 @@ test('reduce 3-arg: only a fold that counts more than 4096 values and meets a no
   same(writesPerSettle(sharedObjects(250), 4), [8, 4048, 4048, 4048], '250 paths to 20 objects: EVERY_PART cheaper, kept')
 })
 
+// A walk that finds a change stops there, so its cost says nothing about the
+// whole fold: the reduce measures one road against the other only by walks
+// that said the same. First, linked tasks kept on EVERY_PART, whose try of
+// BIG_PARTS (settle 1027) lands on a settle that changes the first task: the
+// try stops at once, and a cost read off it would have sent the reduce to
+// BIG_PARTS for the next 1024 settles. Then a fold where EVERY_PART saves
+// less (250 paths to one array of 20 objects, next to 2000 rows that share one
+// { body }; see the test above): its first settle finds a change on the 101st
+// path, so a cost read off it would have been about 4100 where the whole fold
+// costs about 7260 on BIG_PARTS, more than EVERY_PART's 6140, and the try on
+// settle 2 would have kept BIG_PARTS. Here settle 2 measures BIG_PARTS on the
+// whole fold, settle 3 tries EVERY_PART, and it is kept.
+test('reduce 3-arg: the road is chosen only by walks that said the same', () => {
+  const m = linked(60)
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => m, (o: any) => o, () => m))
+  const listed: number[] = []
+  for (let i = 1; i <= 1030; i++) {
+    if (i === 1027) m.get('t0').done = true
+    listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
+  }
+  same(seen.length, 1, 'the change on settle 1027 re-emits')
+  same(listed.flatMap((n, i) => (n > 1000 ? [i + 1] : [])), [1], 'only the first settle on BIG_PARTS: the try that found a change kept EVERY_PART')
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const body = { body: 'x'.repeat(100_000) }
+  const objects = nums(20).map((i) => ({ a: i, b: i }))
+  const fold: any = { rows: nums(2000).map((i) => ({ id: i, body })), paths: nums(250).map(() => objects) }
+  const src2 = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen2 = nexts(reduce(src2, () => fold, (o: any) => o, () => fold))
+  fold.paths[100] = nums(20).map((i) => ({ a: i, b: i === 7 ? -1 : i })) // the 101st path changes
+  const set = Map.prototype.set
+  let writes = 0
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    if (typeof k === 'object') writes++
+    return set.call(this, k, v)
+  }
+  const noted: number[] = []
+  try {
+    for (let i = 1; i <= 5; i++) {
+      writes = 0
+      src2.write('a', ['t'], i)
+      noted.push(writes)
+    }
+  } finally {
+    Map.prototype.set = set
+  }
+  same(seen2.length, 1, 'the change on settle 1 re-emits, the rest is silent')
+  same(noted.slice(1).map((w) => (w > 4000 ? 'EVERY_PART' : 'BIG_PARTS')), ['BIG_PARTS', 'EVERY_PART', 'EVERY_PART', 'EVERY_PART'], 'settle 2 measures BIG_PARTS, settle 3 tries EVERY_PART and keeps it')
+})
+
 // On EVERY_PART the first walk notes small parts too, so a change in which
 // small parts are shared, with no change in what any path reads, re-emits
 // there; on BIG_PARTS it is silent (see the small fold above, compared by its
