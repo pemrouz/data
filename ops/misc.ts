@@ -505,7 +505,24 @@ function assertPlainInit(init: unknown): void {
 // its retries), and 129 to 429 ms in all against 522 to 1213 (on BIG_PARTS
 // alone, 688 to 3077); 23 tasks 0.25 to 0.29 ms a whole settle, against 57 to
 // 77 before and 1.9 to 2.9 on BIG_PARTS alone (round 4's ab4-r4final.log,
-// three passes, one tree per process, load 1.2 to 4). Through fero, the event
+// three passes, one tree per process, load 1.2 to 4; lane 17's round 5, on
+// its rule, two passes at load 1.3 to 2: 28 tasks median 0.085 to 0.09 ms
+// against 0.081 to 0.082, 121 to 127 ms in all against 507 to 515; 60 tasks
+// 0.166 to 0.17 against 0.16 to 0.166, 228 to 236 against 600 to 627). And
+// since round 5 the same holds when updates change the tasks too (whole
+// settles, two passes, the code before in brackets): every 5th update
+// changing the last task, 3075 updates, 60 tasks median 0.165 to 0.172 ms
+// (0.129 to 0.163), 621 to 638 ms in all (833 to 1113), 28 tasks 0.078 to
+// 0.082 (0.073 to 0.076), 300 to 336 ms (758 to 825); the same at a random
+// task, 60 tasks 0.171 to 0.173 (0.152 to 0.164), 609 to 615 ms (998 to
+// 1117); three updates in ten, 60 tasks 0.163 to 0.222 (0.153 to 0.2), 589
+// to 840 ms (1053 to 1379); every update, 2050 of them, 60 tasks 0.134 to
+// 0.157 (0.147 to 0.22), 326 to 394 ms (885 to 1210), 28 tasks 0.068 to
+// 0.076 (0.069 to 0.079), 100 tasks over 300 updates 0.28 to 0.30 (0.29 to
+// 0.30) and 400 tasks 1.06 to 1.07 (1.1 to 1.13). Round 4's rule paid up
+// to 1.5 ms there (60 tasks, every 5th update: 1.34 to 1.51; every update:
+// 1.0 to 1.2), 1.9 on 100 tasks and 7.3 to 7.6 on 400 (lane 17's fourth
+// review; round 5's ab5.log). Through fero, the event
 // loop's busy time for one write to
 // a field the fold does not read (performance.eventLoopUtilization, which no
 // timer floors, with the reduce's view held: since V4-82 fero releases a view
@@ -516,7 +533,13 @@ function assertPlainInit(init: unknown): void {
 // 0.64 to 0.93 and 55 to 86 ms on its retries, writes 1, 18 and 51; BIG_PARTS
 // alone 1.35 to 2.72); at most 7 to 15 ms on any write, and 51 to 77 ms over
 // the 60 (the code before 250 to 280, BIG_PARTS alone 97 to 196; round 4's
-// ft4/run2.log, three passes, load 1.1 to 1.4). The cyclic Map of 10000
+// ft4/run2.log, three passes, load 1.1 to 1.4; round 5 on its rule, two
+// passes: 0.53 to 0.77 ms on 28 and 60 tasks, against the code before's 0.54
+// to 0.78; with every 5th of 300 writes changing the last task, 0.45 to 0.61
+// on the others and 0.30 to 0.36 on those, against 0.46 to 0.55 and 0.28 to
+// 0.36, at most 5.6 to 11.4 ms, against 58 to 71 on the retries; with every
+// write changing it, 0.30 to 0.32 against 0.30 to 0.37; ft5/run5.log).
+// The cyclic Map of 10000
 // numbers cost 47 ms on a settle that tries the first walk and 0.6 ms on the
 // others (measured before the note; the note does not change a cycle).
 // What the note costs a fold that shares nothing: nothing while it notes
@@ -978,7 +1001,12 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   around it. A walk that did not says nothing for EVERY_PART, so an array
 //   of numbers, and rows or a Map of rows that share nothing, are never
 //   measured, and pay a few more writes a walk and one compare for each pair
-//   of objects;
+//   of objects: two trees in one process on the same clones, the cut-off
+//   alone against round 4's code, at most 1.07 on arrays of 8 to 20000
+//   numbers, 10000 rows, a Map of 2000 rows, chains past the budget and a
+//   Map of 20000 rows that share one { body } (0.68 to 1.07), against an
+//   A/A copy's 0.93 to 1.06, and a tree of 511 small objects 1.00 to 1.08
+//   against 0.96 to 1.02 (round 5's ab5.log and pair5.log);
 // - on EVERY_PART, after any walk.
 // The measure stops as soon as it has cost more than the walk on the road
 // kept, or at BUDGET, or on a RangeError: the other road then costs more. If
@@ -1030,7 +1058,14 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 // - a settle that measures pays the measure, which costs at most what the
 //   walk on the road kept cost, by count, and one pair more: once in 1025
 //   first walks after a measure on a settle that changed nothing, once in 17
-//   after one that changed the fold;
+//   after one that changed the fold. By time, whole settles (lane 17's round
+//   5, two passes): on 28 and 60 linked tasks, kept on EVERY_PART, 0.31 to
+//   0.46 ms against a median of 0.09 to 0.18 (round 4's try of BIG_PARTS
+//   walked the whole fold: 0.59 to 1.6 ms); on 2000 and 20000 rows that share
+//   one { body }, kept on BIG_PARTS, 1.04 to 1.35 times the median; on a fold
+//   kept on EVERY_PART that grew to 1000 linked tasks, where BIG_PARTS would
+//   walk to the budget, 4.0 ms against a median of 2.6 (round 4's try walked
+//   to the budget there: 23 to 25 ms);
 // - a settle that changes the fold measures the roads up to the change only:
 //   on a fold whose parts before the change favour one road and those after
 //   it the other, the reduce can keep the road that costs more on the whole
