@@ -755,6 +755,29 @@ test('reduce 3-arg: a named key that appears after silent settles, then leaves, 
   same(step('tag', 5), 2, 'the same value again: silent')
 })
 
+// The settles that list the published clone's arrays too (the first one,
+// and the first after an emit) must count its named keys by its items, not
+// its length: one hole and one named key leave Object.keys as long as the
+// array. Here the named key changes on the very first settle, then again on
+// the first settle after that emit.
+test('reduce 3-arg: a holey array as long as its keys re-emits when its named key changes on a settle that lists both sides', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { v: 0 } })
+  const build = (r: any) => {
+    const h: unknown[] = new Array(2)
+    h[1] = 'b'
+    return Object.assign(h, { n: r.v })
+  }
+  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0 }))
+  const seen = nexts(acc)
+  src.write('a', ['v'], 1) // the first settle
+  same(seen.length, 1, 'the named key changes on the first settle: re-emits')
+  src.write('a', ['v'], 2) // the first settle after an emit
+  same(seen.length, 2, 'and on the first settle after an emit: re-emits')
+  same((acc.value() as any).n, 2)
+  same(0 in (acc.value() as any), false, 'the hole is kept')
+})
+
 // The same, kind by kind, on a fold compared by its paths and on the two
 // kinds compared as a graph (graphFolds, below). Each case builds an array
 // from a number v: 0 for the seed, 1 after the change.
@@ -785,9 +808,10 @@ test('reduce 3-arg: a change to a named key on an array re-emits, on any fold', 
     ['a named key "-0" changes', (v) => named([5], { '-0': v }), 1],
     ['a named key that holds an object changes inside', (v) => named([1], { meta: { n: v } }), 1],
     ['a holey array: a named key changes', (v) => named(holey(3, { 1: 'b' }), { n: v }), 1],
-    // A hole and a named key leave Object.keys as long as the array: a count
-    // of keys against the length would miss this one.
     ['a holey array: a named key appears', (v) => named(holey(2, { 1: 'b' }), v ? { n: 0 } : {}), 1],
+    // One hole and one named key leave Object.keys as long as the array: a
+    // count of keys against its length, not its items, would miss this one.
+    ['a holey array as long as its keys: a named key changes', (v) => named(holey(2, { 1: 'b' }), { n: v }), 1],
     ['a sparse array: a named key changes', (v) => named(holey(1000, { 999: 1 }), { n: v }), 1],
     ['a nested array: a named key changes', (v) => ({ rows: [[named([1], { n: v })]] }), 1],
     ['an array in a Map: a named key changes', (v) => new Map([['k', named([1], { n: v })]]), 1],
