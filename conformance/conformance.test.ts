@@ -174,8 +174,21 @@ const failedTry = (): [Map<unknown, unknown>, Map<unknown, unknown>] => {
   const b2 = { n: 2 }
   return [new Map<unknown, unknown>([[a1, 'p'], [{ n: 2 }, a1]]), new Map<unknown, unknown>([[b2, b2], [{ n: 1 }, 'p']])]
 }
+// The same for two Sets. a's first member P = { u: a1, w: 0 } is tried
+// against b's first, R = { u: b2, w: b2 }, and fails on u, the pair (a1, b2).
+// P then matches b's second, S = { u: { n: 1 }, w: 0 }. Then a's second
+// member Q = { u: { n: 2 }, w: a1 } is tried against R, and its w is the
+// pair (a1, b2) again. A try that left its pairs behind would vouch for that
+// pair now, as one already begun, and match Q with R.
+const failedSetTry = (): [Set<unknown>, Set<unknown>] => {
+  const a1 = { n: 1 }
+  const b2 = { n: 2 }
+  return [new Set<unknown>([{ u: a1, w: 0 }, { u: { n: 2 }, w: a1 }]), new Set<unknown>([{ u: b2, w: b2 }, { u: { n: 1 }, w: 0 }])]
+}
 const oracleCases: [string, unknown, unknown, boolean][] = [
   ['a Map: a failed try at a match leaves no trace', ...failedTry(), false],
+  ['a Set: a failed try at a match leaves no trace', ...failedSetTry(), false],
+  ['a Map: a missing key is not a key whose value is undefined', new Map([['x', undefined]]), new Map([['y', undefined]]), false],
   ['primitives: NaN is NaN', NaN, NaN, true],
   ['primitives: -0 is not 0', -0, 0, false],
   ['primitives: 1 is not "1"', 1, '1', false],
