@@ -412,17 +412,26 @@ function assertPlainInit(init: unknown): void {
 // array's keys lists its index keys first, a string for each, and V8 takes
 // its fast path (the enum cache) only for an object that holds no items. A
 // listing costs about 150 to 300 ns for the call and 15 ns an item, and about
-// 80 ns an item past the 16000 or so index strings V8 keeps cached, so a big
-// array costs several times its items to list. For the cut-off alone (round
-// 1's numbers), listing the new side alone costs 3.2 to 3.7 times the items:
-// 8 numbers 0.07 to 0.25 us, 64 numbers 0.38 to 1.21 us, 1000 numbers 5.4 to
-// 18.3 us; listing both sides about 6 times (0.40, 2.1 and 33 us). A walk
-// lists only once it has said the same (see LATER), so the price falls on a
-// settle that says the same, and on a settle that changes the fold only for
-// the new side's arrays of FLAT items or fewer before the change, after a
-// settle that said the same. On a whole settle of a real reduce (the source
-// write, the commit, the clone and the cut-off), the medians of three passes
-// of the code before named keys were seen (e1ccdb7) against this code, one
+// 80 ns an item past the 16000 or so index strings V8 keeps cached. So the
+// cut-off alone, on a settle that says the same, costs this many times what
+// it cost before named keys were seen (e1ccdb7), listing the new side alone,
+// and in brackets both sides, as on the first such settle after an emit
+// (lane 17's second review, three passes, one tree per process): 8 numbers
+// 5.2 (9.4), 64 numbers 3.6 (6.0), 1000 numbers 3.9 (7.5); past the cached
+// index strings, 20000 numbers 12.9 (20.7) and 200000 numbers 9.1 (20.3:
+// 15 to 28 ms where the code before took 1.6 to 2.6, and 31 to 41 ms on both
+// sides where it took 1.4 to 3.1); 100 rows [i, i + 1] 4.5 (8.1), 150000
+// rows [i, [i], [i]] 6.4 (10.2), and 100000 rows { id, n }, whose rows are
+// not arrays, 2.0 (2.4). Round 1 measured 3.2 to 3.7, and about 6 on both
+// sides, on arrays of 8 to 1000 numbers. A walk lists only once it has said
+// the same (see LATER), so the price falls on a settle that says the same,
+// and on a settle that changes the fold only for the new side's arrays of
+// FLAT items or fewer before the change, after a settle that said the same,
+// or, while the old way is on (see LATER), for both sides of each array
+// before the change, on at most 16 updates in a row. On a whole settle of a
+// real reduce (the source write, the commit, the clone and the cut-off), the
+// medians of three passes of the code before named keys were seen (e1ccdb7)
+// against this code, one
 // tree per process, with an A/A copy of this code that read within 0.15 of
 // it, and within 0.4 on the writes that take turns (lane 17's second round,
 // bench.ts in its scratch; the box swings two to three times):
@@ -439,14 +448,24 @@ function assertPlainInit(init: unknown): void {
 //   shapes (the medians of the passes), on either walk: an array of 999999
 //   numbers, one value past the budget, so compared by the noted walk, 0.99
 //   (passes 0.97 to 1.35; 49 to 66 ms against 49 to 90); a fold past the
-//   budget that holds 200000 numbers or 50000 rows [i, [i]], 1.07 to 1.09. Round 1, which listed in place: 1.05 to 1.81, 1.77
-//   on the 50000 rows past the budget, and 3.7 to 4.3 on arrays of 20000 to
-//   999999 numbers.
+//   budget that holds 200000 numbers or 50000 rows [i, [i]], 1.07 to 1.09.
+//   Round 1, which listed in place: 1.05 to 1.81, 1.77 on the 50000 rows past
+//   the budget, and 3.7 to 4.3 on arrays of 20000 to 999999 numbers. While
+//   the old way is on, such a settle pays round 1's price, for at most 16
+//   updates in a row (see LATER).
 // - writes that take turns between a settle that says the same and one that
 //   changes the fold: the one that changes it lists nothing and publishes a
 //   clone no walk listed, so the next lists both sides: a pair costs 1.36
 //   times at 1000 numbers, 1.66 on 100 rows [i, i + 1], 2.53 at 200000
-//   numbers (15 to 16 ms against 39 to 46) and 1.09 on 100000 rows { id, n }.
+//   numbers (15 to 16 ms against 39 to 46) and 1.09 on 100000 rows { id, n };
+//   on many small arrays, 1.55 on 150000 rows [i, [i], [i]] (482 to 651 ms
+//   against 864 to 892) and 1.70 on 50000 rows [i, [i]] past the budget (109
+//   to 113 ms against 185 to 188; lane 17's second review). The settle that
+//   says the same right after an emit must list both sides, so it puts off
+//   every array, small ones too (see LATER): that is what lets an update
+//   that changes the fold right after an emit list nothing. On many small
+//   arrays it makes a pair cost 1.08 to 1.28 times round 1's code, which
+//   listed them in place.
 // A refusal of named keys would cost the same: to refuse one, the cut-off
 // must find it, on every settle, since a fold can add one on any update.
 //
@@ -491,8 +510,8 @@ function assertPlainInit(init: unknown): void {
 // values), the walk notes it and compares it once: 5.6 to 8.4 ms. The same for
 // a string that is an array's item or named key, a Map's key or value, or a
 // Set's member (a small Map that 20000 rows share, holding one such string:
-// 2.0 s to 6.3 ms), also where a Map's first key or a Set's first member is
-// an object, so that the two are compared side by side (see mapOrder): 20000
+// 2.0 s to 6.3 ms), also where a Map or a Set is compared side by side, from
+// its first object key or member on (see mapOrder): 20000
 // rows that share Map [[{ k }, 0], ['body', a string of a million
 // characters]] took 1.9 to 2.0 s a whole settle while mapOrder did not count
 // it (lane 17's first review), and take 32 to 46 ms (2000 rows: 300 ms to 4
@@ -526,7 +545,11 @@ function assertPlainInit(init: unknown): void {
 // - objects of 17 values and rows a level deeper: 4.3 to 4.6; chains of
 //   one-slot arrays, nearly every object noted: 12 to 16. Round 8 measured
 //   the chains at 17 to 24 times at four million values and 21 to 24 at eight
-//   (8 to 10 s).
+//   (8 to 10 s). Seeing named keys adds the listing of the new clone's arrays
+//   on a settle that says the same (see The named keys' price): 20000 chains
+//   of 30 one-slot arrays past the budget, 1.08 to 1.18 times the code before
+//   named keys were seen (1.04 to 1.28 s a whole settle against 0.94 to 1.09,
+//   the medians of three passes; lane 17's second review).
 // A whole unchanged settle, where structuredClone takes most of the time:
 // review 7's four rows 0.62 to 0.85 times round 7's code (round 9: 0.60 to
 // 0.98) and 1.03 to 1.37 times the old code; rows that hold two objects 0.97
@@ -685,11 +708,12 @@ const named = { plain: false, saw: false, later: false, both: false }
 // published clone is not known to hold no named key), and otherwise, when
 // only the new side is, each of more than FLAT items. So a walk that finds a
 // change lists no array then, or only the small arrays of the new side before
-// the change. Before, it listed every array it matched before the change, and
-// both sides of each on every settle after an emit: a fold that changes v
-// after an array of 200000 numbers paid about 4 times the code before named
-// keys were seen, and so did one after an array of 999999 numbers, one value
-// past the budget, which the noted walk compares. A small array is listed in
+// the change, unless the old way is on (see the last point below). Before, it
+// listed every array it matched before the change, and both sides of each on
+// every settle after an emit: a fold that changes v after an array of 200000
+// numbers paid about 4 times the code before named keys were seen, and so
+// did one after an array of 999999 numbers, one value past the budget, which
+// the noted walk compares. A small array is listed in
 // place when only the new side is, as before: its listing is cheap, and
 // putting them all off cost a settle that says the same 3 to 33 in a hundred
 // more on 150000 rows of [i, [i], [i]] and 3 to 17 on 100 rows of [i, i + 1]
@@ -730,15 +754,23 @@ const named = { plain: false, saw: false, later: false, both: false }
 //   fold, and helps only an update that says the same. Without the second
 //   end, a fold whose named keys left and that then changed on every update
 //   never said the same, so it kept the old way for good: an array of 200000
-//   numbers before v cost 73 to 84 ms an update against 12 to 16 (lane 17's
-//   second review); now it pays that on 16 updates. A walk that says the
-//   same and meets a named key starts the count again. When 16 updates in a
-//   row end the old way, a fold that keeps its named keys pays the two walks
+//   numbers before v cost 73 to 84 ms an update against 12 to 16 on a fold
+//   that never held one (lane 17's second review, at load 5 to 9). Now it
+//   pays that on 16 updates, then 8.6 to 10.1 ms, where the code before this
+//   end (e1c38bf) took 37 to 43 (7.4 to 8.7 on the fold that never held
+//   one), and a fold that keeps its named key and changes on every update
+//   8.2 to 9.9 ms, where that code took 32 to 43 (three passes, one tree per
+//   process, at load 3). A walk that says the same and meets a named key
+//   starts the count again, so writes that take turns on a fold that keeps
+//   one never run it out: the same four listings a pair (0.94 to 1.25 times
+//   that code, within the box's swing). When 16 updates in a row
+//   end the old way, a fold that keeps its named keys pays the two walks
 //   again on its next update that says the same: at most once in 17 updates.
 // What it costs: three entries on a list for each array a walk puts off,
 // cleared at the end of the walk. A walk that says the same lists what it
 // listed before, and a fold whose arrays hold named keys pays the put-off
-// walk and the old way once, on the settle that finds them.
+// walk and the old way once, on the settle that finds them, and again after
+// each 16 updates in a row that change the fold.
 // The list holds three entries for each array: the first clone's array, the
 // second's, and how many items they hold.
 const later: unknown[] = []
@@ -1473,10 +1505,10 @@ function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number
 // double the work at every level of nested Maps. The entries from n on are
 // compared here for the first time, so the first walk counts a long string
 // among their keys and values here, as mapEq counts it among the first n
-// (see FIRST): a Map whose first key is an object comes straight here, and
-// with its long strings uncounted, 20000 rows that shared one
-// Map [[{ k }, 0], ['body', a string of a million characters]] cost about 2 s
-// a settle, since the Map was never noted.
+// (see FIRST): a Map comes here at its first object key (straight away when
+// that is its first key), and with its long strings uncounted, 20000 rows
+// that shared one Map [[{ k }, 0], ['body', a string of a million
+// characters]] cost about 2 s a settle, since the Map was never noted.
 function mapOrder(
   a: Map<unknown, unknown>,
   b: Map<unknown, unknown>,
