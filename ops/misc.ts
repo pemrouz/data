@@ -397,18 +397,20 @@ function assertPlainInit(init: unknown): void {
 // array's keys lists its index keys first, a string for each, and V8 takes
 // its fast path (the enum cache) only for an object that holds no items. So
 // on an unchanged fold each array costs a listing as well as its items, about
-// 150 to 300 ns for the call and 15 ns an item: 6.5 to 8 times the items
-// alone for the cut-off (8 numbers 0.07 to 0.44 us, 64 numbers 0.43 to 2.8
-// us, 1000 numbers 7.3 to 54 us, 100 rows [i, i + 1] 7.7 to 60 us, with both
-// sides listed). A settle clones the fold, which costs more than its items,
-// so on a whole unchanged settle of a real reduce (the source write, the
-// clone and the cut-off), once the published clone's listing is skipped (see
-// namedEq), it costs 1.07 times the code before at 8 numbers (2.9 to 3.1 us),
-// 1.2 at 64 (4.9 to 5.9 us), 1.56 on 100 rows [i, i + 1] (38 to 59 us), and
-// 1.75 at 1000 numbers (39 to 69 us); listing both sides, 1.18, 1.75, 2.16
-// and 1.75. A changed fold pays about nothing more: the walk stops at the
-// change before it lists the arrays after it (the same as before within the
-// noise, 0.78 to 1.09). Rows of plain objects in one array pay one listing.
+// 150 to 300 ns for the call and 15 ns an item. For the cut-off alone, with
+// the published clone's listing skipped (see namedEq), that is 3.2 to 3.7
+// times the items alone: 8 numbers 0.07 to 0.25 us, 64 numbers 0.38 to 1.21
+// us, 1000 numbers 5.4 to 18.3 us (listing both sides: 0.40, 2.1 and 33 us,
+// 6 times; 100 rows [i, i + 1] 7.7 to 60 us). A settle clones the fold,
+// which costs more than its items, so on a whole unchanged settle of a real
+// reduce (the source write, the clone and the cut-off) it costs 1.07 times
+// the code before at 8 numbers (2.9 to 3.1 us), 1.2 at 64 (4.9 to 5.9 us),
+// 1.56 on 100 rows [i, i + 1] (38 to 59 us), and about 1.3 to 1.75 at 1000
+// numbers (39 to 69 us; this one swung most between passes). Listing both
+// sides it was 1.18, 1.75, 2.16 and 1.75. A changed fold pays about nothing
+// more: the walk stops at the change before it lists the arrays after it
+// (the same as before within the noise, 0.78 to 1.09). Rows of plain objects
+// in one array pay one listing.
 // A refusal of named keys would cost the same: to refuse one, the cut-off
 // must find it, on every settle, since a fold can add one on any update.
 //
