@@ -1412,6 +1412,17 @@ test('reduce 3-arg: an accumulator nested 24 levels deep, with a hole or an obje
     const ms = performance.now() - t0
     ok(ms < 100, `nested ${name}: an unchanged settle took ${ms.toFixed(1)} ms`)
     same(seen.length, 0, 'the same value: silent')
+    // Each level is compared once, so the bottom is compared once: its keys
+    // are listed once in each clone. The time alone no longer shows a level
+    // compared twice: once a level counts more than 256 values, the first
+    // walk notes it (see FIRST), and meets it the second time by a lookup,
+    // so the doubling stops a few levels up and the walk never reaches the
+    // budget. The bottom, below those levels, still shows it: with each level
+    // compared twice (holeyEq or mapOrder comparing again the items or the
+    // values before the hole or the object key), it is listed 64 times, not 2.
+    const n = listings((o) => (Object.hasOwn(o, 'l') ? 'bottom' : undefined), () => src.write('a', ['tag'], 2))
+    same(seen.length, 0, 'the same value again: silent')
+    same(n.bottom, 2, `nested ${name}: the bottom compared once, so listed once in each clone`)
     src.write('a', ['share'], false) // only the sharing at the bottom changed
     same(seen.length, 0, `nested ${name}: each level compared once, by its paths: silent`)
   }
