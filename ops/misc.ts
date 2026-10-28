@@ -284,7 +284,9 @@ function assertPlainInit(init: unknown): void {
 //   shows up, only the items are compared, by every() and forEach(): they
 //   step over a hole about three times faster than an index loop does, but
 //   they still step over every slot, so a sparse array costs about its
-//   length, not its items. Then, once the items matched, its named keys
+//   length, not its items (one item at index 100 million: about 11 s a
+//   settle that says the same, as before lane 17; its third review). Then,
+//   once the items matched, its named keys
 //   (h.total = 3, h["01"]), which structuredClone keeps and value() shows,
 //   by Object.keys (see namedEq): that costs more than the items do, on an
 //   unchanged fold (see What it costs);
@@ -448,6 +450,10 @@ function assertPlainInit(init: unknown): void {
 //   a Map of 100000 rows that each hold a 2-item array; and past the cached
 //   index strings, 2.58 at 20000 numbers, 2.53 at 200000 (8.3 to 10.5 ms
 //   against 20.7 to 26.7) and 2.43 at 999999 (38 to 41 ms against 93 to 100).
+//   Those are the medians of round 2's passes. The listing's price swings with
+//   the box: across lane 17's A/Bs these three run 2.2 to 3.0 times on a
+//   quiet box (load under 3), and up to about 5 times under load (the third
+//   review, at load 2 to 2.4: 2.5 to 5.4 on 999999 numbers).
 //   The first settle, and the first after an emit, list both sides.
 // - a settle that changes the fold after its arrays: 0.95 to 1.11 on thirteen
 //   shapes (the medians of the passes), on either walk: an array of 999999
@@ -481,9 +487,9 @@ function assertPlainInit(init: unknown): void {
 // that counts just under BUDGET never gives up, so it pays that on every
 // settle; that is now mostly a fold of about a million values of its own,
 // which costs that much to compare anyway (an array of 999999 numbers pays
-// more on a settle that says the same: its listing, 93 to 100 ms a whole
-// settle against 38 to 41 before named keys were seen; see The named keys'
-// price). A fold that counts more gives up,
+// more on a settle that says the same: its listing, about 2.2 to 3.0 times a
+// whole settle on a quiet box, 93 to 100 ms against 38 to 41 in round 2's
+// passes; see The named keys' price). A fold that counts more gives up,
 // and the reduce remembers it (see sameClone): it pays the first walk once in
 // 17 to 1025 settles, not on each, but once it is back under the budget it
 // pays the noted walk until the next retry. Linked tasks no longer give up:
@@ -493,13 +499,24 @@ function assertPlainInit(init: unknown): void {
 // settles of 28 and 60 tasks, since its noted walk ran there after a give-up:
 // over 1100 settles BIG_PARTS cost 1.1 to 2.7 times as much (lane 17's third
 // review). So the reduce takes the road that notes every part from their
-// second settle (see ROADS): whole settles of 28 and 60 tasks, median 0.09 to
-// 0.27 ms against the code before's 0.09 to 0.22 (on BIG_PARTS alone, 0.56 to
-// 2.0), the slowest 7 to 13 ms (before, 68 to 108, its retries), and 1100 in a
-// row 127 to 370 ms against 593 to 830 (on BIG_PARTS alone, 693 to 2408); 23
-// tasks 0.25 ms a whole settle, against 57 to 62 before and 1.8 to 2.5 on
-// BIG_PARTS alone (round 4's ab4.log, three passes, one tree per process,
-// load 1.2 to 2.8). The cyclic Map of 10000
+// second settle (see ROADS): 1100 whole settles in a row of 28 and 60 tasks,
+// median 0.09 to 0.30 ms against the code before's 0.08 to 0.32 (on
+// BIG_PARTS alone, 0.55 to 2.6), the slowest 6 to 15 ms (before, 68 to 129,
+// its retries), and 129 to 429 ms in all against 522 to 1213 (on BIG_PARTS
+// alone, 688 to 3077); 23 tasks 0.25 to 0.29 ms a whole settle, against 57 to
+// 77 before and 1.9 to 2.9 on BIG_PARTS alone (round 4's ab4-r4final.log,
+// three passes, one tree per process, load 1.2 to 4). Through fero, the event
+// loop's busy time for one write to
+// a field the fold does not read (performance.eventLoopUtilization, which no
+// timer floors, with the reduce's view held: since V4-82 fero releases a view
+// nothing holds, so round 1's probe, which dropped it and timed two timer
+// ticks, saw the cut-off only until the collector ran), the median of 60
+// writes: 23 tasks 0.75 to 0.83 ms (the code before 45 to 53 on every write,
+// BIG_PARTS alone 1.4 to 1.5), 28 and 60 tasks 0.64 to 0.90 (the code before
+// 0.64 to 0.93 and 55 to 86 ms on its retries, writes 1, 18 and 51; BIG_PARTS
+// alone 1.35 to 2.72); at most 7 to 15 ms on any write, and 51 to 77 ms over
+// the 60 (the code before 250 to 280, BIG_PARTS alone 97 to 196; round 4's
+// ft4/run2.log, three passes, load 1.1 to 1.4). The cyclic Map of 10000
 // numbers cost 47 ms on a settle that tries the first walk and 0.6 ms on the
 // others (measured before the note; the note does not change a cycle).
 // What the note costs a fold that shares nothing: nothing while it notes
