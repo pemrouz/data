@@ -696,7 +696,6 @@ test('reduce 3-arg: an array accumulator that grows by push re-emits', () => {
 // it emitted nothing, and value() kept the old key. conformScalar hears only
 // what the view emits, so the check is against a fresh fold, through the
 // replay oracle (which compares named keys).
-const NAMED_KEYS_SKIP = 'the cut-off does not compare named keys on an array yet (lane 17, step 3)'
 test('reduce 3-arg: a named key on an array accumulator: the replay oracle sees a change to it alone', () => {
   const rt = new Runtime()
   const src = new SourceNode<{ n: number }>(rt, { a: { n: 1 }, b: { n: 2 } })
@@ -1618,9 +1617,11 @@ test('reduce 3-arg: an accumulator deeper than the stack still follows its chang
 })
 
 // A small fold with no cycle, less than DEEP (100) levels deep, is answered by
-// the first walk, which keeps no note: it compares what every path reads, as
-// util.isDeepStrictEqual does. So a change only in which objects it shares is
-// silent, and value() keeps the old sharing until the next real change. This
+// the first walk, which compares what every path reads, as
+// util.isDeepStrictEqual does, and notes only a part whose compare counted
+// more than 256 values (see FIRST). So a change only in which small objects
+// it shares is silent, and value() keeps the old sharing until the next real
+// change. This
 // pins the cheap path: the noted second walk would see the split (the shared
 // object holds an object that holds an object, so it is not small), and costs
 // more. The shared
@@ -2030,14 +2031,16 @@ test('reduce 3-arg: on the first walk, a noted part that splits into equal copie
 })
 
 // A Map of tasks, where each task links the two tasks it needs (task i needs
-// tasks i-1 and i-2). It has no cycle and is under 100 levels deep, but the
-// first walk keeps no note, so it meets a task once for each path to it, and
-// the paths grow like 1.6 to the power of the number of tasks. Without the
-// budget, an unchanged settle of these 34 tasks took about 11 s here (the old
-// cut-off never looked inside a Map). With it, the first walk stops after a
-// million counted values, 0.1 to 0.2 s here, and the noted walk meets each
-// task once. The bound leaves five to ten times that, for a box that swings
-// two to three times.
+// tasks i-1 and i-2). It has no cycle and is under 100 levels deep, and the
+// paths to a task grow like 1.6 to the power of the number of tasks. Without
+// the budget and the first walk's note, an unchanged settle of these 34 tasks
+// took about 11 s here (the old cut-off never looked inside a Map). With the
+// budget alone, the first walk stopped after a million counted values, 0.1 to
+// 0.2 s here, and the noted walk met each task once. Now the first walk notes
+// a task once comparing it has counted more than 256 values (see FIRST) and
+// meets it again by a lookup, so it ends without giving up: 1.5 to 3 ms here.
+// The bound holds on either road, with five to ten times the slower one for a
+// box that swings two to three times.
 test('reduce 3-arg: a Map of tasks that link the tasks they need settles in bounded time', () => {
   const N = 34
   const rt = new Runtime()
