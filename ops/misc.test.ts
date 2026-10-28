@@ -2230,6 +2230,8 @@ test('reduce 3-arg: on the first walk, a noted part that splits into equal copie
 // 0.2 s here, and the noted walk met each task once. Now the first walk notes
 // a task once comparing it has counted more than 256 values (see FIRST) and
 // meets it again by a lookup, so it ends without giving up: 1.5 to 3 ms here.
+// From the second settle on, the reduce keeps the road where the first walk
+// notes every part and compares each task once (see ROADS): about 0.1 ms.
 // The bound holds on either road, with five to ten times the slower one for a
 // box that swings two to three times.
 test('reduce 3-arg: a Map of tasks that link the tasks they need settles in bounded time', () => {
@@ -2260,6 +2262,183 @@ test('reduce 3-arg: a Map of tasks that link the tasks they need settles in boun
   src.write('t3', ['done'], true)
   same(seen.length, 1, 're-emits')
   ok((tasks.value() as Map<string, any>).get('t4').deps[0].done === true)
+})
+
+// The first walk takes one of two roads (see ROADS in misc.ts). On BIG_PARTS,
+// where each reduce starts, it notes a part once its compare has counted more
+// than 256 values. On linked tasks a lookup cuts most compares short, so it
+// notes few tasks and compares most again on each path to them: about 2950
+// task compares a settle on 60 tasks. That first settle counts more than 4096
+// values and meets a noted task again, so the second settle tries EVERY_PART,
+// where the first walk notes every part it found the same and compares each
+// task once (listed once in each clone: 120). That costs less, so the reduce
+// keeps it, and 1024 first walks later, on settle 1027, it tries BIG_PARTS
+// again, finds it dearer and keeps EVERY_PART. By count: a settle on
+// BIG_PARTS lists the tasks more than 1000 times. The code before this rule
+// listed them that often on every settle.
+const linked = (n: number) => {
+  const m = new Map<string, any>()
+  for (let i = 0; i < n; i++) m.set('t' + i, { id: 't' + i, done: false, deps: [i - 1, i - 2].filter((j) => j >= 0).map((j) => m.get('t' + j)) })
+  return m
+}
+const isTask = (o: object) => (Object.hasOwn(o, 'deps') ? 'task' : undefined)
+test('reduce 3-arg: linked tasks: the first walk tries noting every part, keeps that road while it costs less, and tries the other again after 1024 first walks', () => {
+  const m = linked(60)
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const acc = reduce(src, () => m, (o: any) => o, () => m)
+  const seen = nexts(acc)
+  const listed: number[] = []
+  for (let i = 1; i <= 1030; i++) listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
+  same(seen.length, 0, 'the same tasks: silent')
+  same(listed.flatMap((n, i) => (n > 1000 ? [i + 1] : [])), [1, 1027], 'the settles on BIG_PARTS: the first, and the try 1024 first walks after settle 2')
+  same(listed.filter((n) => n <= 1000), Array(1028).fill(120), 'every other settle, on EVERY_PART: each task listed once in each clone')
+  m.get('t3').done = true
+  src.write('a', ['t'], 0)
+  same(seen.length, 1, 'a change re-emits on EVERY_PART')
+  ok((acc.value() as Map<string, any>).get('t5').deps[1].done === true, 'value() is the new fold')
+})
+
+// The tries go both ways, so a fold whose shape changes finds the cheaper
+// road again. Here the tasks give way, on settle 3, to 500 rows { id, n }
+// that share nothing: EVERY_PART notes each row (two writes in its note),
+// which BIG_PARTS does not. The try on settle 1027 finds BIG_PARTS cheaper
+// (1500 values against 1500 and 500 noted pairs), and the reduce keeps it:
+// no write in a note on the settles after. A walk on BIG_PARTS that meets no
+// noted object again leaves nothing to try EVERY_PART by, so it never tries
+// again.
+test('reduce 3-arg: a fold whose shape changes finds the cheaper road again at the next try', () => {
+  let fold: unknown = linked(60)
+  const rows = new Map(Array.from({ length: 500 }, (_, i) => [i, { id: i, n: i }]))
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const set = Map.prototype.set
+  let writes = 0
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    if (this.size > 0 || typeof k === 'object') writes++
+    return set.call(this, k, v)
+  }
+  const noted: number[] = []
+  try {
+    for (let i = 1; i <= 1030; i++) {
+      if (i === 3) fold = rows
+      writes = 0
+      src.write('a', ['t'], i)
+      noted.push(writes)
+    }
+  } finally {
+    Map.prototype.set = set
+  }
+  same(seen.length, 1, 'the change of shape re-emits, and the rest is silent')
+  same(noted.slice(3, 1026), Array(1023).fill(1000), 'settles 4 to 1026, on EVERY_PART: each row noted, two writes')
+  same(noted.slice(1026), [0, 0, 0, 0], 'the try on settle 1027, on BIG_PARTS, costs less: kept, and nothing noted')
+})
+
+// A fold whose first walk never meets a noted object again never tries
+// EVERY_PART: rows that share nothing note nothing on any settle. Nor does a
+// fold that counts 4096 values or fewer (TRY_FROM): 16 linked tasks count 2973
+// on BIG_PARTS and keep to it, though they share; 20 count 4221 and try
+// EVERY_PART on their second settle. And a fold that shares one big part
+// among rows that share nothing tries EVERY_PART once, which notes every row
+// (2004 pairs, 4008 writes in its note, where BIG_PARTS notes 4), finds it
+// dearer and keeps BIG_PARTS for the next 1024 first walks. A walk's cost is
+// the pairs of objects it compares, plus two (NOTE_W) for each pair it notes:
+// here EVERY_PART saves 14 compares of one array of 200 numbers, though by
+// values that is 2800, against 2000 more pairs noted. When the part many paths
+// share is an array of 20 objects of two keys, each path saves EVERY_PART 21
+// compares: on 100 paths it saves 2079, less than its 2020 more noted pairs
+// weigh (4040), and BIG_PARTS is kept; on 250 it saves 5229, more, and
+// EVERY_PART is kept. A noted pair that weighed one would keep EVERY_PART on
+// 100 paths, and one that weighed three would keep BIG_PARTS on 250.
+test('reduce 3-arg: only a fold that counts more than 4096 values and meets a noted part again tries noting every part, and keeps the road that costs less', () => {
+  const set = Map.prototype.set
+  const writesPerSettle = (fold: unknown, settles: number): number[] => {
+    const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+    const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+    let writes = 0
+    Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+      if (typeof k === 'object') writes++
+      return set.call(this, k, v)
+    }
+    const out: number[] = []
+    try {
+      for (let i = 1; i <= settles; i++) {
+        writes = 0
+        src.write('a', ['t'], i)
+        out.push(writes)
+      }
+    } finally {
+      Map.prototype.set = set
+    }
+    same(seen.length, 0, 'the same value: silent')
+    return out
+  }
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  same(writesPerSettle(new Map(nums(2000).map((i) => [i, { id: i, n: i }])), 5), [0, 0, 0, 0, 0], 'a Map of 2000 rows: nothing noted')
+  same(writesPerSettle(nums(20000).map((i) => ({ id: i, n: i })), 5), [0, 0, 0, 0, 0], '20000 rows: nothing noted')
+  // A settle on EVERY_PART notes every task, so it writes more in its note
+  // than the first settle, on BIG_PARTS.
+  const roads = (n: number) => {
+    const w = writesPerSettle(linked(n), 4)
+    return w.map((x) => (x === w[0] ? 'BIG_PARTS' : x > w[0] ? 'EVERY_PART' : '?'))
+  }
+  same(roads(16), ['BIG_PARTS', 'BIG_PARTS', 'BIG_PARTS', 'BIG_PARTS'], '16 linked tasks keep to BIG_PARTS')
+  same(roads(20), ['BIG_PARTS', 'EVERY_PART', 'EVERY_PART', 'EVERY_PART'], '20 linked tasks try EVERY_PART on the second settle, and keep it')
+  const body = { body: 'x'.repeat(100_000) }
+  const part = nums(200)
+  const shared = { rows: nums(2000).map((i) => ({ id: i, body })), paths: nums(15).map(() => part) }
+  same(writesPerSettle(shared, 6), [8, 4008, 8, 8, 8, 8], 'one shared body: EVERY_PART tried once, dearer, BIG_PARTS kept')
+  const objects = nums(20).map((i) => ({ a: i, b: i }))
+  const sharedObjects = (paths: number) => ({ rows: nums(2000).map((i) => ({ id: i, body })), paths: nums(paths).map(() => objects) })
+  same(writesPerSettle(sharedObjects(100), 4), [8, 4048, 8, 8], '100 paths to 20 objects: EVERY_PART dearer, BIG_PARTS kept')
+  same(writesPerSettle(sharedObjects(250), 4), [8, 4048, 4048, 4048], '250 paths to 20 objects: EVERY_PART cheaper, kept')
+})
+
+// On EVERY_PART the first walk notes small parts too, so a change in which
+// small parts are shared, with no change in what any path reads, re-emits
+// there; on BIG_PARTS it is silent (see the small fold above, compared by its
+// paths). Both are allowed: the cut-off may emit an unchanged fold. Here two
+// of 60 linked tasks share one { tag } object, and then get equal copies.
+test('reduce 3-arg: on EVERY_PART a change only in which small parts are shared re-emits', () => {
+  const m = linked(60)
+  const tag = { tag: 'x' }
+  m.get('t10').tag = tag
+  m.get('t20').tag = tag
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const acc = reduce(src, () => m, (o: any) => o, () => m)
+  const seen = nexts(acc)
+  src.write('a', ['t'], 1) // BIG_PARTS
+  src.write('a', ['t'], 2) // the try: EVERY_PART, kept
+  same(seen.length, 0, 'the same tasks: silent')
+  m.get('t20').tag = { tag: 'x' } // an equal copy: only the sharing changes
+  src.write('a', ['t'], 3)
+  same(seen.length, 1, 'the split re-emits on EVERY_PART')
+  const v = acc.value() as Map<string, any>
+  ok(v.get('t10').tag !== v.get('t20').tag, 'value() shows the copies')
+})
+
+// A first walk that gives up sends the reduce back to BIG_PARTS (see ROADS),
+// as V4-73's memory starts: the noted walk for the next 16 settles, and the
+// retry after them is on BIG_PARTS, which then tries EVERY_PART again. Here
+// bulk, a typed array of 1000001 bytes, joins 60 linked tasks on settle 3 (an
+// emit), the first walk on EVERY_PART gives up on it on settle 4, and bulk
+// leaves on settle 5 (an emit). The noted walk runs on settles 5 to 20, the
+// retry on settle 21 is on BIG_PARTS, and settle 22 tries EVERY_PART and
+// keeps it. A road kept through the give-up would retry on EVERY_PART on
+// settle 21, and list the tasks 120 times there.
+test('reduce 3-arg: a first walk that gives up sends the reduce back to BIG_PARTS', () => {
+  const bulk = new Uint8Array(1_000_001)
+  const fold: any = { tasks: linked(60) }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const listed: number[] = []
+  for (let i = 1; i <= 23; i++) {
+    if (i === 3) fold.bulk = bulk
+    if (i === 5) delete fold.bulk
+    listed.push(listings(isTask, () => src.write('a', ['t'], i)).task ?? 0)
+  }
+  same(seen.length, 2, 'bulk comes and goes: two emits')
+  same(listed.flatMap((n, i) => (n > 1000 ? [i + 1] : [])), [1, 21], 'on BIG_PARTS: the first settle, and the retry after the give-up on settle 4 and the 16 noted walks after it')
+  same(listed.slice(21), [120, 120], 'then the try of EVERY_PART, kept')
 })
 
 // A reduce remembers a first walk that gave up: the next 16 settles start
