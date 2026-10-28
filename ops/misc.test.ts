@@ -778,22 +778,29 @@ test('reduce 3-arg: a holey array as long as its keys re-emits when its named ke
   same(0 in (acc.value() as any), false, 'the hole is kept')
 })
 
-// The first settle puts off the listings (see LATER). An array of more than
-// 256 items, below the top, is noted once its items match, before its named
-// keys are compared; the listings then find named keys on both sides, and the
-// fold is compared again the old way. That walk must start with no note: met
-// by the first walk's note, the array would count as the same, and a change
-// to its named key on this settle alone would be hidden.
-test('reduce 3-arg: an array of 300 items re-emits when its named key changes on the first settle', () => {
+// The first settle puts off the listings (see LATER), then finds named keys
+// on both sides, and compares the fold again the old way. The settle that
+// does that must answer by the old way's walk, and that walk must start with
+// no note. An array of more than 256 items, below the top, is noted by the
+// first walk once its items match, before its named keys are compared: met
+// by that note, the array would count as the same. And on a fold compared as
+// a graph (past the budget, or cyclic), the noted walk puts off its listings
+// too: answering by the walk that put them off would hide the change. Either
+// way a change to a named key on this one settle would be hidden; on the
+// settles after it the reduce walks the old way from the start.
+test('reduce 3-arg: an array re-emits when its named key changes on the first settle, on any fold', () => {
   const nums = Array.from({ length: 300 }, (_, i) => i)
-  const rt = new Runtime()
-  const src = new SourceNode<any>(rt, { a: { v: 0 } })
-  const build = (r: any) => ({ body: Object.assign([...nums], { n: r.v }) })
-  const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0 }))
-  const seen = nexts(acc)
-  src.write('a', ['v'], 1) // the first settle
-  same(seen.length, 1, 'the named key changes on the first settle: re-emits')
-  same((acc.value() as any).body.n, 1)
+  const folds: [string, (top: any) => any][] = [['by its paths', (top) => top], ...graphFolds]
+  for (const [fold, wrap] of folds) {
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { v: 0 } })
+    const build = (r: any) => wrap({ body: Object.assign([...nums], { n: r.v }) })
+    const acc = reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0 }))
+    const seen = nexts(acc)
+    src.write('a', ['v'], 1) // the first settle
+    same(seen.length, 1, `${fold}: the named key changes on the first settle: re-emits`)
+    same((acc.value() as any).body.n, 1)
+  }
 })
 
 // The same, kind by kind, on a fold compared by its paths and on the two
@@ -922,6 +929,34 @@ test('reduce 3-arg: the first walk lists arrays only once it has said the same, 
   for (const [what, field, value, listed, emits] of smallSteps) {
     const n = listings((o) => (Array.isArray(o) && o.length === 2 && o[0] === 1 ? 'arr' : undefined), () => src2.write('a', [field], value))
     same(seen2.length, emits, `${what}: emits`)
+    same(n.arr ?? 0, listed, `${what}: listed ${listed} times`)
+  }
+})
+
+// The noted walk puts off its listings too (see LATER). Here bulk, a typed
+// array of 1000001 bytes, makes the first walk give up as it enters it, so
+// the fold is compared by the noted walk: on the settle that gives up, and
+// on the 16 after it. An array of 300 numbers sits before v, as in the test
+// above: an update that changes the fold lists nothing, and one that does not
+// lists both sides, then the new side alone. Before, the noted walk listed in
+// place: a fold that changes v after an array of 999999 numbers, one value
+// past the budget, paid about 4 times the code before named keys were seen.
+test('reduce 3-arg: past the budget, the noted walk also lists arrays only once it has said the same', () => {
+  const bulk = new Uint8Array(1_000_001)
+  const arr = Array.from({ length: 300 }, (_, i) => i)
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { v: 0 } })
+  const seen = nexts(reduce(src, (_o: any, r: any) => ({ bulk, arr, v: r.v }), (o: any) => o, () => ({ bulk, arr, v: 0 })))
+  const steps: [string, string, number, number, number][] = [
+    ['the first walk gives up, the noted walk finds the change: nothing listed', 'v', 1, 0, 1],
+    ['the noted walk finds the change: nothing listed', 'v', 2, 0, 2],
+    ['the same: both sides', 'tag', 1, 2, 2],
+    ['the same: the new side alone', 'tag', 2, 1, 2],
+    ['the fold changes: nothing listed', 'v', 3, 0, 3],
+  ]
+  for (const [what, field, value, listed, emits] of steps) {
+    const n = listings((o) => (Array.isArray(o) && o.length === 300 ? 'arr' : undefined), () => src.write('a', [field], value))
+    same(seen.length, emits, `${what}: emits`)
     same(n.arr ?? 0, listed, `${what}: listed ${listed} times`)
   }
 })
