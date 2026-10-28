@@ -1852,6 +1852,30 @@ test('reduce 3-arg: the first walk notes a part that counts more than 256 values
   }
 })
 
+// The first walk counts an array's named keys as values too (see BUDGET), so
+// an array of no items and 257 named keys counts more than 256 values, and
+// the first walk notes it: 100 rows that share it compare it once, and its
+// keys are listed once in each clone (both, since an array with a named key
+// keeps the published side from being skipped, see namedEq). One of 256
+// named keys is not noted, so it is compared on each path. With the named
+// keys uncounted, both would be compared on each path, and a fold of many
+// rows that share an array of many named keys would list them on every path,
+// with no bound but the walk's other counts.
+test('reduce 3-arg: the first walk counts an array\'s named keys, so one of more than 256 that many rows share is compared once', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  for (const [keys, listed] of [[256, 200], [257, 2]]) {
+    const part = Object.assign([], Object.fromEntries(nums(keys).map((i) => ['n' + i, i])))
+    const build = () => ({ rows: nums(100).map(() => part) })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { a: { n: 0 } })
+    const seen = nexts(reduce(src, () => build(), (o: any) => o, () => build()))
+    src.write('a', ['tag'], 0) // warm
+    const n = listings((o) => (Array.isArray(o) && Object.hasOwn(o, 'n0') ? 'part' : undefined), () => src.write('a', ['tag'], 1))
+    same(seen.length, 0, `${keys} named keys: the same value: silent`)
+    same(n.part, listed, `an array of ${keys} named keys on 100 paths: its keys listed ${listed} times`)
+  }
+})
+
 // A primitive string longer than 64 characters counts one more value for each
 // 64 of its characters, on the first walk: comparing it costs its length,
 // and a clone keeps the object that holds it shared. So an object that holds
