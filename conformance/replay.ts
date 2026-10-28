@@ -174,12 +174,14 @@ export class ReplaySink<T> {
 // the two values read the same on every path, through any cycle. When it
 // says "not the same", it has found two primitives, two kinds or two key sets
 // that differ along a path from the top, or a Map or a Set with no one-to-one
-// match. On data with no cycle, and its clones, it agrees with
+// match. On clones of data with no cycle it agrees with
 // util.isDeepStrictEqual (which this file cannot import: the site runs it in
-// a browser), except that it does not compare symbol keys. On a cycle it
-// goes by paths, as said above: a ring of one node equals a ring of two equal
-// nodes, since every path through them reads the same, where
-// util.isDeepStrictEqual says they differ.
+// a browser). On other data with no cycle it parts from it in three places,
+// none of which a clone keeps: it does not compare symbol keys, a RegExp's
+// lastIndex, or an AggregateError's errors (which are not an own enumerable
+// key). On a cycle it goes by paths, as said above: a ring of one node equals
+// a ring of two equal nodes, since every path through them reads the same,
+// where util.isDeepStrictEqual says they differ.
 //
 // Why it ends: a comparison adds its pair to the set when it begins, and
 // that pair stays there while it is open (a failed try takes out only the
