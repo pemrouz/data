@@ -410,27 +410,43 @@ function assertPlainInit(init: unknown): void {
 // The named keys' price. Seeing an array's named keys takes Object.keys of
 // the array, and no cheaper way exists in JavaScript: every listing of an
 // array's keys lists its index keys first, a string for each, and V8 takes
-// its fast path (the enum cache) only for an object that holds no items. So
-// on an unchanged fold each array costs a listing as well as its items, about
-// 150 to 300 ns for the call and 15 ns an item, and about 80 ns an item past
-// the 16000 or so index strings V8 keeps cached. For the cut-off alone, with
-// the published clone's listing skipped (see namedEq), that is 3.2 to 3.7
-// times the items alone: 8 numbers 0.07 to 0.25 us, 64 numbers 0.38 to 1.21
-// us, 1000 numbers 5.4 to 18.3 us (listing both sides: 0.40, 2.1 and 33 us,
-// 6 times; 100 rows [i, i + 1] 7.7 to 60 us; an array of 20000 Dates 1.1 to
-// 4.4 ms, of 100000 plain rows 12.5 to 27 ms, a Map of 100000 rows that each
-// hold a 2-item array 40 to 77 ms). A settle clones the fold, which costs
-// more than its items, so on a whole unchanged settle of a real reduce (the
-// source write, the clone and the cut-off) it costs 1.05 times the code
-// before at 8 numbers (3.7 to 3.9 us), 1.24 at 64 (5.9 to 7.3 us), 1.35 at
-// 1000 (48 to 65 us) and 1.36 on 100 rows [i, i + 1] (67 to 91 us), the
-// medians of five passes against an A/A copy that read the same within 0.1;
-// listing both sides, 1.18, 1.75, 1.75 and 2.16. Rows of 150000 [i, [i],
-// [i]] (450000 arrays) take about 1.3 times as long on a whole settle (233 to
-// 307 ms), and chains of 30 one-slot arrays about 1.2 times (318 to 381 ms).
-// A changed fold pays about nothing more: the walk stops at the change before
-// it lists the arrays after it (0.94 to 1.04, and 1.22 at 64 numbers). Rows
-// of plain objects in one array pay one listing (0.92).
+// its fast path (the enum cache) only for an object that holds no items. A
+// listing costs about 150 to 300 ns for the call and 15 ns an item, and about
+// 80 ns an item past the 16000 or so index strings V8 keeps cached, so a big
+// array costs several times its items to list. For the cut-off alone (round
+// 1's numbers), listing the new side alone costs 3.2 to 3.7 times the items:
+// 8 numbers 0.07 to 0.25 us, 64 numbers 0.38 to 1.21 us, 1000 numbers 5.4 to
+// 18.3 us; listing both sides about 6 times (0.40, 2.1 and 33 us). A walk
+// lists only once it has said the same (see LATER), so the price falls on a
+// settle that says the same, and on a settle that changes the fold only for
+// the new side's arrays of FLAT items or fewer before the change, after a
+// settle that said the same. On a whole settle of a real reduce (the source
+// write, the commit, the clone and the cut-off), the medians of three passes
+// of the code before named keys were seen (e1ccdb7) against this code, one
+// tree per process, with an A/A copy of this code that read within 0.15 of
+// it, and within 0.4 on the writes that take turns (lane 17's second round,
+// bench.ts in its scratch; the box swings two to three times):
+// - a settle that says the same, which lists the new side alone: 1.19 times
+//   at 8 numbers (2.8 to 4.0 us against 3.2 to 4.8), 1.33 at 64, 1.37 at
+//   1000 (39 to 54 us against 54 to 74), 1.47 on 100 rows [i, i + 1], 1.10 on
+//   100 rows { id, n } in an array, 1.31 on 150000 rows [i, [i], [i]] (228 to
+//   238 ms against 294 to 359), 1.10 to 1.12 on 100000 rows { id, n } and on
+//   a Map of 100000 rows that each hold a 2-item array; and past the cached
+//   index strings, 2.58 at 20000 numbers, 2.53 at 200000 (8.3 to 10.5 ms
+//   against 20.7 to 26.7) and 2.43 at 999999 (38 to 41 ms against 93 to 100).
+//   The first settle, and the first after an emit, list both sides.
+// - a settle that changes the fold after its arrays: 0.95 to 1.11 on thirteen
+//   shapes (the medians of the passes), on either walk: an array of 999999
+//   numbers, one value past the budget, so compared by the noted walk, 0.99
+//   (passes 0.97 to 1.35; 49 to 66 ms against 49 to 90); a fold past the
+//   budget that holds 200000 numbers or 50000 rows [i, [i]], 1.07 to 1.09. Round 1, which listed in place: 1.05 to 1.81, 1.77
+//   on the 50000 rows past the budget, and 3.7 to 4.3 on arrays of 20000 to
+//   999999 numbers.
+// - writes that take turns between a settle that says the same and one that
+//   changes the fold: the one that changes it lists nothing and publishes a
+//   clone no walk listed, so the next lists both sides: a pair costs 1.36
+//   times at 1000 numbers, 1.66 on 100 rows [i, i + 1], 2.53 at 200000
+//   numbers (15 to 16 ms against 39 to 46) and 1.09 on 100000 rows { id, n }.
 // A refusal of named keys would cost the same: to refuse one, the cut-off
 // must find it, on every settle, since a fold can add one on any update.
 //
@@ -440,7 +456,10 @@ function assertPlainInit(init: unknown): void {
 // parts of NOTE_AT values or fewer, not by repeats of a bigger part. A fold
 // that counts just under BUDGET never gives up, so it pays that on every
 // settle; that is now mostly a fold of about a million values of its own,
-// which costs that much to compare anyway. A fold that counts more gives up,
+// which costs that much to compare anyway (an array of 999999 numbers pays
+// more on a settle that says the same: its listing, 93 to 100 ms a whole
+// settle against 38 to 41 before named keys were seen; see The named keys'
+// price). A fold that counts more gives up,
 // and the reduce remembers it (see sameClone): it pays the first walk once in
 // 17 to 1025 settles, not on each, but once it is back under the budget it
 // pays the noted walk until the next retry. Linked tasks no longer give up:
