@@ -1895,11 +1895,20 @@ test('reduce 3-arg: an object that holds a long string counts its length, so the
   // The same for a small Map whose key or value is the long string, and a
   // small Set whose member is: each is noted, so its entries are looked up once
   // in all, not once for each path (counted by has calls with the key 'body',
-  // or with the long string).
+  // or with the long string). A Map whose first key is an object, or a Set
+  // whose first member is, is compared side by side (mapOrder, setOrder), and
+  // the string that comes after the object counts there too: has is called
+  // once with that object, not once for each path. Before, 20000 rows that
+  // shared the first of those Maps, with a string of a million characters,
+  // cost about 2 s a settle.
+  const firstKey = (k: unknown) => typeof k === 'object' && k !== null && Object.hasOwn(k, 'k')
   const docs: [string, () => unknown, (k: unknown) => boolean][] = [
     ['a Map whose value is the string', () => new Map([['body', long]]), (k) => k === 'body'],
     ['a Map whose key is the string', () => new Map([[long, 1]]), (k) => typeof k === 'string' && k.length === long.length],
     ['a Set whose member is the string', () => new Set([long]), (k) => typeof k === 'string' && k.length === long.length],
+    ['a Map whose object key comes first, then the string as a value', () => new Map<unknown, unknown>([[{ k: 1 }, 0], ['body', long]]), firstKey],
+    ['a Map whose object key comes first, then the string as a key', () => new Map<unknown, unknown>([[{ k: 1 }, 0], [long, 1]]), firstKey],
+    ['a Set whose object member comes first, then the string', () => new Set<unknown>([{ k: 1 }, long]), firstKey],
   ]
   for (const [what, mk, counts] of docs) {
     const doc = mk()

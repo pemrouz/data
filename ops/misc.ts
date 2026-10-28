@@ -1311,7 +1311,13 @@ function mapEq(a: Map<unknown, unknown>, b: Map<unknown, unknown>, depth: number
 // entries of a by key already. Each of those keys is a primitive (b has it),
 // so the same entry sits at the same place in b exactly when the keys there
 // are the same, and its value is not compared again: comparing it again would
-// double the work at every level of nested Maps.
+// double the work at every level of nested Maps. The entries from n on are
+// compared here for the first time, so the first walk counts a long string
+// among their keys and values here, as mapEq counts it among the first n
+// (see FIRST): a Map whose first key is an object comes straight here, and
+// with its long strings uncounted, 20000 rows that shared one
+// Map [[{ k }, 0], ['body', a string of a million characters]] cost about 2 s
+// a settle, since the Map was never noted.
 function mapOrder(
   a: Map<unknown, unknown>,
   b: Map<unknown, unknown>,
@@ -1325,28 +1331,43 @@ function mapOrder(
     const [l, w] = ib.next().value!
     if (i++ < n) {
       if (!Object.is(k, l)) return false
-    } else if (!(Object.is(k, l) || deepEq(k, l, depth, seen)) || !(Object.is(v, w) || deepEq(v, w, depth, seen)))
-      return false
+      continue
+    }
+    if (Object.is(k, l)) {
+      if (typeof k === 'string' && k.length > LONG && seen === null) longString(k)
+    } else if (!deepEq(k, l, depth, seen)) return false
+    if (Object.is(v, w)) {
+      if (typeof v === 'string' && v.length > LONG && seen === null) longString(v)
+    } else if (!deepEq(v, w, depth, seen)) return false
   }
   return true
 }
 
 function setEq(a: Set<unknown>, b: Set<unknown>, depth: number, seen: Seen | null): boolean {
   if (a.size !== b.size) return false
+  let n = 0
   for (const v of a) {
-    if (!b.has(v)) return typeof v === 'object' && v !== null && setOrder(a, b, depth, seen)
+    if (!b.has(v)) return typeof v === 'object' && v !== null && setOrder(a, b, n, depth, seen)
     if (typeof v === 'string' && v.length > LONG && seen === null) longString(v)
+    n++
   }
   return true
 }
 
-// Two Sets of the same size, side by side. The members setEq found in b
-// already are primitives, so comparing them again costs one Object.is each.
-function setOrder(a: Set<unknown>, b: Set<unknown>, depth: number, seen: Seen | null): boolean {
+// Two Sets of the same size, side by side. The first n members of a, which
+// setEq found in b already, are primitives, so comparing them again costs one
+// Object.is each, and setEq counted their long strings. The members from n on
+// are compared here for the first time, so the first walk counts a long
+// string among them here (see FIRST), as mapOrder does.
+function setOrder(a: Set<unknown>, b: Set<unknown>, n: number, depth: number, seen: Seen | null): boolean {
   const ib = b.values()
+  let i = 0
   for (const x of a) {
     const y = ib.next().value
-    if (!Object.is(x, y) && !deepEq(x, y, depth, seen)) return false
+    if (Object.is(x, y)) {
+      if (i >= n && typeof x === 'string' && x.length > LONG && seen === null) longString(x)
+    } else if (!deepEq(x, y, depth, seen)) return false
+    i++
   }
   return true
 }
