@@ -372,7 +372,11 @@ function assertPlainInit(init: unknown): void {
 // is two Maps, each with one entry for every pair it notes. An object that
 // holds two objects is not small, so a fold of 16.8 million rows that each
 // hold two objects reaches it. Then the cut-off counts the fold as changed,
-// so it never stops the view.
+// so it never stops the view. Named keys walk the fold further than items do:
+// arrays whose named keys link back up the fold (a parent link) make a cycle,
+// so such a fold is compared as a graph once its first walk gives up at DEEP,
+// and a chain of arrays linked by named keys deeper than the stack (about 1300
+// on the second walk) counts as changed on every settle.
 //
 // In short: the cut-off may emit an unchanged fold, and the only changes it
 // does not emit are which objects of NOTE_AT values or fewer a fold compared
@@ -656,9 +660,15 @@ const LAST_WAIT = 1024
 //   fold once the first walk has given up, from the top;
 // - when it says the same, the two clones are the same graph with the same
 //   contents, except which small objects are shared (see deepEq), so every
-//   path through them reads the same, and the first walk would say the same
-//   too. So starting with the noted walk never hides a change the first walk
-//   would emit. It may emit what the first walk would not: a change only in
+//   path through them reads the same. So starting with the noted walk never
+//   hides a change in what any path reads. The first walk can emit one change
+//   it may not see: a change only in which objects are shared, among those
+//   the first walk notes and the second calls small, which is an object that
+//   holds a long string (see FIRST: it counts more than NOTE_AT on the first
+//   walk, and may be flat on the second). That is a change only in which
+//   small objects are shared, which the cut-off may miss on a fold compared as
+//   a graph (see deepEq); the next retry emits it, if nothing has since. The
+//   noted walk may emit what the first walk would not: a change only in
 //   which objects that are not small are shared, or a RangeError where the
 //   note outgrows a Map. Both are emits, the allowed direction;
 // - a fold that never gave up never starts with the noted walk, and one that
@@ -921,7 +931,8 @@ function holeyEq(a: unknown[], b: unknown[], from: number, depth: number, seen: 
 // sameClone). That trusts the published clone not to change, as the cut-off
 // always has: it is what the reduce handed out, and the cut-off compares the
 // next clone with it. A reader that writes a named key into value() is not
-// seen. The first walk counts each
+// seen. The reduce changes its published clone only in settle, after an
+// emit, which starts the listing again, and in its constructor. The first walk counts each
 // named key against BUDGET as a value; the index keys it lists are the items
 // it counted already. The second walk tells an array's kind by its items (see
 // FLAT), but a named key can hold an object, even one that leads back to the
@@ -1000,7 +1011,12 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 // - comparing a small object walks into one flat object at most, and
 //   comparing a flat object into no object. So comparing a small object again
 //   costs at most 2 objects and 2 * FLAT values: about twice what a flat
-//   object costs, and the walk has never noted a flat object.
+//   object costs, and the walk has never noted a flat object. One exception:
+//   an array is told by its items, and its named keys can hold objects. The
+//   first time the walk compares an array with named keys, it walks them, and
+//   notes the array before it does (see namedEq), so after that it meets it
+//   by a lookup: comparing a small object again then costs, at most, also a
+//   lookup for each array among its 2 objects.
 // - an object on a cycle holds the next object of the cycle, which holds the
 //   one after it, so it is not small: the walk notes every object on a cycle,
 //   and it still ends. It goes into each noted object once, and below one it
@@ -1008,11 +1024,12 @@ function metBefore(a: object, b: object, seen: Seen | null): boolean | undefined
 //   both clones at once, so when a is small and b is not, it stops within
 //   those two levels too, at a difference.)
 // - an object that holds a small object that is not flat is not small
-//   itself. So only the top and the objects the walk notes, which it goes
-//   into once each, lead to a small object that is not flat. Each of their
-//   values (an item, a key's value, a Map's key or value, a member) leads the
-//   walk to at most 2 objects and 2 * FLAT values, which it compares again on
-//   each path to them unless it kept them (see keep).
+//   itself (an array with named keys aside, as above: it is noted the first
+//   time it is compared). So only the top and the objects the walk notes,
+//   which it goes into once each, lead to a small object that is not flat.
+//   Each of their values (an item, a key's value, a Map's key or value, a
+//   member) leads the walk to at most 2 objects and 2 * FLAT values, which it
+//   compares again on each path to them unless it kept them (see keep).
 // - when the walk says the same, each pair it compared holds the same values
 //   in the same places (any difference makes the whole answer false). So two
 //   objects it paired hold as many values, and an object in the same places,
@@ -1052,7 +1069,12 @@ const PLAIN = -1
 //   same, since any difference makes the whole walk say no at once;
 // - comparing the pair again would say the same again. Comparing a small
 //   pair writes no note (a small object is never noted, and the walk asks a
-//   alone). It reads the note only for the two objects of the pair and the
+//   alone), except, the first time, for an array among its objects that has
+//   named keys (see namedEq): that note pairs the array with its partner on
+//   this same path, so comparing the pair again would meet it and say the
+//   same. (More simply: every pair a hit counts as the same is one whose
+//   comparison began in this walk, and the walk says the same only when every
+//   comparison it began said the same.) It reads the note only for the two objects of the pair and the
 //   flat objects they hold. The first clone's are never noted. One of the
 //   second clone's is noted only with a partner that is not small, and a
 //   small object never reads the same as one that is not (that one holds
