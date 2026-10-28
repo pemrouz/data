@@ -943,9 +943,13 @@ test('reduce 3-arg: the first walk lists arrays only once it has said the same, 
 // that says the same and meets it starts the count again, and once 16 updates
 // in a row have ended the old way, the next that says the same pays the two
 // walks again (the put-off listings find the named key, the old way follows).
+// Last, a fold whose named key changes on both sides: the walk that put off
+// its listings says the same, the old way follows and finds the change, an
+// emit. That walk set the count too, so the next update that changes the fold
+// lists both sides, the old way.
 test('reduce 3-arg: the old way ends after 16 updates in a row that change the fold', () => {
   const base = Array.from({ length: 300 }, (_, i) => i)
-  const build = (r: any) => ({ arr: r.named ? Object.assign([...base], { total: 1 }) : base, v: r.v })
+  const build = (r: any) => ({ arr: r.named ? Object.assign([...base], { total: r.total ?? 1 }) : base, v: r.v })
   const run = (fold: string, steps: [string, string, unknown, number, number][]) => {
     const src = new SourceNode<any>(new Runtime(), { a: { v: 0, named: true } })
     const seen = nexts(reduce(src, (_o: any, r: any) => build(r), (o: any) => o, () => build({ v: 0, named: true })))
@@ -975,6 +979,10 @@ test('reduce 3-arg: the old way ends after 16 updates in a row that change the f
     ['the 17th change in a row: the old way has ended, nothing listed', 'v', 27, 0, 27],
     ['the same: the put-off listings find the named key, the old way follows', 'tag', 3, 4, 27],
     ['the same: the old way alone', 'tag', 4, 2, 27],
+  ])
+  run('the named key changes', [
+    ['it changes on both sides: the put-off listings find it, the old way follows and emits', 'total', 2, 4, 1],
+    ['the fold changes: the old way lists both, on the count that emit set', 'v', 1, 2, 2],
   ])
 })
 
