@@ -213,6 +213,8 @@ const oracleCases: [string, unknown, unknown, boolean][] = [
   ['a Map: object keys swap their values', new Map<unknown, unknown>([[{ k: 1 }, 'a'], [{ k: 2 }, 'b']]), new Map<unknown, unknown>([[{ k: 1 }, 'b'], [{ k: 2 }, 'a']]), false],
   ['a Map: an object key differs', new Map<unknown, unknown>([[{ k: 1 }, 'a']]), new Map<unknown, unknown>([[{ k: 3 }, 'a']]), false],
   ['a Map: alike object keys, one shared, match by value', new Map<unknown, unknown>([[ka, 'x'], [{ id: 1 }, 'y']]), new Map<unknown, unknown>([[ka, 'y'], [{ id: 1 }, 'x']]), true],
+  ['a Map: two equal object keys with other values, in another order', new Map<unknown, unknown>([[{ k: 1 }, 'a'], [{ k: 1 }, 'b']]), new Map<unknown, unknown>([[{ k: 1 }, 'b'], [{ k: 1 }, 'a']]), true],
+  ['a Map: two equal object keys, one value differs', new Map<unknown, unknown>([[{ k: 1 }, 'a'], [{ k: 1 }, 'b']]), new Map<unknown, unknown>([[{ k: 1 }, 'a'], [{ k: 1 }, 'a']]), false],
   ['a Map: a primitive key and an object key', new Map<unknown, unknown>([['p', 1], [{ k: 1 }, 2]]), new Map<unknown, unknown>([['p', 1], [{ k: 1 }, 3]]), false],
   ['a Map: an object value differs', new Map([['x', { n: 1 }]]), new Map([['x', { n: 2 }]]), false],
   ['a Set: the same members in another order', new Set([1, 2]), new Set([2, 1]), true],
