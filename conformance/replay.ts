@@ -177,10 +177,10 @@ export class ReplaySink<T> {
 // match. Against util.isDeepStrictEqual (which this file cannot import: the
 // site runs it in a browser), on data with no cycle, it agrees on the pairs
 // tested (8000 random plain pairs and 8000 richer ones, and the reviews'
-// edge cases), and parts from it in these places. On clones too: a
-// Float32Array or a Float64Array that holds NaNs of two bit patterns is the
-// same here, since it compares items by Object.is, where node compares their
-// bytes in strict mode. On data that is not a clone, also: it does not
+// edge cases), and parts from it in these places. On clones too: a float
+// typed array (a Float16Array, a Float32Array or a Float64Array) that holds
+// NaNs of two bit patterns is the same here, since it compares items by
+// Object.is, where node compares their bytes in strict mode. On data that is not a clone, also: it does not
 // compare symbol keys, a RegExp's lastIndex, or an AggregateError's errors
 // (which are not an own enumerable key); two WeakRefs to one object differ
 // here (a WeakRef matches only itself), where node says the same; and a host
