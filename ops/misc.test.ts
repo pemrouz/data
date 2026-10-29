@@ -2744,6 +2744,97 @@ test('reduce 3-arg: a measure of BIG_PARTS stops where EVERY_PART stops, at a pa
   same(noted.slice(1025), [2509, ...Array(34).fill(4)], 'settle 1026 measures both roads up to t2: BIG_PARTS cheaper, kept')
 })
 
+// The mirror of the test above: a MERGE. t1 and t2 start as two equal copies
+// of T; settle 1026 gives t2 the very object t1 holds, so the new clone has
+// one object on two paths where the published one had two. That goes through
+// metAgain's miss branch (a new `a` whose `b` is noted with another partner),
+// where the split went through its memo branch. The measure must stop there
+// too: BIG_PARTS cheaper up to t2, taken, 4 writes a settle after. A measure
+// that walks on (the miss branch's stop dropped) keeps EVERY_PART at 1050.
+// (The seventh skeptic's probe a6, added at the merge.)
+test('reduce 3-arg: a measure of BIG_PARTS stops where EVERY_PART stops, at a part shared differently: the merge', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const T = { tag: 'x' }
+  const objects = nums(20).map((i) => ({ a: i, b: i }))
+  let fold: unknown = linked(60)
+  const next: any = { rows: nums(500).map((i) => ({ id: i, n: i })), t1: T, t2: { tag: 'x' }, paths: nums(100).map(() => objects) }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const set = Map.prototype.set
+  let writes = 0
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    if (typeof k === 'object') writes++
+    return set.call(this, k, v)
+  }
+  const noted: number[] = []
+  try {
+    for (let i = 1; i <= 1060; i++) {
+      if (i === 3) fold = next
+      if (i === 1026) next.t2 = next.t1
+      writes = 0
+      src.write('a', ['t'], i)
+      noted.push(writes)
+    }
+  } finally {
+    Map.prototype.set = set
+  }
+  same(seen.length, 2, 'the change of shape and the merge re-emit, the rest is silent')
+  same(noted.slice(3, 1025), Array(1022).fill(1050), 'settles 4 to 1025, on EVERY_PART (t1 and t2 each noted)')
+  same(noted.slice(1025), [2509, ...Array(34).fill(4)], 'settle 1026 measures both roads up to t2: BIG_PARTS cheaper, kept')
+})
+
+// A measure of BIG_PARTS stops where BIG_PARTS would give up by depth, also
+// when the depth below a part it meets again comes through a part it met
+// again inside it (a memo hit) or through a part BIG_PARTS notes (a hit on a
+// big part). Here 60 linked tasks give way, on settle 3, to 500 rows that
+// share nothing (BIG_PARTS cheaper by count) and one small part P met again
+// at depth 99 or 100: P = { q: Q } with Q = [[1]] met inside it (height 2,
+// through the memo), or P = { b: B } with B an array of 300 numbers (height
+// 1, through a hit). Either way P's height carries BIG_PARTS past DEEP, so
+// the measure on settle 1026 says BIG_PARTS gives up: EVERY_PART kept, 1204
+// writes a settle before and after. A measure that forgets the height below
+// a hit takes BIG_PARTS, whose next walk gives up, and the noted walk follows
+// at about 200 writes a settle. (The seventh skeptic's probe a3, added at the
+// merge.)
+test('reduce 3-arg: a measure of BIG_PARTS keeps the height below a part met again through a memo hit or a big part', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const nest = (v: unknown, k: number) => { for (let i = 0; i < k; i++) v = { x: v }; return v }
+  const run = (next: unknown): number[] => {
+    let fold: unknown = linked(60)
+    const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+    const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+    const set = Map.prototype.set
+    let writes = 0
+    Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+      if (typeof k === 'object') writes++
+      return set.call(this, k, v)
+    }
+    const w: number[] = []
+    try {
+      for (let i = 1; i <= 1060; i++) {
+        if (i === 3) fold = next
+        writes = 0
+        src.write('a', ['t'], i)
+        w.push(writes)
+      }
+    } finally {
+      Map.prototype.set = set
+    }
+    same(seen.length, 1, 'the change of shape re-emits, the rest is silent')
+    return w
+  }
+  const Q = [[1]]
+  const P1 = { q: Q }
+  const memo = run({ q: Q, p: P1, rows: nums(500).map((i) => ({ id: i, n: i })), deep: nest(P1, 98) })
+  same(memo.slice(1023, 1027), [1204, 1204, 2715, 1204], 'memo hit: the measure on settle 1026 sees BIG_PARTS give up by depth: EVERY_PART kept')
+  same([...new Set(memo.slice(1026))], [1204], 'and every settle after stays on EVERY_PART')
+  const B = nums(300)
+  const P2 = { b: B }
+  const hit = run({ b: B, p: P2, rows: nums(500).map((i) => ({ id: i, n: i })), deep: nest(P2, 99) })
+  same(hit.slice(1023, 1027), [1204, 1204, 2711, 1204], 'big-part hit: the measure on settle 1026 sees BIG_PARTS give up by depth: EVERY_PART kept')
+  same([...new Set(hit.slice(1026))], [1204], 'and every settle after stays on EVERY_PART')
+})
+
 // A measure's hits are BIG_PARTS's own: a part it keeps in memo, met again,
 // is no hit, since BIG_PARTS would compare it again. Here 60 linked tasks give
 // way, on settle 3, to 2000 rows that share nothing and 100 paths to one
