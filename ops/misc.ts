@@ -1105,8 +1105,9 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   every update changing it, no update after the first above 11 to 14 ms
 //   against a median of 3.4 to 3.7, and 4.2 to 4.5 s over 1100 updates
 //   against the cut's 5.1 to 6.0; with 450000 numbers in front, no update
-//   after the first above 47 to 50 ms against a median of 21 to 23, and 24.8
-//   to 27.2 s against the cut's 22.4 to 33.0 (round 6: 64 stalls of about 100
+//   after the first above two to three times the median (47 to 79 ms in four
+//   passes, the median 21 to 27), and 24.8 to 31.0 s in five passes against the
+//   cut's 22.4 to 33.0 (round 6: 64 stalls of about 100
 //   to 140 ms, 27.0 to 38.4 s), and with a typed array of them 6.8 to 7.0 s
 //   against 7.7 to 8.9; on a fold kept on EVERY_PART that grew to 1000 linked
 //   tasks, 3.3 to 3.4 ms against a median of 2.6 to 2.7; on 28 and 60 linked
