@@ -1093,7 +1093,26 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   walk on the road kept cost, by count, and one pair more, and about that
 //   walk again by time (see above): once in 1025 first walks after a measure
 //   on a settle that changed nothing, once in 17 after one that changed the
-//   fold;
+//   fold. The measure alone against the walk kept, on the same two clones
+//   (lane 17's round 7, mrep.ts, two passes): 0.86 to 1.27 times at the
+//   median on 2000 rows that share one plain object of 250 keys next to 60
+//   linked tasks, with or without 450000 numbers in front, in an array or a
+//   typed array, or with an array of 250 strings in the object's place
+//   (walked as BIG_PARTS, under round 6's cap by values: 1.4 to 32 times),
+//   0.09 to 0.45 on 60 to 1000 linked tasks, where it stops early, and 0.5 to
+//   0.8 on rows that share one { body }, kept on BIG_PARTS. Whole settles
+//   (ab7.log, two passes, one tree per process, load 2 to 3.6): on that fold,
+//   every update changing it, no update after the first above 11 to 14 ms
+//   against a median of 3.4 to 3.7, and 4.2 to 4.5 s over 1100 updates
+//   against the cut's 5.1 to 6.0; with 450000 numbers in front, no update
+//   after the first above 47 to 50 ms against a median of 21 to 23, and 24.8
+//   to 27.2 s against the cut's 22.4 to 33.0 (round 6: 64 stalls of about 100
+//   to 140 ms, 27.0 to 38.4 s), and with a typed array of them 6.8 to 7.0 s
+//   against 7.7 to 8.9; on a fold kept on EVERY_PART that grew to 1000 linked
+//   tasks, 3.3 to 3.4 ms against a median of 2.6 to 2.7; on 28 and 60 linked
+//   tasks that change nothing, the first measure in a process costs 0.6 to
+//   1.4 ms, its code's first run, and each later one 0.19 to 0.35 ms (round
+//   6: 0.18 to 0.38);
 // - a settle that changes the fold measures the roads up to the change only:
 //   on a fold whose parts before the change favour one road and those after
 //   it the other, the reduce can keep the road that costs more on the whole
@@ -1101,9 +1120,11 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   after 2000 rows that share one { body }, with a change on the 101st path:
 //   BIG_PARTS where EVERY_PART costs 6140 against 7260);
 // - a measure that takes the reduce to BIG_PARTS on a change early in the
-//   walk keeps it there until the next walk on BIG_PARTS worth measuring
-//   EVERY_PART against: on linked tasks, that is the next one that changes
-//   nothing or changes them late;
+//   walk (a value, or a part shared differently: see AGAIN) keeps it there
+//   until the next walk on BIG_PARTS worth measuring EVERY_PART against: on
+//   linked tasks, that is the next one that changes nothing or changes them
+//   late; a fold whose walks on BIG_PARTS are never worth it stays there, as
+//   a fold that started there would;
 // - a fold whose shape changes so that the road kept costs more pays it until
 //   the next measure, up to 1024 first walks later: EVERY_PART on a fold that
 //   no longer shares costs the cut-off 1.4 to 3.9 times BIG_PARTS (bench-w.ts),
@@ -1139,9 +1160,10 @@ function first(a: unknown, b: unknown, walks: Walks): boolean {
 // The first walk on the other road over the two clones that the walk on the
 // road kept has just compared, stopped once it costs more than that walk did.
 // A measure of BIG_PARTS walks as EVERY_PART does, and counts what BIG_PARTS
-// would (see AGAIN). Its answer is not used, it lists no array, and it leaves
-// the named-key state as that walk left it (see sameClone): it chooses only
-// the road, and when the next measure comes (see ROADS).
+// would (see AGAIN). Its answer is not used, it lists none of the arrays it
+// put off, and it leaves the named-key state as that walk left it (see
+// sameClone): it chooses only the road, and when the next measure comes (see
+// ROADS).
 function measure(a: unknown, b: unknown, walks: Walks, road: number, same: boolean): void {
   const kept = last.cost
   const other = road === EVERY_PART ? BIG_PARTS : EVERY_PART
@@ -1399,13 +1421,17 @@ function metFirst(a: object, b: object, depth: number): boolean | undefined {
 //   at that place too, so the two roads are measured up to the same place, as
 //   on any settle that changes the fold (see ROADS).
 // - its work is the walk kept's: it notes exactly the pairs EVERY_PART notes
-//   (a pair counts a value on either road exactly when it holds one of its
-//   own: an item, a key, an entry or a member), so it compares in full
+//   (a pair counts a value on either road exactly when it counts one of its
+//   own as it is entered: an item, a key, an entry or a member, or a named
+//   key walked the old way; an array whose only content is a named key whose
+//   listing is put off counts none on either road), so it compares in full
 //   exactly the pairs that walk compared in full, up to where it stops, and
 //   makes the same lookups. On top: one more lookup for each that finds a
 //   note, one more write for each pair of NOTE_AT values or fewer it notes,
-//   two array writes for each pair, and no listing (see compare). So by time
-//   it costs about one walk on the road kept, whatever its parts hold.
+//   and two or three array writes for each pair; and it lists none of the
+//   arrays it put off (see compare; walking the old way, it lists in place
+//   the arrays it compares, as the walk kept did). So by time it costs about
+//   one walk on the road kept, whatever its parts hold.
 // - every other walk pays a test of firstNote.memo for each lookup and each
 //   note, and two more arguments for each note.
 function metAgain(a: object, b: object, depth: number): boolean | undefined {

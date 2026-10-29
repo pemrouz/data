@@ -2545,14 +2545,14 @@ test('reduce 3-arg: a measure of BIG_PARTS compares each part once, as EVERY_PAR
   same(t, [5902 + 120, ...[0, 1, 2].flatMap(() => [...Array(16).fill(120), 120 + 22]), ...Array(8).fill(120)], 'EVERY_PART kept from settle 2; the measure of BIG_PARTS stops in the tasks')
 })
 
-// The measure lists no array: its answer is not used, so it needs no
-// listing (see LATER), and a listing costs about 100 ns an index. Here an
+// A measure lists none of the arrays it put off: its answer is not used, so
+// it needs no listing (see LATER), and a listing costs about 100 ns an index. Here an
 // array of 60000 numbers sits next to 60 linked tasks, and no update changes
 // the fold. Settle 1 walks BIG_PARTS, which lists the array in both clones,
 // and measures EVERY_PART, which lists nothing; every later settle lists the
 // new clone's (the published one has no named key), and the measure of
 // BIG_PARTS on settle 1026 lists nothing either.
-test('reduce 3-arg: a measure lists no array', () => {
+test('reduce 3-arg: a measure lists none of the arrays it put off', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const fold = { big: nums(60000), tasks: linked(60) }
   const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
