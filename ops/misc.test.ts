@@ -2572,22 +2572,25 @@ test('reduce 3-arg: a measure lists no array', () => {
 
 // A measure of BIG_PARTS counts, for a part it meets again, the values that
 // comparing it again would count too, so a part whose repeats take it past
-// NOTE_AT is noted, as BIG_PARTS notes it. Here 60 linked tasks give way, on
-// settle 3, to 1000 rows that share one array P of three paths to one array
-// of 100 numbers. BIG_PARTS compares that array three times in P (303
-// values), so it notes P, and the first row and the rows' array, which hold
-// it, and meets P again on each other row: 1012 by count (1006 pairs and 3
-// noted), against EVERY_PART's 3010 (1004 pairs and 1003 noted). So the
-// measure on settle 1026 takes BIG_PARTS, which then writes those 3 notes
-// on each settle: 6 writes. With P's repeats uncounted, P would count 103
-// values and stay unnoted, and the measure would add its 4 pairs on each
-// other row, 5004 in all: EVERY_PART kept.
+// NOTE_AT is noted, as BIG_PARTS notes it, and meeting it again is a hit.
+// Here 60 linked tasks give way, on settle 3, to 2000 rows that share one
+// array P of three paths to one array of 100 numbers. BIG_PARTS compares that
+// array three times in P (303 values), so it notes P, and the first row and
+// the rows' array, which hold it, and meets P again on each other row: 2012
+// by count (2006 pairs and 3 noted), against EVERY_PART's 6010 (2004 pairs
+// and 2003 noted). So the measure on settle 1026 takes BIG_PARTS, which then
+// writes those 3 notes on each settle: 6 writes. That measure met P again
+// and counted more than 4096 values, so the next measure waits 1024 first
+// walks. With P's repeats uncounted, P would count 103 values and stay
+// unnoted, and the measure would add its 4 pairs on each other row, about
+// 10000 in all: EVERY_PART kept. With meeting P again not counted as a hit,
+// settle 1027 would measure EVERY_PART again.
 test('reduce 3-arg: a measure of BIG_PARTS counts the values of a part it meets again, so it notes what BIG_PARTS notes', () => {
   const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
   const part = nums(100)
   const P = [part, part, part]
   let fold: unknown = linked(60)
-  const rows = { rows: nums(1000).map((i) => ({ id: i, p: P })) }
+  const rows = { rows: nums(2000).map((i) => ({ id: i, p: P })) }
   const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
   const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
   const set = Map.prototype.set
@@ -2608,8 +2611,8 @@ test('reduce 3-arg: a measure of BIG_PARTS counts the values of a part it meets 
     Map.prototype.set = set
   }
   same(seen.length, 1, 'the change of shape re-emits, the rest is silent')
-  same(noted.slice(3, 1025), Array(1022).fill(2006), 'settles 4 to 1025, on EVERY_PART: the rows, P, the array and the rows\' array noted')
-  same(noted.slice(1025), [2006 + 3006, 6, 6, 6, 6], 'the measure on settle 1026 finds BIG_PARTS cheaper: kept')
+  same(noted.slice(3, 1025), Array(1022).fill(4006), 'settles 4 to 1025, on EVERY_PART: the rows, P, the array and the rows\' array noted')
+  same(noted.slice(1025), [4006 + 6006, 6, 6, 6, 6], 'the measure on settle 1026 finds BIG_PARTS cheaper: kept, and the next measure waits')
 })
 
 // A measure of BIG_PARTS that meets a part again adds what comparing it
@@ -2659,6 +2662,128 @@ test('reduce 3-arg: a measure of BIG_PARTS stops where BIG_PARTS would give up b
   }
   same(writesPerSettle(40), [400 + 599, 2, 2, 2, 2], 'k = 40: BIG_PARTS walks the chain to depth 100, cheaper: kept')
   same(writesPerSettle(41), [402 + 177, 402, 402, 402, 402], 'k = 41: BIG_PARTS would give up at depth 101: the measure stops, EVERY_PART kept')
+})
+
+// A measure of BIG_PARTS weighs the parts it notes as BIG_PARTS does: NOTE_W
+// each. Here 60 linked tasks give way, on settle 3, to 4 rows that share one
+// array Q of 10 objects { a }, next to an array of 300 numbers. EVERY_PART
+// compares Q once and notes everything: 52 by count (18 pairs and 17 noted,
+// 34 writes a settle). BIG_PARTS compares Q on each row and notes only the
+// array of 300 numbers: 53 (51 pairs and 1 noted). So the measure on settle
+// 1026 keeps EVERY_PART. With that note weighing nothing, BIG_PARTS would
+// seem to cost 51, and the reduce would take it.
+test('reduce 3-arg: a measure of BIG_PARTS weighs each part it notes as BIG_PARTS does', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const Q = nums(10).map((i) => ({ a: i }))
+  let fold: unknown = linked(60)
+  const next = { rows: nums(4).map((i) => ({ id: i, q: Q })), big: nums(300) }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const set = Map.prototype.set
+  let writes = 0
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    if (typeof k === 'object') writes++
+    return set.call(this, k, v)
+  }
+  const noted: number[] = []
+  try {
+    for (let i = 1; i <= 1030; i++) {
+      if (i === 3) fold = next
+      writes = 0
+      src.write('a', ['t'], i)
+      noted.push(writes)
+    }
+  } finally {
+    Map.prototype.set = set
+  }
+  same(seen.length, 1, 'the change of shape re-emits, the rest is silent')
+  same(noted.slice(1024), [34, 34 + 50, 34, 34, 34, 34], 'the measure on settle 1026 finds BIG_PARTS dearer: EVERY_PART kept')
+})
+
+// A measure of BIG_PARTS stops where EVERY_PART stops: at a part met with
+// another partner than before, where the clones share it differently. The
+// walk kept stopped there too, so the two roads are measured up to the same
+// place, as at any change (see the test above on the first change). Here 60
+// linked tasks give way, on settle 3, to 500 rows that share nothing, two
+// paths t1 and t2 to one small object T, and 100 paths to one array of 20
+// objects. Settle 1026 gives t2 an equal copy of T (an emit on EVERY_PART).
+// Up to t2, BIG_PARTS costs less (EVERY_PART notes each row), so the reduce
+// takes it; its walks never meet a noted part again, so it keeps it, as a
+// fold that started there would (BIG_PARTS compares the array of 20 objects
+// on each path, as before this lane). Comparing t2 by its paths, as
+// BIG_PARTS would, the measure walked on and counted the 100 paths too,
+// against EVERY_PART's count up to t2: EVERY_PART kept.
+test('reduce 3-arg: a measure of BIG_PARTS stops where EVERY_PART stops, at a part shared differently', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const T = { tag: 'x' }
+  const objects = nums(20).map((i) => ({ a: i, b: i }))
+  let fold: unknown = linked(60)
+  const next: any = { rows: nums(500).map((i) => ({ id: i, n: i })), t1: T, t2: T, paths: nums(100).map(() => objects) }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const set = Map.prototype.set
+  let writes = 0
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    if (typeof k === 'object') writes++
+    return set.call(this, k, v)
+  }
+  const noted: number[] = []
+  try {
+    for (let i = 1; i <= 1060; i++) {
+      if (i === 3) fold = next
+      if (i === 1026) next.t2 = { tag: 'x' }
+      writes = 0
+      src.write('a', ['t'], i)
+      noted.push(writes)
+    }
+  } finally {
+    Map.prototype.set = set
+  }
+  same(seen.length, 2, 'the change of shape and the split re-emit, the rest is silent')
+  same(noted.slice(3, 1025), Array(1022).fill(1048), 'settles 4 to 1025, on EVERY_PART')
+  same(noted.slice(1025), [2509, ...Array(34).fill(4)], 'settle 1026 measures both roads up to t2: BIG_PARTS cheaper, kept')
+})
+
+// A measure's hits are BIG_PARTS's own: a part it keeps in memo, met again,
+// is no hit, since BIG_PARTS would compare it again. Here 60 linked tasks give
+// way, on settle 3, to 2000 rows that share nothing and 100 paths to one
+// typed array of 200 numbers. The measure on settle 1026 finds BIG_PARTS
+// cheaper (EVERY_PART notes each row) and takes it. That measure met no part
+// BIG_PARTS notes again (the typed array counts 200 values, so BIG_PARTS
+// compares it on each path), so the next measure does not wait (see the test
+// on an early change). On settle 1030 the fold gains two paths to one array
+// of 300 numbers (an emit), so the walk on BIG_PARTS on settle 1031 meets a
+// noted part again, and measures EVERY_PART at once (which stops, dearer).
+// Were each typed array met again a hit, the reduce would wait 1024 first
+// walks. (Round 6's cap by values kept this fold on EVERY_PART.)
+test('reduce 3-arg: a measure of BIG_PARTS counts no hit for a part it would compare again', () => {
+  const nums = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const typed = new Float64Array(200)
+  const X = nums(300)
+  let fold: unknown = linked(60)
+  const next: any = { rows: nums(2000).map((i) => ({ id: i, n: i })), paths: nums(100).map(() => typed) }
+  const src = new SourceNode<any>(new Runtime(), { a: { t: 0 } })
+  const seen = nexts(reduce(src, () => fold, (o: any) => o, () => fold))
+  const set = Map.prototype.set
+  let writes = 0
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    if (typeof k === 'object') writes++
+    return set.call(this, k, v)
+  }
+  const noted: number[] = []
+  try {
+    for (let i = 1; i <= 1040; i++) {
+      if (i === 3) fold = next
+      if (i === 1030) next.bigs = [X, X]
+      writes = 0
+      src.write('a', ['t'], i)
+      noted.push(writes)
+    }
+  } finally {
+    Map.prototype.set = set
+  }
+  same(seen.length, 2, 'the change of shape and the new paths re-emit, the rest is silent')
+  same(noted.slice(1024, 1032), [4006, 4006 + 6007, 4, 4, 4, 0, 8 + 1408, 8], 'settle 1026: BIG_PARTS kept; settle 1031 measures EVERY_PART at once')
 })
 
 // Measures that land on updates that change the fold decide the road too.
