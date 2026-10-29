@@ -663,17 +663,16 @@ const DEEP = 100
 // the cut-off's cost was measured on, every one with no cycle counts less:
 // the biggest, a Map of 300000 numbers or of 100000 { sum, n }, counts 300000.
 const BUDGET = 1_000_000
-// What the first walk has left of the values it may count (only the first
-// walk counts), and what it began with (from): BUDGET, or less on a walk that
-// measures the other road (see ROADS). A field of one object measured a
-// little cheaper to write than a module `let`. And the first walk's road (see
-// ROADS): it notes a pair once comparing it has counted more than `at`
-// values, NOTE_AT or 0; `hits` counts its lookups that met a noted object
-// again, and `objects` what it cost: one for each pair of objects it
-// compared, and NOTE_W for each pair it noted. A first walk that measures the
-// other road gives up once that passes `cap`, which is Infinity on every
-// other walk.
-const budget = { left: 0, from: 0, at: 0, hits: 0, objects: 0, cap: Infinity }
+// What the first walk has left of BUDGET (only the first walk counts). A field
+// of one object measured a little cheaper to write than a module `let`. And
+// the first walk's road (see ROADS): it notes a pair once comparing it has
+// counted more than `at` values, NOTE_AT or 0 (or -1 on a measure of
+// BIG_PARTS, which notes as AGAIN says); `hits` counts its lookups that met a
+// noted object again, and `objects` what it cost: one for each pair of
+// objects it compared, and NOTE_W for each pair it noted. A first walk that
+// measures the other road (see ROADS) gives up once that passes `cap`, which
+// is Infinity on every other walk.
+const budget = { left: 0, at: 0, hits: 0, objects: 0, cap: Infinity }
 const GIVE_UP = Symbol('deepEq: the first walk gives up')
 // FIRST: the first walk's note. A clone keeps a shared object shared, and the
 // first walk, which reads the two clones by their paths, used to meet it once
@@ -743,7 +742,21 @@ const LONG = 1 << LONG_SHIFT
 // The first walk's note (see FIRST): ab maps each noted object of the first
 // clone to its partner in the second, ba the other way. null when the walk
 // has noted nothing yet, which is most walks: then it reads no note at all.
-const firstNote: { ab: Map<object, object> | null; ba: Map<object, object> | null } = { ab: null, ba: null }
+// memo is null too, but on a measure of BIG_PARTS (see AGAIN): for each noted
+// object of NOTE_AT values or fewer, which BIG_PARTS would compare again,
+// what comparing it counted, in one number: its pairs of objects (from bit
+// 16), its values (bits 7 to 15), and how many levels below it the deepest
+// object it met sits (bits 0 to 6).
+const firstNote: { ab: Map<object, object> | null; ba: Map<object, object> | null; memo: Map<object, number> | null } = {
+  ab: null,
+  ba: null,
+  memo: null,
+}
+// On a measure of BIG_PARTS (see AGAIN), at each depth: what the walk had
+// counted (objects) as it began the pair it compares at that depth, and how
+// many levels below that depth the deepest object met there so far sits
+// (height, -1 for none yet).
+const walked = { objects: new Array<number>(DEEP + 2).fill(0), height: new Array<number>(DEEP + 2).fill(-1) }
 // On the second walk, each object of either clone that is not small (see FLAT)
 // and the one object of the other clone it was first compared with: ab for
 // the first clone's objects, ba for the second's. Then the last pair the walk
@@ -955,7 +968,7 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
       walks.stay = 0
       named.saw = false
     }
-    return compare(a, b, false, walks, BIG_PARTS, Infinity, BUDGET)
+    return compare(a, b, false, walks, BIG_PARTS, Infinity, false)
   } catch (e) {
     if (e instanceof RangeError) return false
     throw e
@@ -1012,29 +1025,26 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   against 0.96 to 1.02 (round 5's ab5.log and pair5.log);
 // - on EVERY_PART, after any walk.
 // The measure stops as soon as it has cost more than the walk on the road
-// kept, or has counted more than MEASURE_VALUES (2) times the values that
-// walk counted, or at BUDGET, or on a RangeError: it has not ended, and the
-// road kept stays. If it ends costing less, the reduce takes the other road;
-// a tie keeps the road.
-// Two units, on purpose. Pairs of objects choose the road: by values, a walk
-// that saves repeats of a small array of numbers counted as cheaper while its
-// notes made it dearer (above). Values bound the measure's time: a pair of
-// wide plain objects costs its keys, and pairs do not see that. So with the
-// cap by pairs alone, on 2000 rows that share one plain object of 250 keys
-// (never noted on BIG_PARTS, see FIRST) next to 60 linked tasks, kept on
-// EVERY_PART, the measure of BIG_PARTS compared that object in full on every
-// row before its pairs passed the walk kept: 87 to 99 ms every 17th update,
-// against a median of 3 (lane 17's fifth review). The cap by values never
-// stops a measure of EVERY_PART: on the same two clones it counts no more
-// values than BIG_PARTS, since it compares in full only pairs that BIG_PARTS
-// compares in full too (a pair BIG_PARTS notes holds a value of its own, so
-// EVERY_PART has noted it, or a part that holds it, by the time BIG_PARTS
-// meets it again), and where the clones differ it stops no later than
-// BIG_PARTS. MEASURE_VALUES is 2, not 1: BIG_PARTS counts at least what
-// EVERY_PART counts, so at 1 a fold kept on EVERY_PART would go back only if
-// it shared no part that holds a value; at 2 it goes back while BIG_PARTS's
-// repeats at most double the values, and a measure still costs about two
-// walks on the road kept at most.
+// kept, at BUDGET, deeper than DEEP, or on a RangeError: it has not ended, and
+// the road kept stays. If it ends costing less, the reduce takes the other
+// road; a tie keeps the road. Its count is the other road's own, and by time
+// it costs about one more walk on the road kept, whatever the fold's parts
+// hold:
+// - a measure of EVERY_PART compares in full only pairs that the walk on
+//   BIG_PARTS compared in full too (a pair BIG_PARTS notes holds a value of
+//   its own, so EVERY_PART has noted it, or a part that holds it, by the time
+//   BIG_PARTS meets it again), so it counts no more values, and where the
+//   clones differ it stops no later. On top it makes a lookup for each object
+//   it meets, and the notes its count weighs.
+// - a measure of BIG_PARTS walks as EVERY_PART did: it compares each part
+//   once, and adds, where BIG_PARTS would compare a part again, what
+//   comparing it again would count (see AGAIN). Walked as BIG_PARTS, it
+//   compared a part of NOTE_AT values or fewer again on each path, which a
+//   count of pairs does not price (a plain object of 250 keys is one pair):
+//   87 to 99 ms every 17th update on 2000 rows that share one such object next
+//   to 60 linked tasks (lane 17's fifth review), and with round 6's cap by
+//   values still 60 to 135 ms once the walk kept counted many cheap values
+//   (the sixth review).
 // Both walks read the same two clones, so they compare the same paths:
 // where the clones differ, both stop at the first path that reads
 // differently (a road cuts short only the paths through a part it noted, and
@@ -1080,22 +1090,10 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 // What it costs, beyond the counts (a few writes a walk, and a compare for
 // each pair of objects):
 // - a settle that measures pays the measure, which costs at most what the
-//   walk on the road kept cost, by count, and one pair more, and counts at
-//   most twice the values that walk counted, so by time about two such walks
-//   at most: once in 1025 first walks after a measure on a settle that
-//   changed nothing, once in 17 after one that changed the fold. Whole
-//   settles (lane 17's round 6, two passes at load 3 to 4.6): on 28 and 60
-//   linked tasks, kept on EVERY_PART, 0.36 to 0.56 ms against a median of
-//   0.12 to 0.23 (round 4's try of BIG_PARTS walked the whole fold: 0.59 to
-//   1.6 ms); on 2000 and 20000 rows that share one { body }, kept on
-//   BIG_PARTS, 0.99 to 1.37 times the median; on a fold kept on EVERY_PART
-//   that grew to 1000 linked tasks, where BIG_PARTS would walk to the budget,
-//   3.9 to 4.7 ms against a median of 3.2 to 3.3 (round 4's try: 23 to 25
-//   ms); on the fifth review's fold above, every update changing it, no
-//   settle after the first above 10 to 16 ms against a median of 3.8 to 4.1,
-//   and 4.9 to 5.0 s over 1100 updates against the cut's 5.2 to 6.2 (with
-//   the cap by pairs alone: stalls of about 90 to 140 ms every 17th update,
-//   and 11.2 to 13.6 s; three passes at load 2 to 3);
+//   walk on the road kept cost, by count, and one pair more, and about that
+//   walk again by time (see above): once in 1025 first walks after a measure
+//   on a settle that changed nothing, once in 17 after one that changed the
+//   fold;
 // - a settle that changes the fold measures the roads up to the change only:
 //   on a fold whose parts before the change favour one road and those after
 //   it the other, the reduce can keep the road that costs more on the whole
@@ -1110,16 +1108,6 @@ function walk(a: unknown, b: unknown, walks: Walks): boolean {
 //   the next measure, up to 1024 first walks later: EVERY_PART on a fold that
 //   no longer shares costs the cut-off 1.4 to 3.9 times BIG_PARTS (bench-w.ts),
 //   and BIG_PARTS on one that has come to share what it cost before this rule;
-// - a fold kept on EVERY_PART whose walk on BIG_PARTS counts more than twice
-//   its values stays on EVERY_PART, though BIG_PARTS may compare fewer pairs:
-//   each measure stops by values. Such a fold came to EVERY_PART by parts that
-//   made it cheaper there, such as linked tasks, and keeps that road after
-//   they leave: 2000 rows that share nothing next to 100 paths to one typed
-//   array of 200 numbers, after its 60 linked tasks left, costs the cut-off
-//   1.9 to 2.0 times BIG_PARTS (roads.ts), and a whole settle 1.1 to 1.3
-//   times round 5's code, which went back to BIG_PARTS at the next measure
-//   (1.2 times the cut's); with an array of 200 numbers in place of the typed
-//   array, the cut-off alone costs the same on either road (0.94 to 1.02).
 const BIG_PARTS = 0
 const EVERY_PART = 1
 // What a noted pair weighs in a first walk's cost, in pairs of objects compared
@@ -1131,45 +1119,41 @@ const TRY_FROM = 4096
 // After a measure on a settle that changed the fold, how many first walks
 // keep to the road before the next measure (see ROADS).
 const SOON = 16
-// A measure stops once it has counted more than MEASURE_VALUES times the
-// values the walk on the road kept counted (see ROADS).
-const MEASURE_VALUES = 2
 // The last first walk's cost (the pairs of objects it compared, plus NOTE_W
-// for each pair it noted), the values it counted, and whether it is worth
-// measuring EVERY_PART against: it counted more than TRY_FROM values and met
-// a noted object again (see ROADS).
-const last = { cost: 0, values: 0, worth: false }
+// for each pair it noted), and whether it is worth measuring EVERY_PART
+// against: it counted more than TRY_FROM values and met a noted object again
+// (see ROADS).
+const last = { cost: 0, worth: false }
 
 // The first walk on the road the reduce keeps, which answers the settle; and
 // after it, when it is time, the first walk on the other road over the same
 // two clones, to measure that road (see ROADS).
 function first(a: unknown, b: unknown, walks: Walks): boolean {
   const road = walks.road === EVERY_PART ? EVERY_PART : BIG_PARTS
-  const same = compare(a, b, true, walks, road, Infinity, BUDGET)
+  const same = compare(a, b, true, walks, road, Infinity, false)
   if (walks.stay > 0) walks.stay--
   else if (road === EVERY_PART || last.worth) measure(a, b, walks, road, same)
   return same
 }
 
 // The first walk on the other road over the two clones that the walk on the
-// road kept has just compared, stopped once it costs more than that walk did,
-// or once it has counted more than MEASURE_VALUES times the values that walk
-// counted. Its answer is not used, and it leaves the named-key state as that
-// walk left it (see sameClone): it chooses only the road, and when the next
-// measure comes (see ROADS).
+// road kept has just compared, stopped once it costs more than that walk did.
+// A measure of BIG_PARTS walks as EVERY_PART does, and counts what BIG_PARTS
+// would (see AGAIN). Its answer is not used, it lists no array, and it leaves
+// the named-key state as that walk left it (see sameClone): it chooses only
+// the road, and when the next measure comes (see ROADS).
 function measure(a: unknown, b: unknown, walks: Walks, road: number, same: boolean): void {
   const kept = last.cost
-  const values = Math.min(BUDGET, MEASURE_VALUES * last.values)
   const other = road === EVERY_PART ? BIG_PARTS : EVERY_PART
   const saw = named.saw
   const inline = walks.inline
   let cheaper = false
   try {
-    compare(a, b, true, walks, other, kept, values)
+    compare(a, b, true, walks, other, kept, true)
     cheaper = last.cost < kept
   } catch (e) {
-    // Past the walk it is measured against, by pairs or by values, past
-    // BUDGET, or deeper than the stack: the other road is kept off.
+    // Past the walk it is measured against, past BUDGET, deeper than DEEP
+    // (see AGAIN) or than the stack: the other road is kept off.
     if (e !== GIVE_UP && !(e instanceof RangeError)) throw e
   }
   named.saw = saw
@@ -1181,42 +1165,46 @@ function measure(a: unknown, b: unknown, walks: Walks, road: number, same: boole
 // One walk, the first (first) or the noted one, with its listings put off
 // unless the reduce walks the old way (see LATER); and when the listings find
 // named keys on both sides of an array, the same walk again from the top, the
-// old way, with a new note and, on the first walk, its values to count again
-// (a whole budget, or on a measure its cap by values).
-function compare(a: unknown, b: unknown, first: boolean, walks: Walks, road: number, cap: number, values: number): boolean {
+// old way, with a new note and, on the first walk, a whole budget. A measure
+// (measuring) lists nothing it put off: its answer is not used, and the
+// listing costs about 100 ns an index; so it never walks again either.
+function compare(a: unknown, b: unknown, first: boolean, walks: Walks, road: number, cap: number, measuring: boolean): boolean {
   try {
     named.later = walks.inline === 0
     named.both = false
-    let same = once(a, b, first, road, cap, values) && (!named.later || listLater())
+    let same = once(a, b, first, road, cap, measuring) && (!named.later || measuring || listLater())
     if (named.both) {
       // An array holds named keys on both sides: compare them where they sit,
       // and keep to that way until a walk that says the same meets no named
       // key, or OLD_WAY updates in a row change the fold (see sameClone).
       walks.inline = OLD_WAY
       named.later = false
-      same = once(a, b, first, road, cap, values)
+      same = once(a, b, first, road, cap, measuring)
     }
     if (first) {
-      // What the first walk cost, the values it counted, and whether it is
-      // worth measuring EVERY_PART against (see ROADS).
+      // What the first walk cost, and whether it is worth measuring
+      // EVERY_PART against (see ROADS).
       last.cost = budget.objects
-      last.values = budget.from - budget.left
-      last.worth = budget.hits > 0 && last.values > TRY_FROM
+      last.worth = budget.hits > 0 && BUDGET - budget.left > TRY_FROM
     }
     return same
   } finally {
     budget.cap = Infinity
-    firstNote.ab = firstNote.ba = null
+    budget.at = 0
+    firstNote.ab = firstNote.ba = firstNote.memo = null
     named.later = false
     later.length = 0
   }
 }
 
-function once(a: unknown, b: unknown, first: boolean, road: number, cap: number, values: number): boolean {
+function once(a: unknown, b: unknown, first: boolean, road: number, cap: number, measuring: boolean): boolean {
   if (!first) return deepEq(a, b, DEEP + 1, { ab: new Map(), ba: new Map(), sa: null, sb: null, fa: null, fb: null })
-  firstNote.ab = firstNote.ba = null
-  budget.left = budget.from = values
-  budget.at = road === EVERY_PART ? 0 : NOTE_AT
+  const again = measuring && road === BIG_PARTS
+  firstNote.ab = again ? new Map() : null
+  firstNote.ba = again ? new Map() : null
+  firstNote.memo = again ? new Map() : null
+  budget.left = BUDGET
+  budget.at = road === EVERY_PART ? 0 : again ? -1 : NOTE_AT
   budget.cap = cap
   budget.hits = budget.objects = 0
   return deepEq(a, b, 0, null)
@@ -1229,12 +1217,12 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
     const met = metBefore(a, b, seen)
     if (met !== undefined) return met
   } else if (firstNote.ab !== null) {
-    const met = metFirst(a, b)
+    const met = metFirst(a, b, depth)
     if (met !== undefined) return met
   }
   depth++
   // A walk that measures the other road stops once it costs more than the
-  // walk it is measured against (see ROADS); budget.left stops it by values.
+  // walk it is measured against (see ROADS).
   if (++budget.objects > budget.cap) throw GIVE_UP
   // What the first walk had left to count as it began this pair: what it
   // spends here, below, says whether the pair is worth noting (see noteIf).
@@ -1339,11 +1327,12 @@ function deepEq(a: unknown, b: unknown, depth: number, seen: Seen | null): boole
 // not move), and budget.at is never below 0, so it never notes here. Always
 // true: it is the answer.
 function noteIf(a: object, b: object, left: number, depth: number): boolean {
-  if (left - budget.left > budget.at && depth > 1) noteFirst(a, b)
+  if (left - budget.left > budget.at && depth > 1) noteFirst(a, b, left, depth)
   return true
 }
 
-function noteFirst(a: object, b: object): void {
+function noteFirst(a: object, b: object, left: number, depth: number): void {
+  if (firstNote.memo !== null) return noteAgain(a, b, left - budget.left, depth - 1)
   budget.objects += NOTE_W
   if (firstNote.ab === null) {
     firstNote.ab = new Map()
@@ -1357,13 +1346,104 @@ function noteFirst(a: object, b: object): void {
 // pair was noted (it was found the same), false when one of the two was noted
 // with another partner (the clones share differently there), and undefined
 // when neither is noted, to compare in full.
-function metFirst(a: object, b: object): boolean | undefined {
+function metFirst(a: object, b: object, depth: number): boolean | undefined {
+  if (firstNote.memo !== null) return metAgain(a, b, depth)
   const pa = firstNote.ab!.get(a)
   if (pa !== undefined) {
     budget.hits++
     return pa === b
   }
   return firstNote.ba!.has(b) ? false : undefined
+}
+
+// AGAIN: the measure of BIG_PARTS on a fold kept on EVERY_PART. Walked as
+// BIG_PARTS, it compared a part of NOTE_AT values or fewer again on each path
+// to it, and stopped only once its count passed the walk kept's. A pair of
+// objects does not tell what comparing it costs: a plain object of 250 keys
+// is one pair. So on 2000 rows that share one such object, next to 60 linked
+// tasks, every update changing the fold, the measure compared it on every
+// row: 87 to 99 ms every 17th update against a median of 3 (lane 17's fifth
+// review). A cap by values did not bound it either: a value costs from about
+// 1 ns (a number in an array) to about 230 ns (a key of a big plain object),
+// so a walk kept that counts many cheap values left the measure room for as
+// many dear ones (the sixth review: with an array of 450000 numbers in front,
+// 60 to 135 ms every 17th update again).
+// So the measure of BIG_PARTS walks as EVERY_PART does, and counts what
+// BIG_PARTS would:
+// - it notes every pair it found the same that counted a value, as EVERY_PART
+//   does (budget.at is -1, and noteAgain skips a pair that counted none), and
+//   meets it again by a lookup. A pair that counted more than NOTE_AT values
+//   is one BIG_PARTS notes too: it weighs NOTE_W, and meeting it again is a
+//   hit, as on BIG_PARTS. For one that counted NOTE_AT values or fewer, which
+//   BIG_PARTS would compare again on each path, it keeps in memo what
+//   comparing it counted: its pairs of objects, its values, and how many
+//   levels below it the deepest object it met sits. Meeting it again with its
+//   partner, it adds those pairs and values, and stops where comparing it
+//   again would stop the walk: past the cap, past BUDGET, or with an object
+//   more than DEEP levels down (deepEq gives up there).
+// - that count is BIG_PARTS's own. Comparing a pair again does what its first
+//   compare did: the clones do not change during the walk, every part met
+//   inside it again is met the same way (by a hit if it is noted as BIG_PARTS
+//   notes it, else from memo, by the same count), and nothing inside a pair
+//   of NOTE_AT values or fewer is noted after its first compare (each part
+//   inside it counted no more than it, and a later compare of a part counts
+//   no more than its first, since the note only grows). So it counts the same
+//   pairs and values, meets objects as deep below it, and notes nothing. Its
+//   hits are BIG_PARTS's too where it matters (budget.hits > 0, see ROADS):
+//   a noted part met inside a pair kept in memo was met inside its first
+//   compare already, so a lookup that finds the memo counts no hit.
+// - one place differs. A part met with another partner than before (the
+//   clones share it differently there) stops it, as it stops EVERY_PART,
+//   where BIG_PARTS would compare a part of NOTE_AT values or fewer there by
+//   its paths. The walk kept, on EVERY_PART over the same two clones, stopped
+//   at that place too, so the two roads are measured up to the same place, as
+//   on any settle that changes the fold (see ROADS).
+// - its work is the walk kept's: it notes exactly the pairs EVERY_PART notes
+//   (a pair counts a value on either road exactly when it holds one of its
+//   own: an item, a key, an entry or a member), so it compares in full
+//   exactly the pairs that walk compared in full, up to where it stops, and
+//   makes the same lookups. On top: one more lookup for each that finds a
+//   note, one more write for each pair of NOTE_AT values or fewer it notes,
+//   two array writes for each pair, and no listing (see compare). So by time
+//   it costs about one walk on the road kept, whatever its parts hold.
+// - every other walk pays a test of firstNote.memo for each lookup and each
+//   note, and two more arguments for each note.
+function metAgain(a: object, b: object, depth: number): boolean | undefined {
+  const pa = firstNote.ab!.get(a)
+  if (pa === undefined) {
+    if (firstNote.ba!.has(b)) return false
+    walked.objects[depth] = budget.objects
+    walked.height[depth + 1] = -1
+    return undefined
+  }
+  const m = firstNote.memo!.get(a)
+  if (m === undefined) {
+    budget.hits++
+    if (pa !== b) return false
+    reached(depth, 0)
+    return true
+  }
+  if (pa !== b) return false
+  const h = m & 127
+  if (depth + h > DEEP) throw GIVE_UP
+  if ((budget.objects += m >>> 16) > budget.cap) throw GIVE_UP
+  if ((budget.left -= (m >>> 7) & 511) < 0) throw GIVE_UP
+  reached(depth, h)
+  return true
+}
+
+function noteAgain(a: object, b: object, n: number, depth: number): void {
+  const h = walked.height[depth + 1] + 1
+  reached(depth, h)
+  if (n === 0) return
+  if (n > NOTE_AT) budget.objects += NOTE_W
+  else firstNote.memo!.set(a, (budget.objects - walked.objects[depth]) * 65536 + n * 128 + h)
+  firstNote.ab!.set(a, b)
+  firstNote.ba!.set(b, a)
+}
+
+function reached(depth: number, h: number): void {
+  if (h > walked.height[depth]) walked.height[depth] = h
 }
 
 // A primitive string longer than LONG characters, which the first walk found
