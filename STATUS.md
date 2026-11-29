@@ -11,6 +11,156 @@ its repo root), whose substrate imports `../../data/api/index.ts`.*
 
 Run: `npm test` / `npm run typecheck` / `npm run perf`.
 
+## data 5
+
+The branch `data-5` holds data 5, the next major version. It was cut from
+`main` at `63fea66` on 2026-11-29. `main` stays on data 4, because fero v4
+reads it. data 5 is built for fero v5, but each change also makes sense in
+data alone. Marks: *(measured)* timed, *(counted)* counted, *(checked)* read
+or run and seen to hold, *(reasoned)* argued, not run.
+
+### What landed: the row version (fero v5's data-lane.1 and data-lane.2)
+
+A **version** says which write a row came from. In fero v5 it is a record's
+place in its log; data treats it as an opaque number.
+
+- **A write can name the row's version.** `SourceNode.write(key, path,
+  value, at?, ver?)` and `remove(key, path?, ver?)` take it as a last,
+  optional argument. data keeps it **even when the write changes nothing**:
+  a row's version is its last write's. No delta carries it, so a write that
+  changes nothing still emits nothing. A write that names no version and
+  changes the row clears the version, since the old one no longer describes
+  the row. A whole-row remove drops the version with the row (no tombstone
+  is kept). A write that throws stores nothing. Any number but NaN is a
+  version; NaN is refused.
+- **The lane takes the versions beside the records.** `lane(src)(records,
+  versions)`: `versions[i]` is the version of `records[i]`, as a `number[]`
+  or a `Float64Array`. A length mismatch throws before anything applies. A
+  NaN version rejects its record alone (clause 10d). Without the second
+  argument the lane is data 4's.
+- **`versionOf(source, key)` reads it back** (`number | undefined`), from
+  the main entry, typed in `types/public.d.ts`.
+- **Where it lives.** `Store.vers` is a `Float64Array` indexed by slot (the
+  row's place in the store), NaN for "no version". It is made on the first
+  versioned write, so a source that never sees a version never pays for it.
+  An adopted object store is promoted then, because the column needs slots;
+  an array store keeps its fast lane, where key and slot are the same.
+  Compaction moves each version with its row. This is already the shape
+  fero's data-store.2 asks for (a column by slot, read by key, never a field
+  of the row, never a separate map) *(checked against the item's text)*.
+  It finishes the patch fero's E-62 timed. E-62 covered the single write
+  and compaction. Added here: the lane, removes, clearing the version on a
+  write that names none, NaN for "no version" in a new row, and the array
+  store keeping its fast lane (E-62 left that lane instead).
+- **Kept true.** The lane's record keeps its pinned form `{ type, key,
+  value, at? }` (data-lane.3): versions never go inside it, and a test hands
+  the lane frozen records. Two reads of an unchanged row give the same
+  object (data-store.5), also after a versioned write that changes nothing
+  *(checked, tests)*. No SCHEDULE clause changed: the no-op drop of clauses 1
+  and 8 is about deltas, and the version is not a delta. So SCHEDULE_VERSION
+  stays 4 *(checked against clauses 1, 8 and 10)*. fero v4's api tests
+  give the same result on data 4 and data 5: 214 pass, and the same 65 fail
+  and 2 are cancelled on both, since the fero tree at hand (`49b5cbf`) fails
+  them against data 4 too *(checked)*. Its full suite was not run.
+- **Tests:** 341, up 9 *(counted)*: the write and remove rules, the array
+  lane through compaction, a queued write that keeps its version, and a
+  seeded 4,000-step churn checked against a model, twice (kernel); the lane,
+  the length check, the NaN reject and `versionOf` (seam); the public entry
+  (api). The shipped types gain `versionOf` and the second lane argument,
+  with fixtures and three biting negatives in `check.public.ts`.
+- **Perf:** `m3` gains a fourth lane, frame-16 with versions, under the
+  SAME 2.5 µs ceiling. It must end state-equal to the others and hold
+  exactly the last version each live row was given. No ceiling was widened.
+
+### Numbers
+
+All timed on one 4-core machine, Node 22.23, with no other heavy job running
+*(measured)*.
+
+- **The four gates pass, before and after.** Three runs of each code, turn
+  about: m1 bare 0.668 to 0.861 µs before, 0.756 to 0.809 after; m2 brush
+  0.156 to 0.216 ms before, 0.160 to 0.162 after; m4 passed every run, both
+  ways. m3 with versions: best 0.391 to 0.403 µs a record,
+  0.907 to 0.963 of the plain lane in the same rounds (the ceiling is 2.5).
+  That ratio is not a cost: the versioned lane always runs last in a round,
+  and a later set of five runs gave 0.899 to 1.088. The probe below turns
+  the order each round, so read the cost there *(measured)*.
+- **What a version costs a record** (a probe, not in the repo: frame-16 lane
+  calls and single writes, with and without versions, on stores of 10^3,
+  10^5 and 10^6 rows; versions above 2^31; 15 interleaved rounds of 100,000
+  records; three runs). The change is ns a record over the same call without
+  a version, in a store of its own; "noise" is two plain stores:
+
+  | rows | way | plain, ns | + version, ns | noise, ns |
+  |---|---|---|---|---|
+  | 10^3 | lane, field write | 225 to 256 | +4.6 to +7.7 | −1.0 to +7.0 |
+  | 10^3 | lane, whole row | 184 to 195 | +5.3 to +7.0 | −5.8 to −0.1 |
+  | 10^3 | single write, field | 671 to 727 | −12.1 to −2.5 | −23.7 to −11.1 |
+  | 10^5 | lane, field write | 464 to 510 | +15.7 to +38.9 | +2.4 to +11.4 |
+  | 10^5 | lane, whole row | 411 to 433 | +18.3 to +49.9 | −14.4 to +0.6 |
+  | 10^5 | single write, field | 1,123 to 1,223 | −19.5 to +80 | −14.2 to +5.8 |
+  | 10^6 | lane, field write | 1,046 to 1,057 | −50.8 to +18.2 | −84.2 to +9.1 |
+  | 10^6 | lane, whole row | 751 to 872 | +52.3 to +79.5 | −19.7 to +66.8 |
+  | 10^6 | single write, field | 1,684 to 1,977 | +121 to +245 | −56.8 to +102 |
+
+  So a single write at 10^3 rows shows no cost, as E-62 found. A lane
+  record pays a little: +5 to +8 ns at 10^3 rows in these runs, and +16 to
+  +80 ns (3 to 12 %) at 10^5 rows and in the 10^6 whole-row case. The 10^6
+  field case is lost in its noise. A single write at 10^6 pays up to +245
+  ns, where the noise reaches +102. A later rerun (one run at 10^3 and 10^5
+  rows) gave a lane record more: +16 and +26 ns at 10^3, +43 and +62 at
+  10^5, with noise under 9 *(measured)*. So read E-62's "nothing measurable"
+  as "about one memory touch a record" (the cause is *reasoned*).
+- **What data 4 callers pay** (they never name a version, so no column is
+  made). The same probe, data 5's plain way against data 4's own code in the
+  same process: −7.4 to +48.6 ns a record at 10^3 rows, −13.7 to +47.3 at
+  10^5, and −75.3 to +140.4 at 10^6. A control with two copies of the SAME
+  data 4 code shows −62.5 to +19.5 (run at 10^3 and 10^5 only), so this is
+  about what two copies of one code differ by, leaning a little positive
+  *(measured)*. The old three-lane m3 file, five runs of each
+  code, turn about: frame-16 best 0.396 to 0.484 µs a record on data 4 and
+  0.449 to 0.482 on data 5; median 0.557 to 0.800 and 0.536 to 0.719. The
+  ranges overlap: no slower data 4 path shows *(measured)*.
+- **Bytes:** the column is 8 B a slot. It starts at twice the slots and
+  grows by doubling, so it holds 8 to 16 B a row; 16 in the probe *(checked:
+  the probe reads its length)*. It never shrinks: compaction moves the
+  versions down but keeps the array, so after many removes it holds more
+  than 16 B a live row *(reasoned)*.
+
+### Left open
+
+- **Versions above 2^53.** A version is a JS number, exact as an integer up
+  to 2^53. fero v5's draft split (16 bits of epoch, 47 of sequence; SHAPES
+  3.2, question 7) passes 2^53 once an epoch reaches 64. Either the split
+  keeps the number under 2^53, or the column becomes a `BigUint64Array` or
+  two 32-bit columns, and the argument a bigint or a pair *(reasoned)*.
+- `ingest()` and the handle's write verbs (`set`, `update`, `patch`,
+  `remove`) take no version yet; a handle write that changes a row clears
+  its version. D2 (the handle becomes the lens) is where `get({ version:
+  true })` and versioned handle writes belong.
+- Diff entries do not carry the version yet (data-sink.4, later). Since a
+  whole-row remove keeps no tombstone, a remove's version is not kept in
+  data at all.
+- A guard that reads a row and its version makes two probes (`get`, then
+  `versionOf`). A read of both in one probe is owed if the guard's cost
+  matters (E-62, reasoned).
+- The lane reads `records` and `versions` when its batch runs. A lane call
+  inside an effect defers its batch (clause 5), so the caller must not
+  reuse either array before then. This was already true of `records`.
+- The site's honesty audit was not run (it needs a browser this machine
+  does not have). `site/lib` and `site/gen` were made again from the sources.
+
+### Next
+
+- **D1:** path subscriptions through a keyed index. On fero's prototype,
+  10,000 path lenses cost 1.09 to 1.52 times no lens; today it is about 120
+  times (fero's LAYERS 3.7).
+- **D2:** the handle becomes the lens: each step a callable made on use,
+  with `at()` and `get()`, no child handle kept for the parent's life, and
+  the read verbs `connect`, `changes` and `past`. It is breaking.
+- Then, in fero's TRANSFORMS 9.1 order: D3 and D4, then the merge contract
+  with its SCHEDULE bump, and the rest.
+
 ## Wishlist ledger
 
 | # | P | Item | State |
@@ -102,3 +252,9 @@ Run: `npm test` / `npm run typecheck` / `npm run perf`.
   `npm run pack:check`. In-repo consumers stay source-served (fero's
   `../../data/api/index.ts`, the suite, perf, the site's strip). README /
   CLAUDE.md / the site's install copy now say `npm i data` + `from 'data'`.
+- 2026-11-29 — DATA 5 STARTS on the branch `data-5` (see "data 5" above):
+  the row version. `write`/`remove` take an optional version, the lane takes
+  one per record beside the records, `versionOf` reads it back; a
+  `Float64Array` column by slot in `Store`. SCHEDULE_VERSION stays 4. Suite
+  341/341, typecheck clean, the four perf gates green with a fourth m3 lane
+  (versions) under the same ceiling.

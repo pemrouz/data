@@ -37,9 +37,9 @@ findings fixed — see the 2026-08 log entries).
 | Dir | What lives there |
 |---|---|
 | [api/](api) | The public surface: `$()`, the shared-handler Proxy handles, builtins (`get/set/update/insert/remove/patch/connect/sink/ingest/promote/each/rowCount/snapshot/mirror/raf/first/last`), `connectPath` (per-path records), operator dispatch off the registry, `handleFor`, `batch`, `runtime`. Re-exports the render/jsx/devtools/seam surface — fero imports THIS ONE ENTRY. |
-| [kernel/](kernel) | `Runtime` (two-phase batch commit, height-ordered settle, effect phase, re-entrant write queue, `attachWhenSettled`), `DataNode`/`SourceNode` (+ `attachSettled`, `diffOrder`, `pathCopy`/`pathDelete` — the clause-10 deep-path law), `Store` (adopted containers; minted int keys vs adopted string keys), `scope`. |
+| [kernel/](kernel) | `Runtime` (two-phase batch commit, height-ordered settle, effect phase, re-entrant write queue, `attachWhenSettled`), `DataNode`/`SourceNode` (+ `attachSettled`, `diffOrder`, `pathCopy`/`pathDelete` — the clause-10 deep-path law), `Store` (adopted containers; minted int keys vs adopted string keys; data 5's version column — a Float64Array by slot, NaN = none, made on the first versioned write), `scope`. |
 | [ops/](ops) | The typed operator registry ([ops/registry.ts](ops/registry.ts): name/kind/category/dedupKey) + implementations: rowops (filter/map/compare + `rescopeFilter` W10), ordered (az/za/top/limit/reverse), between (reactive bounds), setops, bucket (group/lengthBuckets), misc (max/min/some/every incl. col overloads W12, reduce, distinct, tap, to, keys/values, mirror), quantile (median/percentile/quantile W13, R-type-7), aggregate (sum/avg/length), reactive (value-slot reactive args). |
-| [seam/](seam) | The outside-world boundary: `ingest()` (both wire profiles, per-record isolation — clause 10d), `lane()` (the HOT ingest lane — fero Recs verbatim, W7), `wireSink()` (native egress, application-order emission, keyDomain W1), `fromAsync`, `SourceBacking`/`InMemoryBacking`/`mount()` (W5), `exportContract()`. |
+| [seam/](seam) | The outside-world boundary: `ingest()` (both wire profiles, per-record isolation — clause 10d), `lane()` (the HOT ingest lane — fero Recs verbatim, W7; data 5: an optional second argument of one version per record), `versionOf()` (a row's stored version, data 5), `wireSink()` (native egress, application-order emission, keyDomain W1), `fromAsync`, `SourceBacking`/`InMemoryBacking`/`mount()` (W5), `exportContract()`. |
 | [contract/](contract) | [SCHEDULE.md](contract/SCHEDULE.md) (the law), [delta.ts](contract/delta.ts) (the verb algebra), [index.ts](contract/index.ts) (`SCHEDULE_VERSION`, `SCHEMA_VERSION`, `RESERVED`, `WireRecord`/`WireBatch`/`ChangeRecordV2`). |
 | [conformance/](conformance) | [schedule.test.ts](conformance/schedule.test.ts) — the executable contract (one+ test per clause; fero rides this file CROSS-REPO, so keep its import cone repo-internal and CWD-independent). Plus legality/replay harness + conformance/differential suites. |
 | [compat/](compat) | `V2RecordSink`/`connectRecords`/`materialize` — the v2-record profile (PERMANENT, not a shim; fero's `records()` shape). |
@@ -100,7 +100,8 @@ findings fixed — see the 2026-08 log entries).
   `../data/conformance/schedule.test.ts`. Keep that path valid.
 - The `lane()` record shape (`HOT` tags ≅ fero kernel REC: `{type:0|1|2,
   key: [rowKey, ...fieldPath], value, at?}`) and the v2-record profile are
-  wire-stability surfaces.
+  wire-stability surfaces. data 5's versions ride BESIDE the records
+  (`apply(records, versions)`), never inside one — keep it that way.
 - After ANY seam/kernel/api change: `cd ../fero-v2 && npm test` (299+ tests
   + the contract ride). fero's perf pins (`npm run perf` there) guard the seam
   budgets from the consumer side.

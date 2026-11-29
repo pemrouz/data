@@ -77,6 +77,26 @@ runtime whose substrate imports the one entry
 records through the hot lane ([seam/index.ts](seam/index.ts) `lane()`), with
 fero's CI riding this repo's SCHEDULE conformance suite cross-repo.
 
+**Row versions (data 5, on the `data-5` branch).** A replica often needs to
+know which write a row came from. The lane takes one version per record as
+an optional second argument: `apply(records, versions)`, where `versions[i]`
+(a number) belongs to `records[i]`. data keeps it for the row the record
+touches, even when the record changes nothing, and `versionOf(source, key)`
+reads it back. The record keeps its form (`{ type, key, value, at? }`), the
+version is never a field of the row, and a whole-row remove drops it with
+the row. Without the second argument the lane works exactly as in data 4.
+
+```js
+import { $, lane, HOT, versionOf } from 'data'
+
+const rows = $({})
+const apply = lane(rows)
+apply([{ type: HOT.insert, key: ['a'], value: { n: 1 } }], [41])
+versionOf(rows, 'a')                        // 41
+apply([{ type: HOT.update, key: ['a', 'n'], value: 1 }], [42]) // changes nothing …
+versionOf(rows, 'a')                        // 42 — … but the version still moves
+```
+
 ```js
 import { $, batch } from 'data'            // exports["."] → dist/api/index.js (api/index.ts in-repo)
 
