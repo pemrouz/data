@@ -152,14 +152,70 @@ All timed on one 4-core machine, Node 22.23, with no other heavy job running
 
 ### Next
 
-- **D1:** path subscriptions through a keyed index. On fero's prototype,
-  10,000 path lenses cost 1.09 to 1.52 times no lens; today it is about 120
-  times (fero's LAYERS 3.7).
-- **D2:** the handle becomes the lens: each step a callable made on use,
-  with `at()` and `get()`, no child handle kept for the parent's life, and
-  the read verbs `connect`, `changes` and `past`. It is breaking.
+fero v5's decision V5-42 (2026-11-29) changes what data 5 builds first. On
+fero's servers, Rust now holds a resource's rows as key, version and value
+bytes, and runs the checks that run no app code; data reads those rows
+through one backing and runs the views. On clients nothing changes: data
+holds the rows as objects. fero's performance pass (its probes/p4-perf)
+measured the pieces below. Each is a record in row D of fero's ledger, in
+fero's slice 1. The numbers are that probe's, at a million rows on a shared
+4-core box, so provisional *(measured there, not here)*.
+
+**First, for fero's slice 1, in this order:**
+
+1. **A backing for rows held outside JavaScript** (fero's data-backing.1).
+   A source keeps its rows behind one backing. data reads a row by key, or
+   by the backing's own number for it, and makes the row from bytes only
+   when it is read. This is the compact backing of fero's V5-21 item 3,
+   now the store of every fero server. A first read by key cost 984 ns,
+   against 333 for data's own object row and 496 by number.
+2. **Rows keyed by that number** (data-backing.2). On a server, data keys a
+   source's rows by their number in the backing: a change record and every
+   view's table hold the number, and a text key is read from the backing
+   only when code asks for it. A view cost 8 to 41 % less a changed row.
+3. **Knowing the listeners, and the fields they read** (data-backing.3).
+   data knows whether anything listens to a source and which fields its
+   listeners read, and tells the backing when either changes. While nothing
+   listens, the backing tells data nothing per row: a batch went from 0.158
+   to 0.028 ms at the 99th percentile. When something listens, rows are
+   made with only the fields the listeners read (2.2 to 3.6 times cheaper
+   than a whole row), or whole while a listener runs app code on rows. So
+   operators declare the fields they read.
+4. **Already done:** the version on writes and on the lane (data-lane.1
+   and .2), and the version column (data-store.2), which clients use.
+
+The four go out together as data 5's pre-release for fero's slice 1, and it
+passes data's own perf pins first. Owed with item 1: what a read of an
+unchanged row gives on a backing. fero's API promises the same object
+(`===`) for data's object rows, and on a compact source a frozen value that
+code compares by version (fero's V5-21 item 4); every fero server now has
+such a source, so fero's owner is asked.
+
+**Then:**
+
+- **D1** (path subscriptions through a keyed index, data-paths.1) and **D2**
+  (the handle becomes the lens, data-lens.1 and .2) come after the four,
+  still due before fero's slice 4. On fero's prototype, 10,000 path lenses
+  cost 1.09 to 1.52 times no lens; today it is about 120 times (fero's
+  LAYERS 3.7). D1's index keys by whatever key a source uses: text on a
+  client, the backing's number on a server. D2 makes each step a callable
+  made on use, with `at()` and `get()`, no child handle kept for the
+  parent's life, and the read verbs `connect`, `changes` and `past`. It is
+  breaking.
+- **The split key index** (data-store.1, planned for fero's slice 3) now
+  matters only where data holds the rows itself: a client that holds a very
+  large resource. On a server the backing keeps the index. Its slice is to
+  be judged again before slice 3.
+- **Snapshots left data** (fero retired data-snapshot.1): on a server the
+  rows, and so their snapshot, are the kernel's (fero's row-store.5).
 - Then, in fero's TRANSFORMS 9.1 order: D3 and D4, then the merge contract
   with its SCHEDULE bump, and the rest.
+
+**Open for the backing's design** (fero's spec/NOTES.md tracks each, with
+the slice it must close by): what a restart, a snapshot or a slot move does
+to row numbers; how data learns at once that a listener came or went; and
+views that keep a table per row (a filter, a top 10, `sum`), which still go
+over fero's batch line at a million rows.
 
 ## Wishlist ledger
 
