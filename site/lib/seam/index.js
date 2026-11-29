@@ -322,7 +322,18 @@ function applyV2WholeValue(src                 , value         )       {
 //   - one batch() commit per call (a frame-run is one consistent cut);
 //   - the same clause-10 tolerances and per-record isolation as ingest():
 //     add-vs-update resolves at the write chokepoint, removes are idempotent
-//     everywhere, a poison record rejects alone.
+//     everywhere, a poison record rejects alone;
+//   - VERSIONS (data 5) ride a second, optional argument, never the record:
+//     `apply(records, versions)` with versions[i] the version of records[i]
+//     (a number[] or a Float64Array of the same length). Each one is stored
+//     for the row its record touches (SourceNode.write/remove: even when the
+//     record changes nothing; dropped with the row on a whole-row remove), and
+//     read back with versionOf(). The record keeps its pinned form
+//     { type, key, value, at? } — a decoded frame still crosses with zero
+//     reshape, and the versions are one array beside it. Without the second
+//     argument the lane is exactly data 4's. Both arrays are read when the
+//     batch runs: a call inside an effect defers it (clause 5), so do not
+//     reuse either array before then.
 //
 // Object-born (keyed) sources only — fero's resources are keyed; array-born
 // positional frames go through ingest()'s v2 profile.
@@ -336,21 +347,21 @@ export const HOT = { update: 0, insert: 1, remove: 2 }          // ≡ fero kern
                                                                                      
  
 
-                                                                     
+                                                                                                   
 
 const EMPTY_PATH       = Object.freeze([])                   
 
-function applyHot(src                 , r           )       {
+function applyHot(src                 , r           , ver                    )       {
   const k = r.key
   if (r.type === HOT.update) {
     if (k.length === 0)
       throw new Error('data: lane() whole-source update (key []) — apply a keyed record or use ingest()')
-    src.write(k[0], k.length === 1 ? EMPTY_PATH : (k.slice(1)        ), r.value)
+    src.write(k[0], k.length === 1 ? EMPTY_PATH : (k.slice(1)        ), r.value, undefined, ver)
     return
   }
   if (r.type === HOT.remove) {
     if (k.length === 0) throw new Error('data: lane() remove with empty key')
-    src.remove(k[0], k.length > 1 ? (k.slice(1)        ) : undefined)
+    src.remove(k[0], k.length > 1 ? (k.slice(1)        ) : undefined, ver)
     return
   }
   if (r.type === HOT.insert) {
@@ -362,7 +373,7 @@ function applyHot(src                 , r           )       {
     const key = k.length === 1 ? k[0] : r.at
     if (key === undefined || key === null || key === '')
       throw new Error('data: lane() root insert without a key (key [] and no at)')
-    src.write(key          , EMPTY_PATH, r.value)
+    src.write(key          , EMPTY_PATH, r.value, undefined, ver)
     return
   }
   throw new Error(`data: lane() unknown record type ${r.type}`)
@@ -374,13 +385,19 @@ export function lane(target              , opts             = {})          {
     throw new Error('data: lane() serves object-born (keyed) sources — positional frames go through ingest()')
   const origin = opts.origin
   const onReject = opts.onReject
-  return (records                      )               => {
+  return (records                      , versions                    )               => {
+    // A length mismatch is the caller's bug, not a bad record: loud, before
+    // anything applies.
+    if (versions !== undefined && versions.length !== records.length)
+      throw new Error(
+        `data: lane() got ${versions.length} version(s) for ${records.length} record(s) — versions[i] is the version of records[i]`,
+      )
     let applied = 0
     let rejects                        = null
     const run = () => {
       for (let i = 0; i < records.length; i++) {
         try {
-          applyHot(src, records[i])
+          applyHot(src, records[i], versions === undefined ? undefined : versions[i])
           applied++
         } catch (e) {
           ;(rejects ??= []).push({ index: i, record: records[i]                           , error: e })
@@ -397,6 +414,16 @@ export function lane(target              , opts             = {})          {
     finishIngest('lane', records.length, rejects, onReject, flushError)
     return { applied, rejected: rejects?.length ?? 0 }
   }
+}
+
+// versionOf(target, key) — the version a row's last versioned write stored
+// (data 5): through lane(records, versions) or SourceNode.write/remove. It is
+// undefined when the row is not live, when no write named a version, or when
+// the row's last change named none. One key probe and one load; current even
+// mid-batch (a source read, clause 2a). The version is never a field of the
+// row: two reads of an unchanged row still give the same object.
+export function versionOf(target              , key        )                     {
+  return resolveSource(target).versionOf(key)
 }
 
 // ── fromAsync: async / streaming sources ─────────────────────────────────────

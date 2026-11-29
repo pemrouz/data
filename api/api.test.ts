@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, value, node, batch } from './index.ts'
+import { $, value, node, batch, lane, HOT, versionOf } from './index.ts'
 import { conform } from '../conformance/harness.ts'
 
 const same = assert.deepStrictEqual
@@ -416,4 +416,22 @@ test('W14: deep-scalar mode — leaf-scoped subscription sees only its leaf; opt
   same(box.rate, 99)
   d.get('cfg').get('limits').get('rate').update(100)
   same(box.rate, 100)
+})
+
+test('data 5: versions through the public entry — lane(handle)(records, versions) and versionOf(handle, key)', () => {
+  const d = $(rows())
+  conform(d[node])
+  const apply = lane(d)
+  same(apply([{ type: HOT.update, key: ['a', 'val'], value: 11 }, { type: HOT.insert, key: ['z'], value: { region: 'x', val: 1 } }], [5, 6]), {
+    applied: 2,
+    rejected: 0,
+  })
+  same([versionOf(d, 'a'), versionOf(d, 'z'), versionOf(d, 'b')], [5, 6, undefined])
+  // The version is not a field: the handle reads the row exactly as before.
+  same(d.get('a')[value], { region: 'north', val: 11 })
+  ok(d.get('a')[value] === d.get('a')[value])
+  same(d[value].a, { region: 'north', val: 11 })
+  // Handle writes name no version: a change clears it, as on the kernel write.
+  d.get('a').set('val', 12)
+  same(versionOf(d, 'a'), undefined)
 })

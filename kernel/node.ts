@@ -425,22 +425,44 @@ export class SourceNode<T> extends DataNode<T> {
     return this.store.get(key)
   }
 
+  // The row's version: the one its last versioned write named, or undefined
+  // (no such row, no version, or the last change to it named none). Current
+  // even mid-batch, like every source read.
+  versionOf(key: RowKey): number | undefined {
+    return this.store.verOf(key)
+  }
+
   // ── mutation entry points (the runtime write protocol) ────────────────────
   // Hot path allocates no closures: canWriteNow() → inline apply → written().
   // The rare re-entrant path (a write inside an effect) queues a thunk.
 
   // Write at key(+path). Missing key with empty path = add; missing key with
   // a path is an error (no implicit row creation through a deep write).
-  write(key: RowKey, path: Path, value: unknown, at?: number): void {
+  //
+  // `ver` (data 5, optional): the row's version after this write. It is
+  // stored for the row EVEN WHEN THE WRITE CHANGES NOTHING — a row's version
+  // is its last write's, and a write that changes no value still happened
+  // (fero's leader judges `if: { version }` against it on every copy). It is
+  // not a value: no delta carries it, so the no-op drop below still emits
+  // nothing. A write that names no version and CHANGES the row clears the
+  // row's version (the old one no longer describes it). A write that throws
+  // stores nothing. Any number but NaN; integers are exact up to 2^53.
+  write(key: RowKey, path: Path, value: unknown, at?: number, ver?: number): void {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.write(key, path, value, at))
+      rt.queueWrite(() => this.write(key, path, value, at, ver))
       return
+    }
+    const st = this.store
+    if (ver !== undefined) {
+      if (typeof ver !== 'number' || ver !== ver)
+        throw new Error(`data: write at [${String(key)}] — a version is a number, not NaN (got ${String(ver)})`)
+      if (st.vers === null) st.keepVersions() // once: promotes an adopted object store
     }
     // Mode branch keeps the packed lane at ONE probe (slotOf) and the
     // adopted lane at a guarded hasOwn — a live-key overwrite never
-    // promotes; only the add path below (a structural write) does.
-    const st = this.store
+    // promotes; only the add path below (a structural write) does. (A store
+    // that keeps versions is never in the adopted object lane.)
     let prev: T
     let slot = -1
     if (st.obj !== null) {
@@ -453,16 +475,23 @@ export class SourceNode<T> extends DataNode<T> {
       const s = st.slotOf(key)
       if (s === undefined) {
         this.writeAdd(key, path, value, at)
+        // writeAdd appended the row at the last slot (an add never compacts)
+        if (ver !== undefined) (st.vers as Float64Array)[st.slots.length - 1] = ver
         return
       }
       slot = s
       prev = st.rowAt(s)
     }
     const before = leafAt(prev, path)
-    if (Object.is(before, value)) return // no-phantom-events, enforced once
+    if (Object.is(before, value)) {
+      // no-phantom-events, enforced once — but the version still moves
+      if (ver !== undefined) (st.vers as Float64Array)[slot] = ver
+      return
+    }
     const next = pathCopy(prev, path, value)
     if (slot >= 0) st.writeSlot(slot, next)
     else (st.obj as Record<string, T>)[key as string] = next
+    if (st.vers !== null) st.vers[slot] = ver === undefined ? NaN : ver
     this.recordUpdate(key, next, prev, path)
     rt.written(this)
   }
@@ -493,21 +522,36 @@ export class SourceNode<T> extends DataNode<T> {
   // Both directions are idempotent by law (SCHEDULE clause 10): a non-live
   // key, an absent ancestor, or an un-owned leaf is a silent no-op — fero's
   // at-least-once redelivery and cross-origin reordering land here freely.
-  remove(key: RowKey, path?: Path): void {
+  //
+  // `ver` (data 5, optional), as on write(): a FIELD delete stores it for the
+  // row, even when the delete is a no-op (the row is live, so the write
+  // happened); one that names no version and changes the row clears it. A
+  // whole-row remove drops the row's version with the row — no tombstone is
+  // kept, so the version of a removed row reads undefined. A remove of a
+  // non-live key stores nothing.
+  remove(key: RowKey, path?: Path, ver?: number): void {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.remove(key, path))
+      rt.queueWrite(() => this.remove(key, path, ver))
       return
     }
+    if (ver !== undefined && (typeof ver !== 'number' || ver !== ver))
+      throw new Error(`data: remove at [${String(key)}] — a version is a number, not NaN (got ${String(ver)})`)
     if (!this.store.has(key)) return
     if (path !== undefined && path.length > 0) {
       const st = this.store
+      if (ver !== undefined && st.vers === null) st.keepVersions() // once: promotes an adopted object store
       const prev = st.get(key) as T
-      const next = pathDelete(prev, path)
-      if (next === null) return // absent ancestor/leaf — idempotent no-op
+      const next = pathDelete(prev, path) // throws on an array element (clause 10a) — before any store write
       const slot = st.obj !== null ? -1 : st.slotOf(key)!
+      if (next === null) {
+        // absent ancestor/leaf — idempotent no-op; the version still moves
+        if (ver !== undefined) (st.vers as Float64Array)[slot] = ver
+        return
+      }
       if (slot >= 0) st.writeSlot(slot, next)
       else (st.obj as Record<string, T>)[key as string] = next
+      if (st.vers !== null) st.vers[slot] = ver === undefined ? NaN : ver
       this.recordUpdate(key, next, prev, path, true)
       rt.written(this)
       return

@@ -13,7 +13,7 @@ import {
   HTML, SVG, normChildren,
   h, Fragment, For, ErrorBoundary, jsx, jsxs, jsxDEV,
   fromAsync, exportContract, InMemoryBacking,
-  ingest, lane, HOT, mount,
+  ingest, lane, HOT, mount, versionOf,
   DataNode, Runtime, handleFor, materialize, domLinks, liveLists,
 } from 'data'
 import type {
@@ -207,11 +207,23 @@ const rep: IngestReport = ingest(d, [{ t: 'add', k: 'z', v: rows.a }], {
 void rep.applied
 const hot: HotLane = lane(d)
 hot([{ type: HOT.update, key: ['a', 'val'], value: 11 }])
+// data 5: one version per record rides beside the records (an array or a
+// Float64Array), and versionOf reads it back (number | undefined).
+hot([{ type: HOT.update, key: ['a', 'val'], value: 12 }], [7])
+hot([{ type: HOT.remove, key: ['a', 'nested'] }], Float64Array.of(8))
+const ver: number | undefined = versionOf(d, 'a')
+// @ts-expect-error — a version is a number (fero's text form is converted first)
+hot([{ type: HOT.update, key: ['a', 'val'], value: 13 }], ['38S9'])
+// @ts-expect-error — versionOf may be undefined (no row, or no version)
+const verNum: number = versionOf(d, 'a')
+// @ts-expect-error — the version rides the second argument, never the record
+hot([{ type: HOT.update, key: ['a', 'val'], value: 14, version: 9 }])
 const backing2 = new InMemoryBacking<Row>(new Runtime(), rows)
 const mounted: MountHandle<Row> = mount(new Runtime(), backing2)
 mounted.apply([{ t: 'update', k: 'a', path: ['val'], v: 12 }])
 mounted.dispose()
 
+void ver; void verNum
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
 void bp; void normed; void bn; void Comp2; void fr; void fo; void eb; void jv; void js2

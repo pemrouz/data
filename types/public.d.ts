@@ -1175,6 +1175,11 @@ export declare function ingest(
 // W7: the hot ingest lane — fero's frame-run Rec shape applied VERBATIM
 // (numeric type tags, [rowKey, ...fieldPath] key paths, lazy-record safe,
 // values installed by reference). Object-born (keyed) sources only.
+// data 5: an optional second argument carries one version per record
+// (versions[i] for records[i]; same length, or the call throws). Each is
+// stored for the row its record touches, even when the record changes
+// nothing; a whole-row remove drops it with the row. A NaN version rejects
+// its record alone. The record itself never carries a version.
 export declare const HOT: { readonly update: 0; readonly insert: 1; readonly remove: 2 }
 export interface HotRecord {
   readonly type: number // HOT.*
@@ -1182,8 +1187,12 @@ export interface HotRecord {
   readonly value?: unknown
   readonly at?: string | number // root-insert minted key when key is []
 }
-export type HotLane = (records: readonly HotRecord[]) => IngestReport
+export type HotLane = (records: readonly HotRecord[], versions?: ArrayLike<number>) => IngestReport
 export declare function lane(target: object, opts?: IngestOpts): HotLane
+// data 5: the version a row's last versioned write stored — undefined when
+// the row is not live, no write named one, or its last change named none.
+// Never a field of the row. Target: a $() source handle or a raw SourceNode.
+export declare function versionOf(target: object, key: RowKey): number | undefined
 
 // The pluggable-source boundary (plan §3.6): load/apply/subscribe.
 export interface SourceBacking<T> {

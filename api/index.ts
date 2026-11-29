@@ -43,7 +43,7 @@ export { onCleanup } from '../kernel/scope.ts'
 // module, so classic/automatic interop shares one module instance — and dist
 // mirrors the tree file-for-file (build.mjs), so that holds on npm as well.
 export { jsx, jsxs, jsxDEV } from '../jsx/runtime.ts'
-export { ingest, fromAsync, exportContract, InMemoryBacking, lane, HOT, wireSink, mount } from '../seam/index.ts'
+export { ingest, fromAsync, exportContract, InMemoryBacking, lane, HOT, wireSink, mount, versionOf } from '../seam/index.ts'
 // Devtools-support re-exports: the devtools layer and its consumers need these
 // BY VALUE (instanceof DataNode, the Runtime class), reachable from the main
 // entry so nobody imports kernel paths of their own — one module instance,

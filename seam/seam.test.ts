@@ -26,7 +26,7 @@ import { connectRecords, materialize } from '../compat/v2-records.ts'
 import { RESERVED } from '../contract/index.ts'
 import type { ChangeRecordV2, WireRecord } from '../contract/index.ts'
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { ingest, lane, HOT, wireSink, mount, fromAsync, InMemoryBacking, exportContract } from './index.ts'
+import { ingest, lane, HOT, wireSink, mount, fromAsync, InMemoryBacking, exportContract, versionOf } from './index.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -717,6 +717,100 @@ test('lane(): per-record isolation + fixed origin suppression; array-born target
   // Array-born sources are refused at lane construction, not per call.
   const arr = new SourceNode<any>(rt, [{ n: 1 }])
   assert.throws(() => lane(arr), /object-born/)
+})
+
+// ── data 5: versions ride the lane (data-lane.2, data-lane.3, data-store.5) ──
+
+test('lane(records, versions): each record stores its version for its row — the record form is untouched', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1, meta: { note: 0 } }, x: { n: 0 } })
+  conform(src)
+  const batches = captureBatches(src)
+  const apply = lane(src)
+  // Frozen records: the lane may not add, drop or rewrite a field (the pinned
+  // { type, key, value, at? } form — a version is never put on the record).
+  const recs = [
+    { type: HOT.update, key: ['a', 'n'], value: 2 }, // a field write
+    { type: HOT.insert, key: [], value: { n: 9 }, at: 'b' }, // a root insert, key in `at`
+    { type: HOT.insert, key: ['c'], value: { n: 3 } }, // a root insert, key[0]
+    { type: HOT.remove, key: ['a', 'meta', 'note'] }, // a field delete
+    { type: HOT.remove, key: ['x'] }, // a whole-row remove
+    { type: HOT.remove, key: ['ghost'] }, // a no-op remove of a dead key
+  ].map((r) => Object.freeze(r))
+  const report = apply(recs, [11, 12, 13, 14, 15, 16])
+  same(report, { applied: 6, rejected: 0 })
+  same(batches.length, 1) // still ONE commit for the frame-run
+  same([versionOf(src, 'a'), versionOf(src, 'b'), versionOf(src, 'c')], [14, 12, 13]) // a: its LAST record's
+  same(versionOf(src, 'x'), undefined) // dropped with the row
+  same(versionOf(src, 'ghost'), undefined)
+  same(Object.keys(recs[1]), ['type', 'key', 'value', 'at'])
+  ok(src.get('b') === recs[1].value, 'values still install by reference')
+
+  // A redelivered frame changes no value, but every record still moves its
+  // row's version (a row's version is its last write's); nothing is emitted,
+  // and the unchanged rows are the same objects (data-store.5).
+  const rowA = src.get('a')
+  const rowB = src.get('b')
+  same(apply([recs[0], recs[1]], Float64Array.of(21, 22)), { applied: 2, rejected: 0 })
+  same(batches.length, 1)
+  same([versionOf(src, 'a'), versionOf(src, 'b')], [21, 22])
+  ok(src.get('a') === rowA && src.get('b') === rowB)
+
+  // Without versions the lane is data 4's: the row changes and its old
+  // version no longer describes it, so it clears.
+  apply([{ type: HOT.update, key: ['c', 'n'], value: 4 }])
+  same(versionOf(src, 'c'), undefined)
+  same(src.get('c'), { n: 4 })
+})
+
+test('lane(records, versions): a length mismatch is loud before anything applies; a NaN version rejects its record alone', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  const batches = captureBatches(src)
+  const rejects: any[] = []
+  const apply = lane(src, { onReject: (rj) => rejects.push(rj) })
+  assert.throws(
+    () => apply([{ type: HOT.update, key: ['a', 'n'], value: 2 }], [1, 2]),
+    /got 2 version\(s\) for 1 record\(s\)/,
+  )
+  same(batches.length, 0)
+  same(src.get('a'), { n: 1 })
+
+  const report = apply(
+    [
+      { type: HOT.update, key: ['a', 'n'], value: 2 },
+      { type: HOT.insert, key: ['b'], value: { n: 5 } }, // poison: NaN version
+      { type: HOT.insert, key: ['c'], value: { n: 6 } },
+    ],
+    [7, NaN, 9],
+  )
+  same(report, { applied: 2, rejected: 1 })
+  same(rejects.length, 1)
+  same(rejects[0].index, 1)
+  ok(/not NaN/.test(String(rejects[0].error)))
+  same(src.hasRow('b'), false) // the rejected record wrote nothing
+  same([versionOf(src, 'a'), versionOf(src, 'c')], [7, 9])
+  same(batches.length, 1)
+
+  // A source the lane never handed a version keeps no column (data 4 cost).
+  const plain = new SourceNode<any>(rt, { a: { n: 1 } })
+  lane(plain)([{ type: HOT.update, key: ['a', 'n'], value: 2 }, { type: HOT.insert, key: ['z'], value: {} }])
+  same(plain.store.vers, null)
+})
+
+test('versionOf(): reads a source handle or a raw SourceNode; operator views are refused', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1 } })
+  lane(src)([{ type: HOT.update, key: ['a', 'n'], value: 2 }], [3])
+  same(versionOf(src, 'a'), 3)
+  same(versionOf(src, 'nope'), undefined)
+  const view = filter(src, () => true)
+  assert.throws(() => versionOf(view as any, 'a'), /must be a source/)
+  // Mid-batch it is current, like every source read (clause 2a).
+  rt.batch(() => {
+    lane(src)([{ type: HOT.update, key: ['a', 'n'], value: 3 }], [4]) // nested batch: applies inline
+    same(versionOf(src, 'a'), 4)
+  })
 })
 
 // Regression (clause 10d re-review): rejects were delivered AFTER

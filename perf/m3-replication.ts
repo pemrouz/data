@@ -23,6 +23,13 @@
 // 2. CROSS-LANE STATE EQUALITY: all three framings replay the IDENTICAL
 //    script, so their live sets and derived sums must agree exactly — a
 //    silently-diverging lane fails long before any ratio matters.
+// 3. data 5: THE VERSIONED LANE. A fourth engine replays the same script at
+//    frame-16 with one version per record (lane(records, versions), a
+//    Float64Array beside each frame). It must stay under the SAME ceiling
+//    (best-of-rounds ≤ 2.5 µs/rec), end state-equal to the others, and hold
+//    exactly the last version each live row was given. The plain lanes never
+//    name a version, so they keep data 4's store (no column) — their numbers
+//    are data 4's path. The versioned/plain ratio is printed, not gated.
 //
 // Run: node --experimental-strip-types --no-warnings perf/m3-replication.ts
 
@@ -70,6 +77,7 @@ function mkEngine() {
 const e16 = mkEngine()
 const eRec = mkEngine()
 const e512 = mkEngine()
+const eVer = mkEngine()
 
 const hotOf = (op: Op) =>
   op.t === 0
@@ -98,10 +106,38 @@ const applyFramed = (e: ReturnType<typeof mkEngine>, size: number) => (ops: Op[]
   }
   if (frame.length) e.lane(frame)
 }
+// The versioned lane: each record's version is its place in the whole
+// stream (a running count, as a log position would be). verModel holds the
+// last version each live row was given — removes drop it with the row. The
+// model is kept OUTSIDE the timed call (modelVersions, after each replay).
+let verSeq = 0
+const verModel = new Map<string, number>()
+const applyVersioned = (e: ReturnType<typeof mkEngine>, size: number) => (ops: Op[]) => {
+  const frame: any[] = []
+  const vers = new Float64Array(size)
+  for (let i = 0; i < ops.length; i++) {
+    vers[frame.length] = ++verSeq
+    frame.push(hotOf(ops[i]))
+    if (frame.length === size) {
+      e.lane(frame, vers)
+      frame.length = 0
+    }
+  }
+  if (frame.length) e.lane(frame, vers.subarray(0, frame.length))
+}
+const modelVersions = (ops: Op[]) => {
+  let v = verSeq - ops.length // the replay just numbered these ops base+1 .. verSeq
+  for (const op of ops) {
+    v++
+    if (op.t === 2) verModel.delete(op.k)
+    else verModel.set(op.k, v)
+  }
+}
 const CASES: [string, (ops: Op[]) => void][] = [
   ['lane/frame16', applyFramed(e16, 16)],
   ['lane/rec', applyFramed(eRec, 1)],
   ['lane/frame512', applyFramed(e512, 512)],
+  ['lane/frame16+versions', applyVersioned(eVer, 16)],
 ]
 
 function sample(fn: (ops: Op[]) => void, ops: Op[]): number {
@@ -114,15 +150,19 @@ function sample(fn: (ops: Op[]) => void, ops: Op[]): number {
 for (let w = 0; w < 2; w++) {
   const ops = script()
   for (const [, fn] of CASES) fn(ops)
+  modelVersions(ops)
 }
 
 const ROUNDS = 11
-const info = { f16: [] as number[], rec: [] as number[], f512: [] as number[] }
+const info = { f16: [] as number[], rec: [] as number[], f512: [] as number[], ver: [] as number[], ratio: [] as number[] }
 for (let r = 0; r < ROUNDS; r++) {
   const ops = script() // ONE script per round; every lane replays it
   info.f16.push(sample(CASES[0][1], ops))
   info.rec.push(sample(CASES[1][1], ops))
   info.f512.push(sample(CASES[2][1], ops))
+  info.ver.push(sample(CASES[3][1], ops))
+  modelVersions(ops)
+  info.ratio.push(info.ver[r] / info.f16[r]) // inside one round: the versioned/plain cost
 }
 const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
 
@@ -131,7 +171,7 @@ const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
 // diverging lane long before any timing matters).
 {
   const ref = e16.src.snapshot()
-  for (const [name, e] of [['rec', eRec], ['frame512', e512]] as const) {
+  for (const [name, e] of [['rec', eRec], ['frame512', e512], ['frame16+versions', eVer]] as const) {
     const snap = e.src.snapshot()
     if (ref.size !== snap.size) throw new Error(`state divergence (${name}): ${ref.size} rows vs ${snap.size}`)
     for (const [k, a] of ref) {
@@ -145,14 +185,28 @@ const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
   }
 }
 
+// The versioned lane holds exactly the last version each live row was given;
+// the plain lanes never made a version column (data 4's store).
+{
+  for (const k of eVer.src.snapshot().keys()) {
+    const got = eVer.src.versionOf(k)
+    if (got !== verModel.get(k as string))
+      throw new Error(`version divergence at ${String(k)}: ${got} vs model ${verModel.get(k as string)}`)
+  }
+  for (const [name, e] of [['frame16', e16], ['rec', eRec], ['frame512', e512]] as const)
+    if (e.src.store.vers !== null) throw new Error(`plain lane ${name} grew a version column`)
+}
+
 const f16 = med(info.f16)
 const f16best = Math.min(...info.f16)
+const verBest = Math.min(...info.ver)
 console.log(`lane/frame16 ${f16.toFixed(3)} µs/rec (best ${f16best.toFixed(3)})   lane/rec ${med(info.rec).toFixed(3)}   lane/frame512 ${med(info.f512).toFixed(3)}`)
+console.log(`lane/frame16+versions ${med(info.ver).toFixed(3)} µs/rec (best ${verBest.toFixed(3)})   versioned/plain ${med(info.ratio).toFixed(3)} (median of in-round ratios, informational)`)
 console.log('---')
 const CEIL = 2.5
-console.log(`frame-16 best-of-rounds ${f16best.toFixed(3)} µs/rec (gate ≤ ${CEIL}); frame-16 batching is the D1 design point`)
-if (f16best > CEIL) {
-  console.log(`FAIL: M3 replication gate exceeded (best ${f16best.toFixed(3)} > ${CEIL})`)
+console.log(`frame-16 best-of-rounds ${f16best.toFixed(3)} µs/rec, with versions ${verBest.toFixed(3)} (gate ≤ ${CEIL} each); frame-16 batching is the D1 design point`)
+if (f16best > CEIL || verBest > CEIL) {
+  console.log(`FAIL: M3 replication gate exceeded (best ${f16best.toFixed(3)}, with versions ${verBest.toFixed(3)}; ceiling ${CEIL})`)
   process.exit(1)
 }
-console.log(`PASS: M3 replication lane within budget (three framings state-equal; sinks ${e16.sink()})`)
+console.log(`PASS: M3 replication lane within budget (four lanes state-equal, versions exact; sinks ${e16.sink()})`)

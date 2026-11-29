@@ -724,3 +724,217 @@ test('M6 P3: virtual order — tail appends synthesize orderInserts (key ≡ ind
   assert.ok(bigSrc.store.ident && bigSrc.rowCount() === 231_000)
   assert.ok(dt < 5, `231k array adoption took ${dt.toFixed(2)} ms — must be ~0 (O(1), no per-row walk)`)
 })
+
+// ── data 5: the row version (data-lane.1, data-store.5) ──────────────────────
+// A write may name the row's version. The store keeps it in a column by slot
+// (never in the row, never in a Map) and keeps it even when the write changes
+// nothing: a row's version is its LAST write's.
+
+test('data 5: write(…, ver) stores the version — even for a no-op write — with no delta and the same row object', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Row>(rt, rows()) // adopted object lane
+  conform(src)
+  const batches: CommitBatch<Row>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  assert.strictEqual(src.store.vers, null, 'no column until a write names a version')
+  assert.strictEqual(src.versionOf('a'), undefined)
+
+  src.write('a', ['val'], 11, undefined, 5)
+  assert.strictEqual(src.versionOf('a'), 5)
+  assert.ok(src.store.obj === null, 'the first versioned write promotes (the column needs slots)')
+  same(batches.length, 1)
+  assert.strictEqual(src.versionOf('b'), undefined, 'rows not written yet have no version')
+
+  // A write that changes nothing: the version moves, nothing is emitted, and
+  // the row stays the very same object (data-store.5).
+  const rowA = src.get('a')
+  src.write('a', ['val'], 11, undefined, 6)
+  assert.strictEqual(src.versionOf('a'), 6)
+  same(batches.length, 1, 'a no-op write emits nothing (clause 8), versioned or not')
+  assert.ok(src.get('a') === rowA && src.get('a') === src.get('a'), 'two reads of an unchanged row give the same object')
+  same(Object.keys(rowA!), ['region', 'val'], 'the version is never a field of the row')
+
+  // Another row's write leaves this one alone.
+  src.write('b', [], { region: 'south', val: 21 }, undefined, 7)
+  assert.ok(src.get('a') === rowA)
+  assert.strictEqual(src.versionOf('a'), 6)
+  assert.strictEqual(src.versionOf('b'), 7)
+
+  // An unversioned write that CHANGES the row clears its version; one that
+  // changes nothing leaves it.
+  src.write('a', ['val'], 12)
+  assert.strictEqual(src.versionOf('a'), undefined)
+  src.write('a', ['val'], 12, undefined, 8)
+  src.write('a', ['val'], 12)
+  assert.strictEqual(src.versionOf('a'), 8)
+
+  // Adds: with a version, and without (a fresh slot never shows a stale number).
+  src.write('d', [], { region: 'east', val: 1 }, undefined, 9)
+  src.write('e', [], { region: 'east', val: 2 })
+  assert.strictEqual(src.versionOf('d'), 9)
+  assert.strictEqual(src.versionOf('e'), undefined)
+
+  // Large versions are exact up to 2^53 (an epoch in the high bits).
+  src.write('d', ['val'], 1, undefined, 2 ** 53 - 1)
+  assert.strictEqual(src.versionOf('d'), 2 ** 53 - 1)
+
+  // NaN and non-numbers are refused BEFORE anything is written.
+  const rowD = src.get('d')
+  assert.throws(() => src.write('d', ['val'], 2, undefined, NaN), /a version is a number, not NaN/)
+  assert.throws(() => src.write('d', ['val'], 2, undefined, '3' as any), /a version is a number/)
+  assert.ok(src.get('d') === rowD)
+  assert.strictEqual(src.versionOf('d'), 2 ** 53 - 1)
+
+  // A deep write to a dead key still throws and stores nothing.
+  assert.throws(() => src.write('ghost', ['val'], 1, undefined, 10), /not live/)
+  assert.strictEqual(src.versionOf('ghost'), undefined)
+
+  // A data 4 caller never pays: no versions, no column.
+  const plain = new SourceNode<Row>(rt, rows())
+  plain.write('a', ['val'], 2)
+  plain.remove('b')
+  plain.write('z', [], { region: 'x', val: 0 })
+  assert.strictEqual(plain.store.vers, null)
+  assert.ok(plain.store.obj !== null || plain.store.keySlot.size > 0)
+})
+
+test('data 5: remove(…, ver) — a field delete stores it (even a no-op), a whole-row remove drops it', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { a: { n: 1, meta: { note: 0 } }, b: { list: [1, 2] } })
+  conform(src)
+  src.remove('a', ['meta', 'note'], 3)
+  assert.strictEqual(src.versionOf('a'), 3)
+  same(src.get('a'), { n: 1, meta: {} })
+  const rowA = src.get('a')
+  src.remove('a', ['meta', 'note'], 4) // absent leaf: a no-op delete, the version still moves
+  assert.strictEqual(src.versionOf('a'), 4)
+  assert.ok(src.get('a') === rowA)
+  src.remove('a', ['n']) // unversioned and it changes the row: the version clears
+  assert.strictEqual(src.versionOf('a'), undefined)
+
+  // An array element delete is refused (clause 10a) and stores nothing.
+  src.write('b', ['list'], [1, 2], undefined, 5)
+  assert.throws(() => src.remove('b', ['list', 0], 6), /sparse hole/)
+  assert.strictEqual(src.versionOf('b'), 5)
+
+  // A whole-row remove drops the version with the row (no tombstone) …
+  src.remove('b', undefined, 7)
+  assert.strictEqual(src.versionOf('b'), undefined)
+  // … a remove of a non-live key stores nothing …
+  src.remove('ghost', undefined, 8)
+  src.remove('ghost', ['x'], 8)
+  assert.strictEqual(src.versionOf('ghost'), undefined)
+  // … and the row added again starts fresh.
+  src.write('b', [], { list: [] })
+  assert.strictEqual(src.versionOf('b'), undefined)
+  src.write('b', [], { list: [3] }, undefined, 9)
+  assert.strictEqual(src.versionOf('b'), 9)
+  assert.throws(() => src.remove('b', undefined, NaN), /not NaN/)
+  assert.ok(src.hasRow('b'))
+})
+
+test('data 5: array-born sources keep versions in the ident lane, through materialize and compaction', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<{ v: number }>(rt, [{ v: 0 }, { v: 1 }, { v: 2 }])
+  conform(src)
+  src.write(1, ['v'], 10, undefined, 100)
+  src.write(3, [], { v: 3 }, undefined, 103) // a tail append: key 3 ≡ slot 3
+  assert.ok(src.store.ident, 'versions do not leave the ident lane (slot ≡ key there)')
+  assert.strictEqual(src.versionOf(1), 100)
+  assert.strictEqual(src.versionOf(3), 103)
+  assert.strictEqual(src.versionOf(0), undefined)
+  src.insert({ v: 4 }) // an unversioned append
+  assert.strictEqual(src.versionOf(4), undefined)
+  src.remove(0) // the first remove materializes the keys
+  assert.ok(!src.store.ident)
+  assert.strictEqual(src.versionOf(1), 100)
+  assert.strictEqual(src.versionOf(3), 103)
+  for (let i = 5; i < 40; i++) src.write(i, [], { v: i }, undefined, 1000 + i)
+  for (let i = 5; i < 38; i++) src.remove(i) // past half holes: the store compacts
+  assert.ok(src.store.holes < 20, 'compaction ran')
+  same([1, 2, 3, 4, 38, 39].map((k) => src.versionOf(k)), [100, undefined, 103, undefined, 1038, 1039])
+  same(src.versionOf(5), undefined)
+})
+
+test('data 5: a versioned write issued inside an effect queues WITH its version', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<Row>(rt, rows())
+  let once = false
+  src.connect({
+    wantsOrder: false,
+    origin: null,
+    apply: () => {
+      if (once) return
+      once = true
+      src.write('c', ['val'], 31, undefined, 42) // re-entrant: queued as the next commit
+      src.remove('a', undefined, 43)
+    },
+  })
+  src.write('b', ['val'], 21, undefined, 41)
+  assert.strictEqual(src.versionOf('b'), 41)
+  assert.strictEqual(src.versionOf('c'), 42)
+  assert.strictEqual(src.get('c')!.val, 31)
+  assert.strictEqual(src.hasRow('a'), false)
+})
+
+test('data 5: the version column matches a reference model through seeded churn (adds, no-ops, field deletes, removes, compaction)', () => {
+  let seed = 0x5eed
+  const rand = (n: number) => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return seed % n
+  }
+  for (const born of ['object', 'promoted'] as const) {
+    const rt = new Runtime()
+    const init: Record<string, any> = {}
+    for (let i = 0; i < 20; i++) init['k' + i] = { n: i, f: { x: 1 } }
+    const src = new SourceNode<any>(rt, init)
+    if (born === 'promoted') src.promote()
+    conform(src)
+    const ref = new Map<string, number | undefined>() // live key → version
+    for (let i = 0; i < 20; i++) ref.set('k' + i, undefined)
+    let ver = 1
+    for (let step = 0; step < 4000; step++) {
+      const k = 'k' + rand(48)
+      const v = rand(4) === 0 ? undefined : ver++
+      const live = ref.has(k)
+      const op = rand(10)
+      const doStep = () => {
+        if (op < 4) {
+          // a field write: a no-op one time in three
+          if (!live) return
+          const row = src.get(k)
+          const val = rand(3) === 0 ? row.n : row.n + 1
+          const changes = !Object.is(row.n, val)
+          src.write(k, ['n'], val, undefined, v)
+          if (v !== undefined) ref.set(k, v)
+          else if (changes) ref.set(k, undefined)
+        } else if (op < 6) {
+          // a whole-row write: an add or an update
+          src.write(k, [], { n: step, f: { x: 1 } }, undefined, v)
+          ref.set(k, v)
+        } else if (op < 7) {
+          // a field delete: a no-op when the field is gone
+          if (!live) {
+            src.remove(k, ['f', 'x'], v)
+            return
+          }
+          const had = src.get(k).f?.x !== undefined
+          src.remove(k, ['f', 'x'], v)
+          if (v !== undefined) ref.set(k, v)
+          else if (had) ref.set(k, undefined)
+        } else {
+          src.remove(k, undefined, v)
+          ref.delete(k)
+        }
+      }
+      if (rand(5) === 0) rt.batch(doStep)
+      else doStep()
+      for (let j = 0; j < 48; j++) {
+        const kk = 'k' + j
+        if (src.versionOf(kk) !== ref.get(kk))
+          throw new Error(`${born} step ${step}: ${kk} version ${src.versionOf(kk)} vs model ${ref.get(kk)}`)
+      }
+    }
+    assert.ok(src.store.vers !== null)
+  }
+})

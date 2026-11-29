@@ -27,6 +27,22 @@
 // no tombstones (the first del promotes), so okeys is always exactly the
 // live key set while adopted.
 
+//
+// ── THE VERSION COLUMN (data 5) ──────────────────────────────────────────────
+// A caller that tracks versions (fero: a record's place in its log) can hand
+// a version to each write. The store keeps it in `vers`, a Float64Array
+// indexed by SLOT, beside `slots`: one number per row, read by key (the
+// keySlot probe, then one load). It is never a field of the row handed out
+// and never a separate Map (fero's E-62: a Map costs a write +8 to +397 ns
+// and 29 to 53 B a row). The column costs 8 B a slot (8 to 16 B a row, as it
+// grows by doubling) and about one memory touch a lane record: +5 to +26 ns
+// at 10^3 rows, +16 to +80 ns at 10^5 to 10^6 (STATUS "data 5"). It never
+// shrinks; compaction only moves versions down. NaN means "no version". The
+// column is made on the first versioned write (keepVersions); a store that
+// never sees a version never pays for it. Every slot appended while the
+// column exists gets an entry (NaN until a version is written), so a stale
+// number can never show through a new row.
+
                                                   
 
 export class Store    {
@@ -38,6 +54,7 @@ export class Store    {
                                         // adopted lane — null once promoted
                                  // adopted iteration order (Object.keys at adopt)
                          // adopted-ARRAY lane: key i ≡ slot i, no keySlot/slotKey
+                                    // the version column, by slot (NaN = none); null until keepVersions()
 
   constructor() {
     this.slots = []
@@ -48,6 +65,43 @@ export class Store    {
     this.obj = null
     this.okeys = null
     this.ident = false
+    this.vers = null
+  }
+
+  // ── THE VERSION COLUMN ─────────────────────────────────────────────────────
+  // Start keeping a version per row. The column is indexed by slot, so an
+  // adopted OBJECT store is promoted first (it has no slots); an ident array
+  // store keeps its lane (there key i ≡ slot i already). Rows that exist now
+  // have no version (NaN). Idempotent.
+  keepVersions()       {
+    if (this.vers !== null) return
+    if (this.obj !== null) this.promote()
+    const v = new Float64Array(Math.max(16, this.slots.length * 2))
+    v.fill(NaN)
+    this.vers = v
+  }
+
+  // Room for one more slot at index `slot` (the append paths call this).
+          verAppend(slot        )       {
+    let v = this.vers                
+    if (slot >= v.length) {
+      const n = new Float64Array(v.length * 2)
+      n.set(v)
+      n.fill(NaN, v.length)
+      this.vers = v = n
+    }
+    v[slot] = NaN
+  }
+
+  // The version of a live row, or undefined (not live, no version, or no
+  // column). The probe is the same one a row read makes.
+  verOf(key        )                     {
+    const v = this.vers
+    if (v === null) return undefined
+    const s = this.slotOf(key)
+    if (s === undefined) return undefined
+    const x = v[s]
+    return x === x ? x : undefined // NaN = no version
   }
 
   // ── ADOPTED-ARRAY (IDENT) MODE (M6 Phase 3) ────────────────────────────────
@@ -182,6 +236,7 @@ export class Store    {
         // tail append: key === slot — identity preserved
         this.slots.push(row)
         this.nextKey = (key          ) + 1
+        if (this.vers !== null) this.verAppend(key          )
         return undefined
       }
       this.materializeKeys() // non-append new key — leave the ident lane
@@ -205,6 +260,7 @@ export class Store    {
     this.slotKey.push(key)
     this.keySlot.set(key, slot)
     if (typeof key === 'number' && key >= this.nextKey) this.nextKey = key + 1
+    if (this.vers !== null) this.verAppend(slot)
     return undefined
   }
 
@@ -224,10 +280,12 @@ export class Store    {
   compact()       {
     const slots                    = []
     const slotKey           = []
+    const v = this.vers // moves with its row: a survivor's new slot is never above its old one
     for (let i = 0; i < this.slots.length; i++) {
       const k = this.slotKey[i]
       if (this.keySlot.get(k) === i) {
         this.keySlot.set(k, slots.length)
+        if (v !== null) v[slots.length] = v[i]
         slots.push(this.slots[i])
         slotKey.push(k)
       }
