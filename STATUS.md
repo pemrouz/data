@@ -169,15 +169,15 @@ fero's slice 1. The numbers are that probe's, at a million rows on a shared
    when it is read. This is the compact backing of fero's V5-21 item 3,
    now the store of every fero server. A first read by key cost 984 ns,
    against 333 for data's own object row and 496 by number.
-2. **Rows keyed by that number** (data-backing.2). On a server, data keys a
-   source's rows by their number in the backing inside its own tables, and
-   every order, tie, page cursor and key it gives out uses the row's text
-   key, compared in UTF-16 code units, read from the backing. A row number
-   differs from server to server, so it never leaves data. A view cost 8 to
-   41 % less a changed row. Its check: data's suite runs each operator over
-   a backing that numbers the same rows in two orders, and the output must
-   be byte-equal; a type check keeps the row number out of every public
-   type (fero's spec/ROWSTORE.md part 7).
+2. **Rows keyed by that number** (data-backing.2 and .5). On a server, data
+   keys a source's rows by their number in the backing inside its own
+   tables, and every order, tie, page cursor and key it gives out uses the
+   row's text key, compared in UTF-16 code units, read from the backing. A
+   row number differs from server to server, so it never leaves data. A view
+   cost 8 to 41 % less a changed row. Its check: data's suite runs each
+   operator over a backing that numbers the same rows in two orders, and the
+   output must be byte-equal; a type check keeps the row number out of every
+   public type (fero's spec/ROWSTORE.md part 7).
 3. **Knowing the listeners, and the fields they read** (data-backing.3).
    data knows whether anything listens to a source and which fields its
    listeners read, and tells the backing when either changes. While nothing
@@ -190,16 +190,20 @@ fero's slice 1. The numbers are that probe's, at a million rows on a shared
    and .2), and the version column (data-store.2), which clients use.
 
 The four go out together as data 5's pre-release for fero's slice 1, and it
-passes data's own perf pins first. Owed with item 1: what a read of an
-unchanged row gives on a backing. fero's API promises the same object
-(`===`) for data's object rows, and on a compact source a frozen value that
-code compares by version (fero's V5-21 item 4); every fero server now has
-such a source, so fero's owner is asked. fero has since measured the
-cheapest memo that would keep `===` on a server (its probes/p4-perf/memo):
-no cost while nothing is handed out, about 69 ns a changed row while rows
-are, a first read 34 to 61 % dearer and a read again much cheaper; its
-card 0005 gives both options, with REQUIREMENTS PERF-10's 100 ns held-row
-read, which a server misses either way.
+passes data's own perf pins first. With item 1, what a read of an
+unchanged row gives is settled (fero's V5-43 item 1, 2026-11-30). On a
+client, two reads give the same object (`===`), as now (data-store.5). On
+a server, the backing hands out a new frozen value at each read, made from
+bytes, and code compares two reads by version; data keeps no memo of rows
+it hands out (data-backing.6). fero's PERF-10, a held-row read under 100
+ns, binds clients only.
+fero's kernel now copies two of data 5's deep-write laws in its own apply,
+so a change to them breaks fero's server and client rows apart (fero's
+SHAPES section 4 and NOTES 50, settled 2026-11-30): a field write of
+`undefined` to a field the row lacks writes nothing, and a remove of a
+field that holds `undefined` removes nothing. The same goes for a write
+below an array (the array is kept) or below bytes (spread into an object),
+which fero copies or keeps out until its shape rule.
 
 **Then:**
 
