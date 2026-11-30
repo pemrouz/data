@@ -170,9 +170,14 @@ fero's slice 1. The numbers are that probe's, at a million rows on a shared
    now the store of every fero server. A first read by key cost 984 ns,
    against 333 for data's own object row and 496 by number.
 2. **Rows keyed by that number** (data-backing.2). On a server, data keys a
-   source's rows by their number in the backing: a change record and every
-   view's table hold the number, and a text key is read from the backing
-   only when code asks for it. A view cost 8 to 41 % less a changed row.
+   source's rows by their number in the backing inside its own tables, and
+   every order, tie, page cursor and key it gives out uses the row's text
+   key, compared in UTF-16 code units, read from the backing. A row number
+   differs from server to server, so it never leaves data. A view cost 8 to
+   41 % less a changed row. Its check: data's suite runs each operator over
+   a backing that numbers the same rows in two orders, and the output must
+   be byte-equal; a type check keeps the row number out of every public
+   type (fero's spec/ROWSTORE.md part 7).
 3. **Knowing the listeners, and the fields they read** (data-backing.3).
    data knows whether anything listens to a source and which fields its
    listeners read, and tells the backing when either changes. While nothing
@@ -189,7 +194,12 @@ passes data's own perf pins first. Owed with item 1: what a read of an
 unchanged row gives on a backing. fero's API promises the same object
 (`===`) for data's object rows, and on a compact source a frozen value that
 code compares by version (fero's V5-21 item 4); every fero server now has
-such a source, so fero's owner is asked.
+such a source, so fero's owner is asked. fero has since measured the
+cheapest memo that would keep `===` on a server (its probes/p4-perf/memo):
+no cost while nothing is handed out, about 69 ns a changed row while rows
+are, a first read 34 to 61 % dearer and a read again much cheaper; its
+card 0005 gives both options, with REQUIREMENTS PERF-10's 100 ns held-row
+read, which a server misses either way.
 
 **Then:**
 
@@ -201,7 +211,8 @@ such a source, so fero's owner is asked.
   client, the backing's number on a server. D2 makes each step a callable
   made on use, with `at()` and `get()`, no child handle kept for the
   parent's life, and the read verbs `connect`, `changes` and `past`. It is
-  breaking.
+  breaking. When D1 starts, m3 gains a case at a million keys: at 10,000 it
+  cannot see the lane's cost at a million rows (fero's review, 2026-11-30).
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -212,10 +223,11 @@ such a source, so fero's owner is asked.
   with its SCHEDULE bump, and the rest.
 
 **Open for the backing's design** (fero's spec/NOTES.md tracks each, with
-the slice it must close by): what a restart, a snapshot or a slot move does
-to row numbers; how data learns at once that a listener came or went; and
-views that keep a table per row (a filter, a top 10, `sum`), which still go
-over fero's batch line at a million rows.
+the slice it must close by; its spec/ROWSTORE.md settles the row store on
+paper, and the text key outward): what a restart, a snapshot or a slot move
+does to row numbers; how data learns at once that a listener came or went;
+and views that keep a table per row (a filter, a top 10, `sum`), which at a
+million rows read at fero's batch line or over it.
 
 ## Wishlist ledger
 
