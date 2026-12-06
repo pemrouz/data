@@ -152,6 +152,13 @@ All timed on one 4-core machine, Node 22.23, with no other heavy job running
 
 ### Next
 
+**The backing's design is written** (2026-12-06):
+[BACKING.md](BACKING.md) settles `data-backing.1` to `.6` before their
+code: the backing's calls, rows made from bytes and frozen at each read,
+row numbers inside and text keys outward, listeners and their fields, the
+checks (C1 to C6, each with the mistakes it must catch), the pins and the
+build's four steps. Nothing of it is built yet.
+
 fero v5's decision V5-42 (2026-11-29) changes what data 5 builds first. On
 fero's servers, Rust now holds a resource's rows as key, version and value
 bytes, and runs the checks that run no app code; data reads those rows
