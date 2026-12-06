@@ -4,7 +4,7 @@
 // half lives in check.negative.ts. Never executed — compile-only, like the
 // v2 types/check.ts idiom this carries over.
 
-import { typedDollar as $, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, value } from './surface.ts'
 import type {
   ChangeRecordV2,
   Children,
@@ -22,6 +22,10 @@ import type {
   SubscriptionHandle,
   View,
   WireRecord,
+  RowBacking,
+  RowNumber,
+  RowRead,
+  Teller,
 } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -152,6 +156,24 @@ const _sc: Scalar<number> = d.length() // expect: Scalar
 const _ch: Children<Rows> = null as unknown as Children<Rows> // expect: Children is nameable
 const _chx: DataChild<Row> = _ch['anything'] // expect: Children maps names to typed child handles
 
+// ── backed (data 5): a read handle over a backing ────────────────────────────
+const noRows: RowBacking = {
+  bind: (t: Teller) => void t,
+  size: () => 0,
+  find: (_k: string, _out: RowRead) => false,
+  read: (_n: RowNumber, _out: RowRead) => false,
+  numOf: () => -1,
+  keyOf: () => undefined,
+  pass: () => {},
+  listen: () => {},
+}
+const bk = backed<Row>(noRows, { name: 'orders' }) // expect: backed<R> is a ReadonlyData<Record<string, R>>
+const bkRow: Row = bk.a[value] // expect: property sugar reads a row
+const bkVal: number = bk.get('a').val[value] // expect: get(k) and deeper children read
+const bkBig: ReadonlyData<Rows> = bk.filter((r) => r.val > 10) // expect: operators over a backed handle
+const bkSum: number = bk.sum('val')[value] // expect: aggregates key-check against R
+
+void bkRow; void bkVal; void bkBig; void bkSum
 void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
 void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter

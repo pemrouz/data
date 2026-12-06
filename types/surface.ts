@@ -377,8 +377,57 @@ export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
 // Once those two fixes land (listed in the layer's integration notes), flip
 // this to the static import.
 const API: string = '../api/index.ts'
-const { $: runtime$ } = (await import(API)) as { $: (v: unknown) => unknown }
+const { $: runtime$, backed: runtimeBacked } = (await import(API)) as {
+  $: (v: unknown) => unknown
+  backed: (backing: RowBacking, opts?: BackedOpts) => unknown
+}
 
 export function typedDollar<T extends object>(v: T): Data<T> {
   return runtime$(v) as Data<T>
+}
+
+// ── backed (data 5): a source whose rows live in a backing ───────────────────
+//
+// The twin of public.d.ts's backed section (and of seam/backing.ts). The
+// handle is a ReadonlyData: it reads and builds views like any source
+// handle, and every write verb is absent (the runtime throws on each).
+
+declare const rowNumberBrand: unique symbol
+// The backing's own number for a row; only a backing gives one out or reads
+// one, so it appears only in RowRead, RowBacking and Teller.
+export type RowNumber = number & { readonly [rowNumberBrand]: true }
+
+export interface RowRead {
+  num: RowNumber
+  key: string
+  ver: number // NaN: none
+  buf: Uint8Array
+  at: number
+  len: number
+}
+
+export interface RowBacking {
+  bind(t: Teller): void
+  size(): number
+  find(key: string, out: RowRead): boolean
+  read(num: RowNumber, out: RowRead): boolean
+  numOf(key: string): RowNumber | -1
+  keyOf(num: RowNumber): string | undefined
+  pass(out: RowRead, visit: () => void): void
+  listen(on: boolean, fields: readonly string[] | null): void
+}
+
+export interface Teller {
+  begin(bytes: Uint8Array): void
+  notice(flags: number, num: RowNumber, ver: number, at: number, len: number, pat: number, plen: number): void
+  again(num: RowNumber, pat: number, plen: number): void
+  end(): void
+}
+
+export interface BackedOpts {
+  readonly name?: string
+}
+
+export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>> {
+  return runtimeBacked(backing, opts) as ReadonlyData<Record<string, R>>
 }

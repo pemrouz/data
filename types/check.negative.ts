@@ -6,7 +6,8 @@
 // and how a type that silently widens to `any` gets caught). v2 idiom
 // (types/check.negative.ts) carried over to v3.
 
-import { typedDollar as $, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, value } from './surface.ts'
+import type { RowBacking, RowNumber } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
 const d = $({
@@ -126,4 +127,19 @@ d.join(north)
 // @ts-expect-error — 'page' is RESERVED but unimplemented: no signature yet
 d.page(2)
 
-void north; void prices
+// ── backed (data 5): every write verb is absent (the runtime throws on each) ──
+const bk = backed<Row>(null as unknown as RowBacking)
+// @ts-expect-error — set() on a backed handle: its rows change only in its backing
+bk.set('a', { region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — update() on a backed row
+bk.a.update({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — remove() on a backed row
+bk.get('a').remove()
+// @ts-expect-error — insert() on a backed handle
+bk.insert({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — ingest() on a backed handle
+bk.ingest([])
+// @ts-expect-error — a plain number is not a row number (only a backing gives one out)
+const rn: RowNumber = 3
+
+void north; void prices; void rn

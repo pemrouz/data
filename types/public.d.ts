@@ -1191,8 +1191,73 @@ export type HotLane = (records: readonly HotRecord[], versions?: ArrayLike<numbe
 export declare function lane(target: object, opts?: IngestOpts): HotLane
 // data 5: the version a row's last versioned write stored — undefined when
 // the row is not live, no write named one, or its last change named none.
-// Never a field of the row. Target: a $() source handle or a raw SourceNode.
+// Never a field of the row. Target: a $() source handle or a raw SourceNode,
+// or a backed() handle, whose rows' versions come from the backing (NaN
+// there, "none", is undefined here).
 export declare function versionOf(target: object, key: RowKey): number | undefined
+
+// ── backed (data 5): a source whose rows live in a backing ───────────────────
+// (BACKING.md; the twins of seam/backing.ts.) The handle reads and builds
+// views like any source handle, but keeps no rows: every read makes a new
+// frozen value from the row's bytes, every change comes from a take the
+// backing tells, and every write verb throws (so none is typed here: the
+// handle is a ReadonlyData). The module-level ingest() and lane() take any
+// object and throw on a backed handle at run time, as on an operator view.
+
+declare const rowNumberBrand: unique symbol
+// The backing's own number for a row. Only a backing gives one out, and
+// only a backing reads one: it appears in RowRead, RowBacking and Teller,
+// nowhere else. Mint one in a backing with `n as RowNumber`.
+export type RowNumber = number & { readonly [rowNumberBrand]: true }
+
+// One row as a read gives it. data makes one and reuses it; the backing
+// fills it. The bytes are fero's SHAPES section 4 form, at [at, at + len)
+// of buf, and may be reused at the backing's next call.
+export interface RowRead {
+  num: RowNumber
+  key: string // filled by read() and pass(); find() leaves the key it was given
+  ver: number // the row's version, an opaque number; NaN: none
+  buf: Uint8Array
+  at: number
+  len: number
+}
+
+export interface RowBacking {
+  bind(t: Teller): void // data calls it once, from backed()
+  size(): number // live rows
+  find(key: string, out: RowRead): boolean // a row by text key
+  read(num: RowNumber, out: RowRead): boolean // a row by number, with its key
+  numOf(key: string): RowNumber | -1 // a live row's number, or -1
+  keyOf(num: RowNumber): string | undefined // the key of a number the backing gave out
+  pass(out: RowRead, visit: () => void): void // every live row, one visit each
+  listen(on: boolean, fields: readonly string[] | null): void // switches at the next take
+}
+
+// What the backing tells data, once per take: begin, one notice per record
+// applied (or one again per row changed), end. One take is one commit.
+// Never from inside a data call (a batch() or an effect).
+export interface Teller {
+  begin(bytes: Uint8Array): void // a take starts; the offsets below are into `bytes`
+  notice(
+    flags: number, // fero's SHAPES 10.6 field 1: bits 0-1 the type, 2 row before, 3 same, 5 out
+    num: RowNumber,
+    ver: number,
+    at: number, // the row after the record: [at, at + len); at -1: no bytes
+    len: number,
+    pat: number, // the row before: [pat, pat + plen); pat -1: not given
+    plen: number, // with the row before given: 0 means "no row before"
+  ): void
+  again(num: RowNumber, pat: number, plen: number): void // read the row again; plen 0: no row before
+  end(): void // the take ends: data commits it
+}
+
+export interface BackedOpts {
+  readonly name?: string // the node's name in the graph (devtools); default 'backed'
+}
+
+// R is the row type: rows are keyed by text key. backed() calls
+// backing.bind() and backing.listen(true, null) once each.
+export declare function backed<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>>
 
 // The pluggable-source boundary (plan §3.6): load/apply/subscribe.
 export interface SourceBacking<T> {

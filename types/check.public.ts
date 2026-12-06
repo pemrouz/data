@@ -13,7 +13,7 @@ import {
   HTML, SVG, normChildren,
   h, Fragment, For, ErrorBoundary, jsx, jsxs, jsxDEV,
   fromAsync, exportContract, InMemoryBacking,
-  ingest, lane, HOT, mount, versionOf,
+  ingest, lane, HOT, mount, versionOf, backed,
   DataNode, Runtime, handleFor, materialize, domLinks, liveLists,
 } from 'data'
 import type {
@@ -23,6 +23,7 @@ import type {
   Element, VNodeLike, BindLike, CountBucket,
   AsyncSourceHandle, ContractManifest,
   IngestReport, IngestReject, HotLane, MountHandle,
+  RowBacking, RowRead, RowNumber, Teller, BackedOpts,
 } from 'data'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -223,6 +224,63 @@ const mounted: MountHandle<Row> = mount(new Runtime(), backing2)
 mounted.apply([{ t: 'update', k: 'a', path: ['val'], v: 12 }])
 mounted.dispose()
 
+// data 5: backed(backing) — a source whose rows live in a backing. A
+// backing implements RowBacking; row numbers are branded RowNumbers.
+const slot: RowRead = { num: 0 as RowNumber, key: '', ver: NaN, buf: new Uint8Array(0), at: 0, len: 0 }
+const told = null as Teller | null // what bind() hands a backing
+const myBacking: RowBacking = {
+  bind: (t: Teller) => void t,
+  size: () => 0,
+  find: (_k: string, out: RowRead) => void out === undefined,
+  read: (_n: RowNumber, _out: RowRead) => false,
+  numOf: (_k: string) => -1,
+  keyOf: (_n: RowNumber) => undefined,
+  pass: (_out: RowRead, _visit: () => void) => {},
+  listen: (_on: boolean, _fields: readonly string[] | null) => {},
+}
+const bopts: BackedOpts = { name: 'orders' }
+const bk: ReadonlyData<Rows> = backed<Row>(myBacking, bopts) // expect: a read handle over Record<string, R>
+const bkRow: Row = bk.a[value] // expect: property sugar reads a row
+const bkDeep: number = bk.get('a').nested.deep[value] // expect: get(k) and deeper children read
+const bkNorth: Rows = bk.filter((r) => r.region === 'north')[value] // expect: operators over a backed handle
+const bkTotal: number = bk.sum('val')[value] // expect: aggregates key-check against R
+bk.sink({ apply: () => {} }) // expect: sinks attach to a backed handle
+bk.each((k: RowKey, r: Row) => void [k, r]) // expect: each() visits rows
+const bkCount: number = bk.rowCount()
+const bkVer: number | undefined = versionOf(bk, 'a') // expect: versionOf reads the backing's version
+const bkAny = backed(myBacking) // expect: the row type defaults to unknown
+const bkFirst: unknown = bkAny.first()[value]
+told?.begin(new Uint8Array(1))
+told?.notice(1 | 4, 0 as RowNumber, 1, 1, 1, 0, 0)
+myBacking.read(slot.num, slot)
+// @ts-expect-error — no write verb on a backed handle: set()
+bk.set('a', rows.a)
+// @ts-expect-error — no write verb on a backed row: update()
+bk.a.update(rows.a)
+// @ts-expect-error — no write verb on a backed row: remove()
+bk.get('a').remove()
+// @ts-expect-error — no write verb on a backed field: update()
+bk.a.val.update(1)
+// @ts-expect-error — no write verb on a backed handle: insert()
+bk.insert(rows.a)
+// @ts-expect-error — no write verb on a backed handle: patch()
+bk.patch([['a', rows.a]])
+// @ts-expect-error — no write verb on a backed handle: ingest()
+bk.ingest([wire])
+// @ts-expect-error — no write verb on a backed handle: promote()
+bk.promote()
+// @ts-expect-error — no raf() writer on a backed row
+bk.a.raf()
+// @ts-expect-error — a plain number is not a row number (only a backing gives one out)
+myBacking.read(3, slot)
+// @ts-expect-error — a notice's row number is a RowNumber too
+told?.again(3, -1, 0)
+// @ts-expect-error — a backing implements every call (listen missing)
+backed({ bind: () => {}, size: () => 0, find: () => false, read: () => false, numOf: () => -1, keyOf: () => undefined, pass: () => {} })
+// @ts-expect-error — BackedOpts has a name and nothing else
+backed(myBacking, { name: 'x', origin: Symbol('o') })
+
+void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst
 void ver; void verNum
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
