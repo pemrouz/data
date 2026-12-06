@@ -1,0 +1,6 @@
+= {"form":"value","value":["array",[["int","1"],["text","a"],["null"]]]}
+09        # SHAPES 4 tag 9 array
+03        # SHAPES 4 array: its count, a varint, 3
+05 02     # SHAPES 4 array: item 1, int 1
+07 01 61  # SHAPES 4 array: item 2, text "a"
+01        # SHAPES 4 array: item 3, null
