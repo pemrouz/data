@@ -1,0 +1,372 @@
+// conformance/backing-ref.ts — data's reference backing (BACKING.md section
+// 10). Repo-internal: the checks drive it; it is never exported from api/.
+//
+// It holds a source's rows as encoded bytes (seam/value.ts) by text key and
+// keeps every promise of BACKING.md section 3, B1 to B7, the way fero's
+// shell must:
+//
+// - B1. Reads (find, read, numOf, keyOf, size, pass) show the rows as the
+//   last take left them. Writes go into an open window and change only the
+//   LIVE rows; the TAKEN rows, which reads see, change at take().
+// - B2. take() tells the bound Teller: begin(bytes), then one notice per
+//   record of the window (or one again per row it changed), then end().
+//   An empty window tells nothing.
+// - B3. A notice's flags are fero's SHAPES 10.6 field 1: bits 0 and 1 the
+//   change type (0 update, 1 insert, 2 remove), bit 2 the row before
+//   follows, bit 3 the record left the row as it was, bit 5 the record took
+//   the row out. Bit 4 is never set (fero's proposal, not built).
+// - B4. While data listens, a row's first notice in a take carries the row
+//   as the take before left it (plen 0: no row before). Later notices of
+//   the same row in the take carry none.
+// - B5. listen(on, fields) switches at the next take. The take that turns
+//   listening on sends read-again items instead of notices: one per row
+//   its window changed, with the row as of the take before.
+// - B6. A row number keeps its key: a removed row keeps its number and key,
+//   and the same key coming back gets the same number (fero's slice 1).
+// - B7. While nothing listens, notices are lean: flags, number and version
+//   only, no bytes and no row before.
+//
+// The writes follow data's own laws exactly (kernel/node.ts): a field write
+// is pathCopy, a field remove pathDelete, and a write whose leaf is already
+// the value written (Object.is), or a remove that finds nothing to remove,
+// leaves the row as it was: its notice sets bit 3, and the version still
+// moves. A whole-row set compares the whole row by Object.is, so a set over
+// an equal primitive is "same" and a set of an object never is. A whole
+// remove of a row not there, or any remove on a row not there, is no
+// record at all (no notice, no version). A field write on a row not there
+// throws, as data's does. Each record's version is the counter's next
+// number (nextVersion), or the one passed with the write.
+//
+// Row numbers come from a numbering policy: 'arrival' numbers keys 0, 1, 2
+// in the order they first come; { seed } gives the n-th new key the n-th
+// number of a seeded permutation, so two backings can number the same rows
+// in two orders (BACKING.md C4). A pass visits rows in number order.
+//
+// To catch a reader that keeps bytes too long, the backing reuses its
+// buffers: each read copies the row into one shared read buffer, at an
+// offset that changes, and each take writes into one take buffer, cleared
+// first, that the next take overwrites.
+
+import type { RowBacking, RowNumber, RowRead, Teller } from '../seam/backing.ts'
+import { BEFORE, SAME, OUT } from '../seam/backing.ts'
+import { encodeValue, decodeValue } from '../seam/value.ts'
+import { pathCopy, pathDelete, leafAt } from '../kernel/node.ts'
+import type { Path } from '../contract/delta.ts'
+import { Rand } from './value-kit.ts'
+
+export type Numbering = 'arrival' | { readonly seed: number }
+
+export interface RefBackingOpts {
+  readonly numbering?: Numbering
+  // rows there before data binds: written, then taken (no one is told)
+  readonly rows?: Readonly<Record<string, unknown>>
+}
+
+// One record of the open window.
+interface Rec {
+  readonly num: number
+  readonly type: 0 | 1 | 2
+  readonly same: boolean
+  readonly out: boolean
+  readonly ver: number
+  readonly after: Uint8Array | null // the row after the record (null: no row)
+}
+
+// What a take told data.
+export interface TakeReport {
+  readonly kind: 'none' | 'notices' | 'lean' | 'again'
+  readonly items: number
+}
+
+const BLOCK = 64 // a seeded permutation numbers keys in blocks of 64 numbers
+
+export class RefBacking implements RowBacking {
+  // the counter each record takes its version from, unless one is passed
+  nextVersion = 1
+  // every call data makes, counted (the one-read pins and C6 read these)
+  readonly calls = { bind: 0, size: 0, find: 0, read: 0, numOf: 0, keyOf: 0, pass: 0, listen: 0 }
+  readonly listens: { on: boolean; fields: readonly string[] | null }[] = []
+
+  private teller: Teller | null = null
+  private readonly rand: Rand | null
+  private perm: number[] = []
+  private arrivals = 0
+  private readonly keyNum = new Map<string, number>()
+  private readonly numKey: (string | undefined)[] = []
+  // the live rows (the open window applied) and the taken rows (reads)
+  private readonly live: (Uint8Array | null | undefined)[] = []
+  private readonly liveVer: number[] = []
+  private readonly taken: (Uint8Array | null | undefined)[] = []
+  private readonly takenVer: number[] = []
+  private takenSize = 0
+  private window: Rec[] = []
+  // listening: what data asked for, and what the last take used
+  private wantOn = false
+  private wantFields: readonly string[] | null = null
+  private on = false
+  private passing = 0
+  private telling = false
+  private takeBuf = new Uint8Array(256)
+  private takeUsed = 0
+  private readBuf = new Uint8Array(256)
+  private readFlip = 0
+
+  constructor(opts: RefBackingOpts = {}) {
+    const n = opts.numbering ?? 'arrival'
+    this.rand = n === 'arrival' ? null : new Rand(n.seed)
+    if (opts.rows) {
+      for (const k of Object.keys(opts.rows)) this.set(k, opts.rows[k])
+      this.take()
+    }
+  }
+
+  // ── the test's side: writes into the open window ──────────────────────────
+
+  // A whole-row set (change type 0): makes the row, or replaces it.
+  set(key: string, value: unknown, ver?: number): void {
+    this.whole(key, value, ver, 0)
+  }
+
+  // The same law as set(), with change type 1 (fero's insert): data must
+  // not read add or update from the change type (BACKING.md B4).
+  insert(key: string, value: unknown, ver?: number): void {
+    this.whole(key, value, ver, 1)
+  }
+
+  // A field write: path names a field inside the row (path [] is set()).
+  write(key: string, path: Path, value: unknown, ver?: number): void {
+    if (path.length === 0) return this.set(key, value, ver)
+    const n = this.keyNum.get(key)
+    const cur = n === undefined ? null : this.live[n] ?? null
+    if (n === undefined || cur === null)
+      throw new Error(`ref backing: a field write at [${key}.${path.join('.')}] — the row is not there`)
+    const prev = decodeValue(cur, 0, cur.length)
+    if (Object.is(leafAt(prev, path), value)) {
+      this.record(n, 0, true, false, ver, cur)
+      return
+    }
+    const bytes = encodeValue(pathCopy(prev, path, value)) // refuses before anything changes
+    this.record(n, 0, false, false, ver, bytes)
+  }
+
+  // A whole remove (no path) or a field remove. Nothing happens on a row
+  // that is not there.
+  remove(key: string, path?: Path, ver?: number): void {
+    const n = this.keyNum.get(key)
+    const cur = n === undefined ? null : this.live[n] ?? null
+    if (n === undefined || cur === null) return
+    if (path === undefined || path.length === 0) {
+      this.record(n, 2, false, true, ver, null)
+      return
+    }
+    const next = pathDelete(decodeValue(cur, 0, cur.length), path) // throws on an array element, before any change
+    if (next === null) this.record(n, 2, true, false, ver, cur)
+    else this.record(n, 2, false, false, ver, encodeValue(next))
+  }
+
+  // Records written since the last take.
+  get windowSize(): number {
+    return this.window.length
+  }
+
+  // What data asked for last, and what the last take used.
+  get listening(): { readonly asked: boolean; readonly fields: readonly string[] | null; readonly lastTake: boolean } {
+    return { asked: this.wantOn, fields: this.wantFields, lastTake: this.on }
+  }
+
+  private whole(key: string, value: unknown, ver: number | undefined, type: 0 | 1): void {
+    const bytes = encodeValue(value) // refuses before anything changes
+    let n = this.keyNum.get(key)
+    const cur = n === undefined ? null : this.live[n] ?? null
+    if (n !== undefined && cur !== null && Object.is(decodeValue(cur, 0, cur.length), value)) {
+      this.record(n, type, true, false, ver, cur)
+      return
+    }
+    if (n === undefined) n = this.give(key)
+    this.record(n, type, false, false, ver, bytes)
+  }
+
+  private record(num: number, type: 0 | 1 | 2, same: boolean, out: boolean, ver: number | undefined, after: Uint8Array | null): void {
+    const v = ver ?? this.nextVersion++
+    this.live[num] = after
+    this.liveVer[num] = after === null ? NaN : v
+    this.window.push({ num, type, same, out, ver: v, after })
+  }
+
+  // A new key's number, by the numbering policy.
+  private give(key: string): number {
+    let n: number
+    if (this.rand === null) n = this.arrivals
+    else {
+      const i = this.arrivals % BLOCK
+      if (i === 0) {
+        const base = this.arrivals
+        const block = Array.from({ length: BLOCK }, (_, j) => base + j)
+        for (let j = BLOCK - 1; j > 0; j--) {
+          const r = this.rand.int(j + 1)
+          ;[block[j], block[r]] = [block[r], block[j]]
+        }
+        this.perm = block
+      }
+      n = this.perm[i]
+    }
+    this.arrivals++
+    this.keyNum.set(key, n)
+    this.numKey[n] = key
+    return n
+  }
+
+  // ── the take ───────────────────────────────────────────────────────────────
+
+  take(): TakeReport {
+    if (this.passing > 0) throw new Error('ref backing: a take during a pass (B1: a pass is whole and of one take)')
+    if (this.telling) throw new Error('ref backing: a take while a take is being told (B2)')
+    const win = this.window
+    this.window = []
+    const listenNow = this.wantOn
+    const wasOn = this.on
+    this.on = listenNow
+    // the rows the window changed, in first-change order, each with the row
+    // as the last take left it (the row data was last told)
+    const before = new Map<number, Uint8Array | null>()
+    for (const r of win) if (!before.has(r.num)) before.set(r.num, this.taken[r.num] ?? null)
+
+    // the take's bytes: one buffer, cleared and reused (the shell may reuse it)
+    this.takeBuf.fill(0, 0, this.takeUsed)
+    this.takeUsed = 1 // offset 0 holds nothing, so no reader can count on at 0
+    const items: (() => void)[] = []
+    let kind: TakeReport['kind']
+    const t = (): Teller => this.teller as Teller
+    if (win.length === 0) kind = 'none'
+    else if (listenNow && !wasOn) {
+      kind = 'again' // B5
+      for (const [num, prev] of before) {
+        const [pat, plen] = this.put(prev)
+        items.push(() => t().again(num as RowNumber, pat, plen))
+      }
+    } else if (listenNow) {
+      kind = 'notices'
+      const told = new Set<number>()
+      for (const r of win) {
+        const first = !told.has(r.num)
+        told.add(r.num)
+        const flags = r.type | (first ? BEFORE : 0) | (r.same ? SAME : 0) | (r.out ? OUT : 0)
+        const [at, len] = r.same || r.out ? [-1, 0] : this.put(r.after)
+        const [pat, plen] = first ? this.put(before.get(r.num) as Uint8Array | null) : [-1, 0]
+        items.push(() => t().notice(flags, r.num as RowNumber, r.ver, at, len, pat, plen))
+      }
+    } else {
+      kind = 'lean' // B7
+      for (const r of win) {
+        const flags = r.type | (r.same ? SAME : 0) | (r.out ? OUT : 0)
+        items.push(() => t().notice(flags, r.num as RowNumber, r.ver, -1, 0, -1, 0))
+      }
+    }
+
+    // the taken rows switch now: reads made while the take is told show it (B1)
+    for (const num of before.keys()) {
+      const had = this.taken[num] != null
+      const has = this.live[num] != null
+      this.taken[num] = this.live[num] ?? null
+      this.takenVer[num] = this.liveVer[num]
+      this.takenSize += (has ? 1 : 0) - (had ? 1 : 0)
+    }
+
+    if (this.teller !== null && kind !== 'none') {
+      this.telling = true
+      try {
+        this.teller.begin(this.takeBuf)
+        for (const tell of items) tell()
+        this.teller.end()
+      } finally {
+        this.telling = false
+      }
+    }
+    return { kind, items: items.length }
+  }
+
+  // Bytes into the take buffer: [offset, length]; null is "no row" (length 0).
+  private put(b: Uint8Array | null): [number, number] {
+    const at = this.takeUsed
+    if (b === null) return [at, 0]
+    if (at + b.length > this.takeBuf.length) {
+      let size = this.takeBuf.length * 2
+      while (size < at + b.length) size *= 2
+      const next = new Uint8Array(size)
+      next.set(this.takeBuf.subarray(0, at))
+      this.takeBuf = next
+    }
+    this.takeBuf.set(b, at)
+    this.takeUsed = at + b.length
+    return [at, b.length]
+  }
+
+  // ── RowBacking: what data calls ────────────────────────────────────────────
+
+  bind(t: Teller): void {
+    this.calls.bind++
+    if (this.teller !== null) throw new Error('ref backing: bind() is called once')
+    this.teller = t
+  }
+
+  size(): number {
+    this.calls.size++
+    return this.takenSize
+  }
+
+  find(key: string, out: RowRead): boolean {
+    this.calls.find++
+    const n = this.keyNum.get(key)
+    return n !== undefined && this.fill(n, out, false)
+  }
+
+  read(num: RowNumber, out: RowRead): boolean {
+    this.calls.read++
+    return this.fill(num, out, true)
+  }
+
+  numOf(key: string): RowNumber | -1 {
+    this.calls.numOf++
+    const n = this.keyNum.get(key)
+    return n !== undefined && this.taken[n] != null ? (n as RowNumber) : -1
+  }
+
+  keyOf(num: RowNumber): string | undefined {
+    this.calls.keyOf++
+    return this.numKey[num]
+  }
+
+  pass(out: RowRead, visit: () => void): void {
+    this.calls.pass++
+    this.passing++
+    try {
+      const last = this.numKey.length
+      for (let n = 0; n < last; n++) if (this.fill(n, out, true)) visit()
+    } finally {
+      this.passing--
+    }
+  }
+
+  listen(on: boolean, fields: readonly string[] | null): void {
+    this.calls.listen++
+    this.listens.push({ on, fields })
+    this.wantOn = on
+    this.wantFields = fields
+  }
+
+  // A taken row into `out`, its bytes copied into the shared read buffer.
+  private fill(n: number, out: RowRead, withKey: boolean): boolean {
+    const b = this.taken[n]
+    if (b == null) return false
+    const at = 1 + 2 * (this.readFlip ^= 1)
+    if (at + b.length > this.readBuf.length) this.readBuf = new Uint8Array(2 * (at + b.length))
+    this.readBuf.set(b, at)
+    out.num = n as RowNumber
+    if (withKey) out.key = this.numKey[n] as string
+    out.ver = this.takenVer[n]
+    out.buf = this.readBuf
+    out.at = at
+    out.len = b.length
+    return true
+  }
+}

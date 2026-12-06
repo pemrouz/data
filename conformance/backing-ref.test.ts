@@ -1,0 +1,262 @@
+// conformance/backing-ref.test.ts — the reference backing keeps the promises
+// of BACKING.md section 3 (B1 to B7) on its own, before any BackedSource
+// reads it: a recording Teller checks what each take tells.
+
+import { test } from 'node:test'
+import assert from 'node:assert'
+import { RefBacking } from './backing-ref.ts'
+import type { RowNumber, RowRead, Teller } from '../seam/backing.ts'
+import { BEFORE, SAME, OUT, TYPE_MASK } from '../seam/backing.ts'
+import { decodeValue } from '../seam/value.ts'
+
+interface Told {
+  kind: 'notice' | 'again'
+  type?: number
+  flags?: number
+  num: number
+  ver?: number
+  row?: unknown // the row after; 'none' when no bytes came
+  prev?: unknown // the row before: 'absent' (no row before), 'none' (not given)
+}
+
+// Records each take, making the rows from the take's bytes while it is told.
+class Recorder implements Teller {
+  takes: Told[][] = []
+  private bytes: Uint8Array | null = null
+  private cur: Told[] | null = null
+  begin(bytes: Uint8Array): void {
+    assert.strictEqual(this.cur, null, 'begin inside a take')
+    this.bytes = bytes
+    this.cur = []
+  }
+  notice(flags: number, num: RowNumber, ver: number, at: number, len: number, pat: number, plen: number): void {
+    const b = this.bytes as Uint8Array
+    this.cur!.push({
+      kind: 'notice', type: flags & TYPE_MASK, flags, num, ver,
+      row: at < 0 ? 'none' : decodeValue(b, at, len),
+      prev: flags & BEFORE ? (plen === 0 ? 'absent' : decodeValue(b, pat, plen)) : pat < 0 ? 'none' : 'given without bit 2',
+    })
+  }
+  again(num: RowNumber, pat: number, plen: number): void {
+    this.cur!.push({ kind: 'again', num, prev: plen === 0 ? 'absent' : decodeValue(this.bytes as Uint8Array, pat, plen) })
+  }
+  end(): void {
+    this.takes.push(this.cur!)
+    this.cur = null
+    this.bytes = null
+  }
+  get last(): Told[] {
+    return this.takes[this.takes.length - 1]
+  }
+}
+
+const rr = (): RowRead => ({ num: -1 as RowNumber, key: '', ver: NaN, buf: new Uint8Array(0), at: 0, len: 0 })
+const read = (b: RefBacking, key: string): unknown => {
+  const out = rr()
+  return b.find(key, out) ? decodeValue(out.buf, out.at, out.len) : 'no row'
+}
+
+function listening(): { b: RefBacking; t: Recorder } {
+  const b = new RefBacking()
+  const t = new Recorder()
+  b.bind(t)
+  b.listen(true, null)
+  b.take() // the switch take: nothing in the window, nothing told
+  return { b, t }
+}
+
+test('ref backing B1: reads show the rows as the last take left them, never the open window', () => {
+  const { b } = listening()
+  b.set('a', { x: 1 })
+  assert.strictEqual(read(b, 'a'), 'no row')
+  assert.strictEqual(b.size(), 0)
+  assert.strictEqual(b.numOf('a'), -1)
+  b.take()
+  assert.deepStrictEqual(read(b, 'a'), { x: 1 })
+  b.write('a', ['x'], 2)
+  b.set('b', 5)
+  assert.deepStrictEqual(read(b, 'a'), { x: 1 })
+  assert.strictEqual(read(b, 'b'), 'no row')
+  b.take()
+  assert.deepStrictEqual(read(b, 'a'), { x: 2 })
+  assert.strictEqual(read(b, 'b'), 5)
+  assert.strictEqual(b.size(), 2)
+  const seen: [string, unknown, number][] = []
+  const out = rr()
+  b.pass(out, () => seen.push([out.key, decodeValue(out.buf, out.at, out.len), out.ver]))
+  assert.deepStrictEqual(seen, [['a', { x: 2 }, 2], ['b', 5, 3]])
+})
+
+test('ref backing B1: a read reuses one buffer at a moving offset; a take during a pass throws', () => {
+  const { b } = listening()
+  b.set('a', 'one')
+  b.set('b', 'two')
+  b.take()
+  const o1 = rr()
+  const o2 = rr()
+  b.find('a', o1)
+  b.find('b', o2)
+  assert.strictEqual(o1.buf, o2.buf)
+  assert.notStrictEqual(o1.at, o2.at)
+  assert.strictEqual(decodeValue(o1.buf, o2.at, o2.len), 'two') // a's bytes are gone: the backing reused the buffer
+  assert.throws(() => b.pass(rr(), () => b.take()), /a take during a pass/)
+})
+
+test('ref backing B3/B4: flags, bytes and the row before follow data\'s laws', () => {
+  const { b, t } = listening()
+  b.set('a', { x: 1, y: { z: 2 } })
+  b.insert('n', 7)
+  b.take()
+  assert.deepStrictEqual(t.last, [
+    { kind: 'notice', type: 0, flags: BEFORE, num: 0, ver: 1, row: { x: 1, y: { z: 2 } }, prev: 'absent' },
+    { kind: 'notice', type: 1, flags: 1 | BEFORE, num: 1, ver: 2, row: 7, prev: 'absent' },
+  ])
+  b.write('a', ['x'], 1) // the leaf is already 1: same
+  b.write('a', ['w'], undefined) // undefined over an absent field: same (clause 10c)
+  b.remove('a', ['q']) // a field remove that finds nothing: same
+  b.set('n', 7) // an equal primitive over the whole row: same
+  b.set('a', { x: 1, y: { z: 2 } }) // an equal object is a change: Object.is never finds a new object equal
+  b.write('a', ['y', 'z'], 3)
+  b.remove('a', ['x']) // a field remove: change type 2, the row stays (bit 5 clear)
+  b.remove('n') // a whole remove: bit 5
+  b.remove('ghost') // a row never there: no record
+  b.remove('n') // a row no longer there: no record
+  b.take()
+  assert.deepStrictEqual(t.last, [
+    { kind: 'notice', type: 0, flags: BEFORE | SAME, num: 0, ver: 3, row: 'none', prev: { x: 1, y: { z: 2 } } },
+    { kind: 'notice', type: 0, flags: SAME, num: 0, ver: 4, row: 'none', prev: 'none' },
+    { kind: 'notice', type: 2, flags: 2 | SAME, num: 0, ver: 5, row: 'none', prev: 'none' },
+    { kind: 'notice', type: 0, flags: BEFORE | SAME, num: 1, ver: 6, row: 'none', prev: 7 },
+    { kind: 'notice', type: 0, flags: 0, num: 0, ver: 7, row: { x: 1, y: { z: 2 } }, prev: 'none' },
+    { kind: 'notice', type: 0, flags: 0, num: 0, ver: 8, row: { x: 1, y: { z: 3 } }, prev: 'none' },
+    { kind: 'notice', type: 2, flags: 2, num: 0, ver: 9, row: { y: { z: 3 } }, prev: 'none' },
+    { kind: 'notice', type: 2, flags: 2 | OUT, num: 1, ver: 10, row: 'none', prev: 'none' },
+  ])
+  assert.strictEqual(b.nextVersion, 11) // the two removes of nothing took no version
+})
+
+test('ref backing: a version passed with a write is the record\'s; a same record still moves it', () => {
+  const { b, t } = listening()
+  b.set('a', 1, 100)
+  b.take()
+  b.set('a', 1, 205)
+  b.take()
+  assert.strictEqual(t.last[0].flags, BEFORE | SAME)
+  assert.strictEqual(t.last[0].ver, 205)
+  const out = rr()
+  b.find('a', out)
+  assert.strictEqual(out.ver, 205)
+})
+
+test('ref backing B6: a removed row keeps its number and key; the same key back reuses it', () => {
+  const { b, t } = listening()
+  b.set('a', 1)
+  b.set('b', 2)
+  b.take()
+  b.remove('a')
+  b.take()
+  assert.strictEqual(b.numOf('a'), -1)
+  assert.strictEqual(b.keyOf(0 as RowNumber), 'a')
+  b.set('c', 3)
+  b.set('a', 4)
+  b.take()
+  assert.deepStrictEqual(t.last.map((n) => [n.num, n.prev]), [[2, 'absent'], [0, 'absent']])
+  assert.strictEqual(b.numOf('a'), 0)
+  assert.strictEqual(b.numOf('c'), 2)
+})
+
+test('ref backing: a seeded numbering gives the same rows other numbers; a pass goes in number order', () => {
+  const keys = Array.from({ length: 150 }, (_, i) => 'k' + i)
+  const fill = (numbering: 'arrival' | { seed: number }): RefBacking => {
+    const b = new RefBacking({ numbering })
+    for (const k of keys) b.set(k, k.length)
+    b.take()
+    return b
+  }
+  const order = (b: RefBacking): string[] => {
+    const out = rr()
+    const ks: string[] = []
+    b.pass(out, () => ks.push(out.key))
+    return ks
+  }
+  const arrival = fill('arrival')
+  const s1 = fill({ seed: 1 })
+  const s2 = fill({ seed: 2 })
+  assert.deepStrictEqual(order(arrival), keys)
+  assert.notDeepStrictEqual(order(s1), keys)
+  assert.notDeepStrictEqual(order(s1), order(s2))
+  for (const b of [arrival, s1, s2]) {
+    assert.deepStrictEqual([...order(b)].sort(), [...keys].sort())
+    const nums = order(b).map((k) => b.numOf(k))
+    assert.deepStrictEqual(nums, [...nums].sort((x, y) => x - y))
+    for (const k of keys) assert.strictEqual(b.keyOf(b.numOf(k) as RowNumber), k)
+  }
+  assert.strictEqual(new Set(keys.map((k) => s1.numOf(k))).size, keys.length)
+})
+
+test('ref backing B4: two records on one row in a take — only the first carries the row before', () => {
+  const { b, t } = listening()
+  b.set('a', { v: 1 })
+  b.take()
+  b.write('a', ['v'], 2)
+  b.remove('a')
+  b.set('a', { v: 3 })
+  b.take()
+  assert.deepStrictEqual(t.last.map((n) => [n.flags, n.row, n.prev]), [
+    [BEFORE, { v: 2 }, { v: 1 }],
+    [2 | OUT, 'none', 'none'],
+    [0, { v: 3 }, 'none'],
+  ])
+})
+
+test('ref backing B5/B7: lean notices while nothing listens; the take that turns listening on reads again', () => {
+  const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  const t = new Recorder()
+  b.bind(t)
+  b.set('a', { v: 10 })
+  b.remove('b')
+  b.take()
+  assert.deepStrictEqual(t.last, [
+    { kind: 'notice', type: 0, flags: 0, num: 0, ver: 3, row: 'none', prev: 'none' },
+    { kind: 'notice', type: 2, flags: 2 | OUT, num: 1, ver: 4, row: 'none', prev: 'none' },
+  ])
+  // listen() switches at the next take; that take's window was made while
+  // nothing listened, so it comes as read-again items with the rows as of
+  // the take before
+  b.listen(true, null)
+  b.write('a', ['v'], 11)
+  b.write('a', ['v'], 12)
+  b.set('c', 'new')
+  b.set('b', { v: 20 })
+  assert.deepStrictEqual(b.listening, { asked: true, fields: null, lastTake: false })
+  b.take()
+  assert.deepStrictEqual(t.last, [
+    { kind: 'again', num: 0, prev: { v: 10 } },
+    { kind: 'again', num: 2, prev: 'absent' },
+    { kind: 'again', num: 1, prev: 'absent' },
+  ])
+  assert.deepStrictEqual(read(b, 'a'), { v: 12 })
+  // from then on, full notices
+  b.write('a', ['v'], 13)
+  assert.deepStrictEqual(b.take(), { kind: 'notices', items: 1 })
+  assert.deepStrictEqual(t.last[0].prev, { v: 12 })
+  // and off again: lean
+  b.listen(false, null)
+  b.set('a', 0)
+  assert.deepStrictEqual(b.take(), { kind: 'lean', items: 1 })
+  assert.deepStrictEqual(b.listens, [{ on: true, fields: null }, { on: false, fields: null }])
+})
+
+test('ref backing: a refused write stores nothing and takes no version', () => {
+  const { b } = listening()
+  b.set('a', { list: [1, 2] })
+  b.take()
+  const v = b.nextVersion
+  assert.throws(() => b.write('ghost', ['x'], 1), /the row is not there/)
+  assert.throws(() => b.remove('a', ['list', 0]), /sparse hole/)
+  assert.throws(() => b.set('a', new Date(0)), /does not encode/)
+  assert.throws(() => b.write('a', ['f'], () => 1), /does not encode/)
+  assert.strictEqual(b.windowSize, 0)
+  assert.strictEqual(b.nextVersion, v)
+  assert.throws(() => b.bind(new Recorder()), /bind\(\) is called once/)
+})

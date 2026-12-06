@@ -1,0 +1,65 @@
+// seam/backing.ts — the calls between data and a backing (data 5,
+// BACKING.md section 3).
+//
+// A backing holds a source's rows as bytes outside JavaScript: on a fero
+// server, the kernel's row store, reached through fero's main-thread layer
+// (the shell). data never sees the store, only these calls. They map one to
+// one onto fero's SHAPES 10.1 calls 6 (read rows) and 7 (listen) and onto
+// the items a take gives (10.3 kinds 7 and 8, 10.6), so the shell stays thin.
+//
+// The shipped twins of these types are in types/public.d.ts. This file is
+// types and flag numbers only.
+
+declare const rowNumberBrand: unique symbol
+
+// The backing's own number for a row: its place in the store (fero's SHAPES
+// 10.1). It differs from server to server and never leaves data.
+export type RowNumber = number & { readonly [rowNumberBrand]: true }
+
+// One row as a read gives it. data makes one and reuses it; the backing
+// fills it. The bytes are fero's SHAPES section 4 form, at [at, at + len) of
+// buf. The backing may reuse buf at its next call: data reads the bytes
+// before it calls the backing again.
+export interface RowRead {
+  num: RowNumber
+  key: string // filled by read() and pass(); find() leaves the key it was given
+  ver: number // the row's version, an opaque number; NaN: none
+  buf: Uint8Array
+  at: number
+  len: number
+}
+
+export interface RowBacking {
+  bind(t: Teller): void // data calls it once, from backed()
+  size(): number // live rows
+  find(key: string, out: RowRead): boolean // a row by text key
+  read(num: RowNumber, out: RowRead): boolean // a row by number, with its key
+  numOf(key: string): RowNumber | -1 // a live row's number, or -1
+  keyOf(num: RowNumber): string | undefined // the key of a number the backing gave out
+  pass(out: RowRead, visit: () => void): void // every live row, one visit each
+  listen(on: boolean, fields: readonly string[] | null): void // call 7: switches at the next take
+}
+
+// What the backing tells data, once per take: begin, one notice per record
+// applied (or one again per row changed), end. Never from inside a data call.
+export interface Teller {
+  begin(bytes: Uint8Array): void // a take starts; the offsets below are into `bytes`
+  notice(
+    flags: number,
+    num: RowNumber,
+    ver: number,
+    at: number, // the row after the record: [at, at + len); at -1: no bytes
+    len: number,
+    pat: number, // the row before: [pat, pat + plen); pat -1: not given
+    plen: number, // with the row before given: 0 means "no row before"
+  ): void
+  again(num: RowNumber, pat: number, plen: number): void // read-again; plen 0: no row before
+  end(): void // the take ends: data commits it
+}
+
+// A notice's flags: fero's SHAPES 10.6 field 1 (BACKING.md B3).
+export const TYPE_MASK = 0b11 // bits 0 and 1: the change type, 0 update, 1 insert, 2 remove
+export const BEFORE = 1 << 2 // bit 2: the row before follows (a row's first notice in a take)
+export const SAME = 1 << 3 // bit 3: the record left the row as it was; no bytes follow
+export const FIELDS = 1 << 4 // bit 4: the bytes hold only the listeners' fields (fero's proposal; not built)
+export const OUT = 1 << 5 // bit 5: the record took the row out (a whole remove); no bytes follow
