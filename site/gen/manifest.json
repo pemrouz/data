@@ -1,6 +1,6 @@
 {
  "dependencies": 0,
- "tests": 341,
+ "tests": 390,
  "SCHEDULE_VERSION": 4,
  "SCHEMA_VERSION": 3,
  "operators": {
@@ -202,6 +202,7 @@
   "InMemoryBacking",
   "Runtime",
   "SVG",
+  "backed",
   "batch",
   "bind",
   "boundary",
@@ -231,5 +232,5 @@
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-11-29T02:22:48.741Z"
+ "builtAt": "2026-12-06T23:50:24.651Z"
 }

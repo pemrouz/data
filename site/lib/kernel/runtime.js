@@ -168,6 +168,30 @@ export class Runtime {
     }
   }
 
+  // ── a batch that spans two calls (data 5) ─────────────────────────────────
+  // A backed source's take is told through its Teller in separate calls:
+  // begin(), one call per notice, then end() (BACKING.md B2). The take must
+  // be ONE commit, and the runtime must be mid-batch in between, so that an
+  // attach made then defers to the commit (clause 7). openBatch() is
+  // batch()'s entry and closeBatch() its exit, split in two. A take is never
+  // told from inside a data call, so openBatch() refuses while a batch is
+  // open or a commit is flushing. Nothing else calls these: batch() and the
+  // write path are unchanged.
+  openBatch()       {
+    if (this.batchDepth !== 0 || this.flushing)
+      throw new Error(
+        'data: a batch that spans two calls opens only between commits — not inside batch(), not from an effect',
+      )
+    this.batchDepth = 1
+  }
+
+  closeBatch()       {
+    if (this.batchDepth !== 1) throw new Error('data: closeBatch() without its openBatch(), or with a batch() still open')
+    this.batchDepth = 0
+    if (this.dirty.length > 0) this.flush()
+    if (this.attaches !== null) this.drainAttaches(null)
+  }
+
   withOrigin   (origin             , fn         )    {
     const prev = this.currentOrigin
     this.currentOrigin = origin

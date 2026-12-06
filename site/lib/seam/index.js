@@ -44,6 +44,7 @@ import { SCHEMA_VERSION, RESERVED } from '../contract/index.js'
                                                                    
                              
 import { registry } from '../ops/registry.js'
+import { BackedSource } from './backed.js'
 
 // The api handle's node symbol (Symbol.for — shared registry, no api import).
 const NODE = Symbol.for('data.v4.node')
@@ -99,13 +100,18 @@ const NODE = Symbol.for('data.v4.node')
 
                                                                               
 
-function resolveSource(target         )                  {
+function resolveSource(target         , verb        )                  {
   if (target instanceof SourceNode) return target
   const n =
     target !== null && (typeof target === 'object' || typeof target === 'function')
       ? (target       )[NODE]
       : undefined
   if (n instanceof SourceNode) return n
+  // data 5: a backed source's rows change only in its backing (BACKING.md section 8)
+  if (n instanceof BackedSource || target instanceof BackedSource)
+    throw new Error(
+      `data: ${verb}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`,
+    )
   throw new Error(
     'data: ingest() target must be a source — pass the api handle of a $() source or a raw SourceNode (operator views are read-only projections)',
   )
@@ -157,7 +163,7 @@ export function ingest(
   records                         ,
   opts             = {},
 )               {
-  const src = resolveSource(target)
+  const src = resolveSource(target, 'ingest')
   let applied = 0
   let rejects                        = null
   const run = () => {
@@ -380,7 +386,7 @@ function applyHot(src                 , r           , ver                    )  
 }
 
 export function lane(target              , opts             = {})          {
-  const src = resolveSource(target)
+  const src = resolveSource(target, 'lane')
   if (src.ordered)
     throw new Error('data: lane() serves object-born (keyed) sources — positional frames go through ingest()')
   const origin = opts.origin
@@ -422,8 +428,18 @@ export function lane(target              , opts             = {})          {
 // the row's last change named none. One key probe and one load; current even
 // mid-batch (a source read, clause 2a). The version is never a field of the
 // row: two reads of an unchanged row still give the same object.
+//
+// data 5: on a backed source (seam/backed.ts) it reads the row's version
+// from the backing (NaN there, "none", is undefined here). Two reads of a
+// backed row give two objects; equal versions say they are of the same row
+// state.
 export function versionOf(target              , key        )                     {
-  return resolveSource(target).versionOf(key)
+  const n =
+    target !== null && (typeof target === 'object' || typeof target === 'function')
+      ? (target       )[NODE] ?? target
+      : target
+  if (n instanceof BackedSource) return n.versionOf(key)
+  return resolveSource(target, 'versionOf').versionOf(key)
 }
 
 // ── fromAsync: async / streaming sources ─────────────────────────────────────

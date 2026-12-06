@@ -29,6 +29,8 @@ import { currentScope } from '../kernel/scope.js'
 import { installReactive } from '../ops/reactive.js'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.js'
 import { ingest as seamIngest } from '../seam/index.js'
+import { BackedSource } from '../seam/backed.js'
+                                                    
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
 
@@ -71,8 +73,10 @@ export function batch   (fn         )    {
                        
                      
                                                                           
-                                                                 
-                                
+                                                                          
+                                                                          
+                                                                      
+                                                    
             
                                                                                
                                                                          
@@ -94,7 +98,10 @@ function readAt(state             )          {
   if (state.path.length === 0) {
     const n = state.node
     if (n.kind === 'scalar') return (n       ).value()
-    return materialize(n.snapshot(), n.currentOrder())
+    const v = materialize(n.snapshot(), n.currentOrder())
+    // a backed source's read is a new frozen value (BACKING.md section 4):
+    // its rows come frozen from their bytes, and so does the container
+    return n instanceof BackedSource ? Object.freeze(v) : v
   }
   const src = state.source 
   const key = state.path[0]          
@@ -223,7 +230,7 @@ function connectPath(
   })
 }
 
-function writeTarget(state             )                                                   {
+function writeTarget(state             )                                                                       {
   if (state.source === null || state.path.length === 0)
     throw new Error(
       'data: this view is a derived projection — write through its source (operator views are read-only)',
@@ -254,7 +261,20 @@ function doUpdate(state             , v         )       {
   src.write(key, sub, v)
 }
 
+// The verbs that write: on a backed source (data 5) each throws, naming the
+// backing — its rows change only in the backing (BACKING.md section 8).
+const WRITE_VERBS = new Set(['update', 'set', 'insert', 'remove', 'patch', 'ingest', 'promote', 'raf'])
+
+function refusedOnBacked(name        )              {
+  return () => {
+    throw new Error(
+      `data: ${name}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`,
+    )
+  }
+}
+
 function makeMethod(state             , name        )                          {
+  if (state.node instanceof BackedSource && WRITE_VERBS.has(name)) return refusedOnBacked(name)
   switch (name) {
     case 'get':
       return (k                 ) => childHandle(state, String(k))
@@ -389,6 +409,7 @@ function makeMethod(state             , name        )                          {
       return () => {
         if (state.path.length > 0) throw new Error('data: first() applies to a view, not a child path')
         const n = state.node
+        if (n instanceof BackedSource) return childHandle(state, n.edgeKey(true) ?? '0') // the smallest text key
         const order = n.currentOrder()
         const k = order ? order[0] : n.snapshot().keys().next().value
         return childHandle(state, String(k ?? 0))
@@ -397,6 +418,7 @@ function makeMethod(state             , name        )                          {
       return () => {
         if (state.path.length > 0) throw new Error('data: last() applies to a view, not a child path')
         const n = state.node
+        if (n instanceof BackedSource) return childHandle(state, n.edgeKey(false) ?? '0') // the largest text key
         const order = n.currentOrder()
         let k                    
         if (order) k = order[order.length - 1]
@@ -620,5 +642,23 @@ export function $                  (v               )      {
 
 // Handles for raw nodes (used by tests / the render layer).
 export function handleFor(n               )      {
-  return wrap({ node: n, source: n instanceof SourceNode ? n : null, path: [], children: null, dedup: null, methods: null })
+  const source = n instanceof SourceNode || n instanceof BackedSource ? n : null
+  return wrap({ node: n, source, path: [], children: null, dedup: null, methods: null })
+}
+
+// ── backed (data 5) ──────────────────────────────────────────────────────────
+//
+// backed(backing) makes a source whose rows live in a backing (BACKING.md):
+// on a fero server, the kernel's row store, reached through fero's shell.
+// The handle reads and builds views like any source handle; every read
+// makes a new frozen value from the row's bytes; every change comes from a
+// take the backing tells; every write verb throws.
+
+                             
+                                                                                     
+ 
+
+export function backed(backing            , opts             = {})      {
+  const src = new BackedSource(defaultRuntime, backing, opts.name)
+  return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }

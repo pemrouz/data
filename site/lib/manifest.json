@@ -1,5 +1,5 @@
 {
- "builtAt": "2026-11-29T02:22:48.742Z",
+ "builtAt": "2026-12-06T23:50:24.651Z",
  "entries": [
   "api/index.ts",
   "conformance/harness.ts",
@@ -43,7 +43,10 @@
   "ops/setops.js",
   "render/builders.js",
   "render/index.js",
-  "seam/index.js"
+  "seam/backed.js",
+  "seam/backing.js",
+  "seam/index.js",
+  "seam/value.js"
  ],
  "preload": [
   "api/index.js",
@@ -69,6 +72,9 @@
   "ops/setops.js",
   "render/builders.js",
   "render/index.js",
-  "seam/index.js"
+  "seam/backed.js",
+  "seam/backing.js",
+  "seam/index.js",
+  "seam/value.js"
  ]
 }
