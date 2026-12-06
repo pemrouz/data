@@ -29,6 +29,8 @@ import { currentScope } from '../kernel/scope.ts'
 import { installReactive } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
+import { BackedSource } from '../seam/backed.ts'
+import type { RowBacking } from '../seam/backing.ts'
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
 
@@ -71,8 +73,10 @@ export function batch<R>(fn: () => R): R {
 interface HandleState {
   node: DataNode<any>
   // For children of a SOURCE: the owning source + the path from its root.
-  // path[0] is the row key; deeper entries address into the row.
-  source: SourceNode<any> | null
+  // path[0] is the row key; deeper entries address into the row. A backed
+  // source (data 5) is a source here too: its child reads are one backing
+  // read by key (BackedSource.get), never the operator-view snapshot.
+  source: SourceNode<any> | BackedSource<any> | null
   path: Path
   // All three caches are LAZY (null until first use): a leaf handle minted for
   // one get(k).remove() allocates none of them. Minting used to cost ~30
@@ -94,7 +98,10 @@ function readAt(state: HandleState): unknown {
   if (state.path.length === 0) {
     const n = state.node
     if (n.kind === 'scalar') return (n as any).value()
-    return materialize(n.snapshot(), n.currentOrder())
+    const v = materialize(n.snapshot(), n.currentOrder())
+    // a backed source's read is a new frozen value (BACKING.md section 4):
+    // its rows come frozen from their bytes, and so does the container
+    return n instanceof BackedSource ? Object.freeze(v) : v
   }
   const src = state.source!
   const key = state.path[0] as RowKey
@@ -223,7 +230,7 @@ function connectPath(
   })
 }
 
-function writeTarget(state: HandleState): { src: SourceNode<any>; key: RowKey; sub: Path } {
+function writeTarget(state: HandleState): { src: SourceNode<any> | BackedSource<any>; key: RowKey; sub: Path } {
   if (state.source === null || state.path.length === 0)
     throw new Error(
       'data: this view is a derived projection — write through its source (operator views are read-only)',
@@ -254,7 +261,20 @@ function doUpdate(state: HandleState, v: unknown): void {
   src.write(key, sub, v)
 }
 
+// The verbs that write: on a backed source (data 5) each throws, naming the
+// backing — its rows change only in the backing (BACKING.md section 8).
+const WRITE_VERBS = new Set(['update', 'set', 'insert', 'remove', 'patch', 'ingest', 'promote', 'raf'])
+
+function refusedOnBacked(name: string): () => never {
+  return () => {
+    throw new Error(
+      `data: ${name}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`,
+    )
+  }
+}
+
 function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
+  if (state.node instanceof BackedSource && WRITE_VERBS.has(name)) return refusedOnBacked(name)
   switch (name) {
     case 'get':
       return (k: string | number) => childHandle(state, String(k))
@@ -389,6 +409,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
       return () => {
         if (state.path.length > 0) throw new Error('data: first() applies to a view, not a child path')
         const n = state.node
+        if (n instanceof BackedSource) return childHandle(state, n.edgeKey(true) ?? '0') // the smallest text key
         const order = n.currentOrder()
         const k = order ? order[0] : n.snapshot().keys().next().value
         return childHandle(state, String(k ?? 0))
@@ -397,6 +418,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
       return () => {
         if (state.path.length > 0) throw new Error('data: last() applies to a view, not a child path')
         const n = state.node
+        if (n instanceof BackedSource) return childHandle(state, n.edgeKey(false) ?? '0') // the largest text key
         const order = n.currentOrder()
         let k: RowKey | undefined
         if (order) k = order[order.length - 1]
@@ -620,5 +642,23 @@ export function $<T extends object>(v: T | unknown[]): any {
 
 // Handles for raw nodes (used by tests / the render layer).
 export function handleFor(n: DataNode<any>): any {
-  return wrap({ node: n, source: n instanceof SourceNode ? n : null, path: [], children: null, dedup: null, methods: null })
+  const source = n instanceof SourceNode || n instanceof BackedSource ? n : null
+  return wrap({ node: n, source, path: [], children: null, dedup: null, methods: null })
+}
+
+// ── backed (data 5) ──────────────────────────────────────────────────────────
+//
+// backed(backing) makes a source whose rows live in a backing (BACKING.md):
+// on a fero server, the kernel's row store, reached through fero's shell.
+// The handle reads and builds views like any source handle; every read
+// makes a new frozen value from the row's bytes; every change comes from a
+// take the backing tells; every write verb throws.
+
+export interface BackedOpts {
+  readonly name?: string // the node's name in the graph (devtools); default 'backed'
+}
+
+export function backed(backing: RowBacking, opts: BackedOpts = {}): any {
+  const src = new BackedSource(defaultRuntime, backing, opts.name)
+  return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }
