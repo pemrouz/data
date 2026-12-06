@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { Runtime } from './runtime.ts'
-import { SourceNode, DataNode } from './node.ts'
+import { SourceNode, DataNode, attachSettled } from './node.ts'
 import { scope, runInScope } from './scope.ts'
 import { filter, map, compare } from '../ops/rowops.ts'
 import { sum, avg, length, ScalarNode } from '../ops/aggregate.ts'
@@ -937,4 +937,61 @@ test('data 5: the version column matches a reference model through seeded churn 
     }
     assert.ok(src.store.vers !== null)
   }
+})
+
+// ── a batch that spans two calls (data 5: a backed source's take) ────────────
+
+test('runtime: openBatch/closeBatch make one commit, mid-batch in between; an attach between them defers (clause 7)', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<number>(rt, { a: 1 })
+  const seen: string[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => seen.push(b.rows.map((d) => `${d.op}:${String(d.key)}`).join(',')) })
+  const seq0 = rt.seq
+  rt.openBatch()
+  assert.strictEqual(rt.midBatch, true)
+  src.write('a', [], 2)
+  src.write('b', [], 3)
+  rt.batch(() => src.write('c', [], 4)) // a nested batch() closes without committing
+  const late: unknown[] = []
+  // an attach between the two calls waits for the commit: init sees all three writes
+  const h = attachSettled(rt, () => {
+    late.push(src.snapshot().size)
+    return src.connect({ wantsOrder: false, origin: null, apply: (b) => late.push(b.seq) })
+  })
+  assert.deepStrictEqual(late, [])
+  assert.deepStrictEqual(seen, [])
+  rt.closeBatch()
+  assert.strictEqual(rt.midBatch, false)
+  assert.strictEqual(rt.seq, seq0 + 1)
+  assert.deepStrictEqual(seen, ['update:a,add:b,add:c'])
+  assert.deepStrictEqual(late, [3])
+  src.write('a', [], 5)
+  assert.deepStrictEqual(late, [3, rt.seq])
+  h.dispose()
+})
+
+test('runtime: openBatch refuses inside batch() and inside an effect; closeBatch needs its openBatch', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<number>(rt, { a: 1 })
+  assert.throws(() => rt.batch(() => rt.openBatch()), /opens only between commits/)
+  assert.strictEqual(rt.midBatch, false)
+  let inEffect: unknown = null
+  src.connect({
+    wantsOrder: false,
+    origin: null,
+    apply: () => {
+      try {
+        rt.openBatch()
+      } catch (e) {
+        inEffect = e
+      }
+    },
+  })
+  src.write('a', [], 2)
+  assert.match(String(inEffect), /opens only between commits/)
+  assert.throws(() => rt.closeBatch(), /without its openBatch/)
+  rt.openBatch()
+  assert.throws(() => rt.openBatch(), /opens only between commits/)
+  rt.closeBatch()
+  assert.strictEqual(rt.midBatch, false)
 })
