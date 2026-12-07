@@ -1089,3 +1089,73 @@ test('batch consolidation: a remove then an add of an Object.is-equal row annihi
   same(ab[0].rows, [])
   same(ab[0].order, [{ op: 'orderMove', key: 1, index: 0, from: 1 }])
 })
+
+test('batch consolidation: a same-path write that made a parent never annihilates, though its leaf comes back', () => {
+  // pathCopy makes a new object where the row, or an object on the way, is
+  // missing or not a plain object or array. The leaf then reads the same as
+  // before the batch, but the row has changed: the merge must send it.
+  const rt = new Runtime()
+  const bytes = new Uint8Array([1, 2])
+  const src = new SourceNode<any>(rt, { e: {}, five: 5, text: 'p', nul: null, mid: { n: 5 }, bin: { b: bytes } })
+  conform(src) // legality: no phantom, no deleted marker on an empty path
+  const batches: CommitBatch<any>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  // a replica kept by the sink must end equal to the source's reads
+  const replica = new Map(src.snapshot())
+  src.connect({
+    wantsOrder: false, origin: null,
+    apply: (b) => {
+      for (const d of b.rows) {
+        if (d.op === 'remove') replica.delete(d.key)
+        else replica.set(d.key, d.row)
+      }
+    },
+  })
+  rt.batch(() => {
+    src.write('e', ['n', 'y'], 1) // makes n
+    src.write('e', ['n', 'y'], undefined) // the leaf reads undefined again
+    src.write('five', ['a'], 1) // the row 5 becomes an object
+    src.remove('five', ['a'])
+    src.write('text', ['a'], 1)
+    src.remove('text', ['a'])
+    src.write('nul', ['a'], 1)
+    src.remove('nul', ['a'])
+    src.write('mid', ['n', 'y'], 1) // n: 5 becomes an object
+    src.write('mid', ['n', 'y'], undefined)
+    src.write('bin', ['b', 'x'], 1) // bytes are spread into an object
+    src.write('bin', ['b', 'x'], undefined)
+  })
+  same(batches.length, 1)
+  const byKey = new Map(batches[0].rows.map((d) => [d.key, d as any]))
+  same([...byKey.keys()].sort(), ['bin', 'e', 'five', 'mid', 'nul', 'text'])
+  for (const d of byKey.values()) {
+    same(d.op, 'update')
+    same(d.path, []) // a whole-row update: at the path the leaf reads the same
+    same(d.deleted, undefined)
+    assert.strictEqual(d.row, src.get(d.key))
+  }
+  same(byKey.get('e').prev, {})
+  same(byKey.get('e').row, { n: { y: undefined } })
+  same(byKey.get('five').prev, 5)
+  same(byKey.get('five').row, {})
+  same(byKey.get('text').prev, 'p')
+  same(byKey.get('nul').prev, null)
+  same(byKey.get('nul').row, {})
+  same(byKey.get('mid').prev, { n: 5 })
+  same(byKey.get('mid').row, { n: { y: undefined } })
+  assert.strictEqual(byKey.get('bin').prev.b, bytes)
+  same(replica, src.snapshot())
+
+  // every parent on the way was a plain object: still net zero, as before
+  // (clause 10: at the leaf, absence is undefined)
+  const keep = new SourceNode<any>(rt, { k: { n: {} }, a: { list: [{ v: 1 }] } })
+  const kb: CommitBatch<any>[] = []
+  keep.connect({ wantsOrder: false, origin: null, apply: (b) => kb.push(b) })
+  rt.batch(() => {
+    keep.write('k', ['n', 'y'], 1)
+    keep.write('k', ['n', 'y'], undefined)
+    keep.write('a', ['list', '0', 'v'], 2)
+    keep.write('a', ['list', '0', 'v'], 1)
+  })
+  same(kb.length, 0)
+})

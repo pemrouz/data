@@ -226,6 +226,25 @@ export function leafAt(v: unknown, path: Path): unknown {
   return cur
 }
 
+// Would pathCopy(row, path, ·) keep every container on the way to the leaf
+// as it is: the row itself and each object along path[0 .. n-2]? Only a
+// plain object or an array is copied as itself. Anything else (missing,
+// null, a number, a text, bytes, a class instance) is replaced by a new
+// object, so a write there changes the row even if its leaf later reads
+// the same. recordUpdate's same-path annihilation asks this (clause 8).
+function keptAlong(row: unknown, path: Path): boolean {
+  let cur: any = row
+  for (let i = 0; i < path.length; i++) {
+    if (cur === null || typeof cur !== 'object') return false
+    if (!Array.isArray(cur)) {
+      const proto = Object.getPrototypeOf(cur)
+      if (proto !== Object.prototype && proto !== null) return false
+    }
+    if (i < path.length - 1) cur = cur[path[i]]
+  }
+  return true
+}
+
 // Copy-on-write field DELETION along the path (W3a). Returns the new root
 // with the leaf property removed (structural sharing off-path, like
 // pathCopy), or null when the deletion is a NO-OP: any ancestor is
@@ -682,15 +701,24 @@ export class SourceNode<T> extends DataNode<T> {
       const samePath =
         prior.path.length === path.length && prior.path.every((p, i) => p === path[i])
       if (samePath && Object.is(leafAt(prior.prev, path), leafAt(row, path))) {
-        // The batch's net effect at this leaf is zero (e.g. a flip A→B→A, or
-        // set-then-delete of a field the row never owned): annihilate —
-        // emitting it would be a phantom update (clause 8). Same-path merges
-        // structurally share every other field with prev, so a leaf-equal
-        // merge means the whole row is content-identical. (Clause 10 corner:
-        // an explicit-undefined leaf deleted in the same batch that set it
-        // annihilates too — at the deep-write layer leaf-absent ≡
-        // leaf-undefined, the documented value-domain equivalence.)
-        this.pending.delete(key)
+        if (keptAlong(prior.prev, path)) {
+          // The batch's net effect at this leaf is zero (e.g. a flip A→B→A, or
+          // set-then-delete of a field the row never owned): annihilate —
+          // emitting it would be a phantom update (clause 8). Same-path merges
+          // structurally share every other field with prev, so a leaf-equal
+          // merge means the whole row is content-identical. (Clause 10 corner:
+          // an explicit-undefined leaf deleted in the same batch that set it
+          // annihilates too — at the deep-write layer leaf-absent ≡
+          // leaf-undefined, the documented value-domain equivalence.)
+          this.pending.delete(key)
+          return
+        }
+        // The leaf came back, but a write on the way made a parent: the row,
+        // or an object along the path, was missing or not a plain object or
+        // array in the row before (5, a text, null, bytes), and pathCopy made
+        // a new one. The row changed though the leaf did not, so it is a
+        // whole-row update (path []: at the path the leaf reads the same).
+        this.pending.set(key, { op: 'update', key, row, prev: prior.prev, path: [] })
         return
       }
       // Merged shape: same path keeps the path (and the LAST op's deletion
