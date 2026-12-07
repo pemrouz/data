@@ -158,10 +158,20 @@ export interface Birth {
 
 const EMPTY_PATH: Path = Object.freeze([])
 
-function birthOf(p: DataNode<any>): Birth {
-  if (p.kind === 'scalar') return { node: p, rows: null, order: null, value: (p as any).value() }
-  const o = p.currentOrder()
-  return { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
+// What p gives now. Nodes made over p while no write comes between share one
+// copy (Runtime.sharedBirths: a write drops it), at the commit too
+// (Runtime.sharedNow, once p's state is settled).
+function birthOf(p: DataNode<any>, shared: Map<DataNode<any>, unknown>): Birth {
+  const had = shared.get(p) as Birth | undefined
+  if (had !== undefined) return had
+  let b: Birth
+  if (p.kind === 'scalar') b = { node: p, rows: null, order: null, value: (p as any).value() }
+  else {
+    const o = p.currentOrder()
+    b = { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
+  }
+  shared.set(p, b)
+  return b
 }
 
 // data 4 (K3): whether two values hold the same content. The same value by
@@ -213,13 +223,22 @@ function sameContent(a: unknown, b: unknown): boolean {
 // no change.
 function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any> | null {
   const p = b.node
+  const shared = (p.runtime.sharedNow ??= new Map())
+  // nodes that share a birth share its change too: one batch, as a parent's
+  if (shared.has(b)) return shared.get(b) as CommitBatch<any> | null
+  const d = changeSince(b, birthOf(p, shared), seq, origin)
+  shared.set(b, d)
+  return d
+}
+
+function changeSince(b: Birth, at: Birth, seq: number, origin: OriginToken): CommitBatch<any> | null {
   if (b.rows === null) {
-    const next = (p as any).value()
+    const next = at.value
     if (sameContent(b.value, next)) return null
     return { seq, origin, rows: [], order: undefined, scalar: { prev: b.value, next } }
   }
   const was = b.rows
-  const now = p.snapshot()
+  const now = at.rows as Map<RowKey, unknown>
   const rows: RowDelta<any>[] = []
   for (const [k, prev] of was) if (!now.has(k)) rows.push({ op: 'remove', key: k, prev })
   for (const [k, row] of now) {
@@ -230,7 +249,7 @@ function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any
     }
   }
   let order: OrderDelta[] | undefined
-  const o = p.currentOrder()
+  const o = at.order
   if (b.order !== null || o !== null) {
     const d = diffOrder(b.order ?? [], o ?? [])
     if (d.length > 0) order = d
@@ -373,7 +392,8 @@ export abstract class DataNode<Out> {
     // data 4 (K3): made inside an open batch after a write above it: what
     // its parents give now, kept for the batch's commit (rebirth)
     if (runtime.midBatch && !this.disposed && parents.length > 0 && writtenAbove(parents)) {
-      this.birth = parents.map(birthOf)
+      const shared = (runtime.sharedBirths ??= new Map())
+      this.birth = parents.map((p) => birthOf(p, shared))
       runtime.bornIn(this)
     }
   }

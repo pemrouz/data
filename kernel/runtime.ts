@@ -95,12 +95,23 @@ export class Runtime {
   // parent's batch reaches it or not, from each parent's change since it was
   // made (DataNode.rebirth): the batch that commits next takes them.
   private born: DataNode<any>[] | null = null
+  // What a parent gave the nodes made over it inside the open batch, by
+  // parent: while no write comes between two makings it gives the same, so
+  // they share one copy (DataNode.birth). Dropped at every write (written)
+  // and with the born list. And what each such parent gives at the commit,
+  // by parent, once its own state is settled, with each birth's change
+  // since, by birth (DataNode.rebirth): one copy and one batch for all the
+  // born children that share a birth. Both null when empty.
+  sharedBirths: Map<DataNode<any>, unknown> | null = null
+  sharedNow: Map<object, unknown> | null = null
 
   bornIn(n: DataNode<any>): void {
     ;(this.born ??= []).push(n)
   }
 
   private dropBorn(): void {
+    this.sharedBirths = null
+    this.sharedNow = null
     const born = this.born
     if (born === null) return
     this.born = null
@@ -145,6 +156,7 @@ export class Runtime {
   }
 
   written(source: SourceNode<any>): void {
+    if (this.sharedBirths !== null) this.sharedBirths = null // a parent may give other rows now
     if (!source.inDirty) {
       source.inDirty = true
       this.dirty.push(source)
@@ -383,6 +395,7 @@ export class Runtime {
     // data 4 (K3): the nodes made inside the batch after a write above them
     // settle at its commit, a parent's batch or not (DataNode.rebirth).
     const born = this.born
+    this.sharedBirths = null
     if (born !== null) {
       this.born = null
       for (let i = 0; i < born.length; i++) {
@@ -423,6 +436,8 @@ export class Runtime {
         }
       }
     }
+
+    this.sharedNow = null // the born nodes have taken their parents' change
 
     // Mid-batch attaches (clause 7): run after settle, before effects — the
     // init snapshot is this commit's settled state, connectSeq() stamps

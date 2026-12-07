@@ -1061,13 +1061,87 @@ test('data 5: a view made between two notices of a take is given no update for a
   assert.deepStrictEqual(f.get('k1')[value], { v: 50 })
   // Counted: the take reads the backing by passes only. Each of the two
   // views reads the whole source once at its making (the filter's first
-  // state, the tap's), and each keeps its birth: a pass at its making and
-  // one at the commit. No read by key.
+  // state, the tap's); their births share one pass at the making (no write
+  // came between) and one at the commit. No read by key.
   assert.deepStrictEqual(
     { pass: b.calls.pass - before.pass, read: b.calls.read - before.read },
-    { pass: 6, read: 0 },
+    { pass: 4, read: 0 },
   )
   assert.deepStrictEqual({ pass: atMaking.pass - before.pass, read: atMaking.read - before.read }, { pass: 0, read: 0 })
+})
+
+// A view made inside a batch keeps what its parents gave at its making
+// (its birth) until the commit. Views made over one parent while no write
+// comes between their makings share one copy of its rows, and at the commit
+// one copy of what it gives then and one batch of its change.
+test('views made inside a batch over one parent, with no write between their makings, share one copy of its rows and one batch at the commit (counted)', () => {
+  const rows: Record<string, KRow> = {}
+  for (let i = 0; i < 20; i++) rows['k' + i] = { n: i }
+  const s = $(rows)
+  const n = s[node]
+  let snaps = 0
+  const snapshot = n.snapshot.bind(n)
+  n.snapshot = () => {
+    snaps++
+    return snapshot()
+  }
+  const first: any[] = []
+  const second: any[] = []
+  let atMaking = -1
+  batch(() => {
+    s.get('k0').set('n', -1)
+    snaps = 0
+    for (let i = 0; i < 10; i++) first.push(s.filter((r: KRow) => r.n > i))
+    s.get('k1').set('n', 50) // a write between: the next views take another copy
+    for (let i = 0; i < 5; i++) second.push(s.filter((r: KRow) => r.n > i))
+    atMaking = snaps
+    const births = (vs: any[]) => new Set(vs.map((v) => v[node].birth[0]))
+    assert.strictEqual(births(first).size, 1)
+    assert.strictEqual(births(second).size, 1)
+    assert.notStrictEqual([...births(first)][0], [...births(second)][0])
+    snaps = 0
+  })
+  // two copies at the making, one for each run of makings; one at the commit
+  assert.strictEqual(atMaking, 2)
+  assert.strictEqual(snaps, 1)
+  for (const v of [...first, ...second]) assert.strictEqual(v[node].birth, null)
+  // each took the batch once: it reads as the same view made now
+  const all = [...first, ...second]
+  all.forEach((v, j) => {
+    const i = j < 10 ? j : j - 10
+    assert.deepStrictEqual(v[value], s.filter((r: KRow) => r.n > i)[value])
+  })
+  // over a take: ten views made between two notices read the backing once
+  // each for their first states, once for their births, once at the commit
+  const b = new RefBacking({ rows })
+  const X = backed(b)
+  X.sink({ apply() {} })
+  b.take()
+  b.set('k0', { n: -1 })
+  b.set('k1', { n: 50 })
+  const real = (b as any).teller
+  const views: any[] = []
+  ;(b as any).teller = {
+    begin: (bytes: Uint8Array) => real.begin(bytes),
+    again: (...a: unknown[]) => real.again(...a),
+    end: () => real.end(),
+    abort: (why: string) => real.abort(why),
+    notice: (...a: unknown[]) => {
+      real.notice(...a)
+      if (views.length > 0) return
+      for (let i = 0; i < 10; i++) views.push(X.filter((r: KRow) => r.n > i))
+    },
+  }
+  const passes = b.calls.pass
+  b.take()
+  ;(b as any).teller = real
+  assert.strictEqual(views.length, 10)
+  assert.strictEqual(b.calls.pass - passes, 12)
+  const now = Object.values({ ...rows, k0: { n: -1 }, k1: { n: 50 } })
+  assert.deepStrictEqual(
+    views.map((v) => v.rowCount()),
+    views.map((_v, i) => now.filter((r) => r.n > i).length),
+  )
 })
 
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
