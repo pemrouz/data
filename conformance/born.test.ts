@@ -4,12 +4,18 @@
 // writes so far in it (SCHEDULE clause 2); the batch's commit must give it
 // only the rest (clause 3: each node processes each commit once). The hand
 // tests in api/api.test.ts hold the shapes one by one; this run mixes them.
-// Batches (some nested, some queued from an effect: clause 5) write a keyed
-// source, an array source and a control source that feeds reactive
-// arguments and a filter's dependency, and make views at random points
-// inside them: over the sources, over views made before the batch (reactive
-// ones among them), over views made earlier in the same batch, over mirrors
-// that move. Each view made in a batch is checked from its first state on
+// Batches (some nested, some queued from an effect, up to three deep: clause
+// 5) write a keyed source, an array source (adds at an index, and moves: an
+// order change alone) and a control source that feeds reactive arguments and
+// a filter's dependency, and make views at random points inside them: over
+// the sources, over views made before the batch (reactive ones among them),
+// over views made earlier in the same batch, and over mirrors that move (to
+// a view made in this batch too, and back). Reactive arguments include views
+// of reactive views (a threshold from the min of a reactive gt, a window
+// from the length of one, a between's bounds from a to() of one); set
+// operators take two views of one source, each made before the batch or in
+// it. Some kinds dedup, so a view asked for again may be a node made earlier
+// in the batch. Each view made in a batch is checked from its first state on
 // (conform(): every batch legal, and replayed onto its first state it gives
 // its state). After each batch every live view is compared with the same
 // chain of views made fresh over a twin graph on another runtime, told the
@@ -19,13 +25,19 @@
 // and length(fn). The first two follow the order rows came into the view,
 // not their parent's order, so one made in a batch holds other rows than
 // one made after it; length(fn) keeps a bucket that empties. Neither is a
-// fault, so no view is made over them.
+// fault, so no view is made over them. A row's n is kept apart from every
+// other row's of its source (and a map's n from its parent's), so an order
+// by n has no ties: a tie follows the order rows came in, which differs in
+// the same way.
 //
 // Left out, each data 4's own and on STATUS's open list: a mirror over a
 // mirror (or over a tap of one), whose inner view moves from an ordered
 // view to an unordered one, keeps an empty order; a view whose parent is
-// disposed is disposed with it here, as a scope's end does, since a child
-// that outlives its parent passes undefined rows to the user's function.
+// disposed is disposed with it here (every node below it, as a scope's end
+// does), since a child that outlives its parent passes undefined rows to
+// the user's function. A view is disposed only when no view that stays
+// reads a node the dispose takes (a dedup hit may have made one an inner
+// node of another view).
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -33,26 +45,65 @@ import { $, node, value, Runtime } from '../api/index.ts'
 import { conform, conformScalar } from './harness.ts'
 import { Rand } from './value-kit.ts'
 
-const SEEDS = 24
+const SEEDS = 30
 const STEPS = 30
 
 type Row = { id: string; n: number; m: number }
 const byN = (a: Row, b: Row) => a.n - b.n || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+// the span of the n of a reactive view's rows, as a between's bounds
+const spanOf = (o: Record<string, Row>) => {
+  const ns = Object.values(o).map((r) => r.n)
+  return ns.length === 0 ? [] : [Math.min(...ns), Math.max(...ns)]
+}
 
-type Spec = { name: string; scalar: boolean; base: boolean; outputOnly?: boolean; make: (h: any, c: any) => any }
+type Spec = {
+  name: string
+  scalar: boolean
+  base: boolean
+  two?: boolean // a set operator over two views of one source
+  outputOnly?: boolean
+  make: (h: any, c: any, h2?: any) => any
+}
 const KINDS: Spec[] = [
   { name: 'filter', scalar: false, base: true, make: (h) => h.filter((r: Row) => r.n > 300) },
   { name: 'filter dep', scalar: false, base: true, make: (h, c) => h.filter((r: Row) => r.n > c.get('t')[value], c) },
-  { name: 'map', scalar: false, base: true, make: (h) => h.map((r: Row) => ({ id: r.id, n: r.n * 2, m: r.m })) },
+  // n * 2 + 0.5: a map's n is never a whole number, nor another level's
+  { name: 'map', scalar: false, base: true, make: (h) => h.map((r: Row) => ({ id: r.id, n: r.n * 2 + 0.5, m: r.m })) },
   { name: 'az', scalar: false, base: true, make: (h) => h.az(byN) },
+  { name: 'az n', scalar: false, base: true, make: (h) => h.az('n') },
   { name: 'za 3', scalar: false, base: true, make: (h) => h.za(byN, 3) },
+  { name: 'za n 3', scalar: false, base: true, make: (h) => h.za('n', 3) },
   { name: 'za reactive k', scalar: false, base: true, make: (h, c) => h.za(byN, c.get('k')) },
   { name: 'gt reactive t', scalar: false, base: true, make: (h, c) => h.gt('n', c.get('t')) },
+  { name: 'gt 500', scalar: false, base: true, make: (h) => h.gt('n', 500) },
+  { name: 'gt by min of reactive', scalar: false, base: true, make: (h, c) => h.gt('n', h.gt('n', c.get('t')).min('n')) },
+  { name: 'za by length of reactive', scalar: false, base: true, make: (h, c) => h.za(byN, h.gt('n', c.get('t')).length()) },
+  {
+    name: 'za by length of dep filter',
+    scalar: false,
+    base: true,
+    make: (h, c) => h.za('n', h.filter((r: Row) => r.n > c.get('t')[value], c).length()),
+  },
+  {
+    name: 'filter dep on min of reactive',
+    scalar: false,
+    base: true,
+    make: (h, c) => {
+      const mn = h.gt('n', c.get('t')).min('n')
+      return h.filter((r: Row) => r.n >= (mn[value] ?? 0), mn)
+    },
+  },
+  { name: 'gt by max of between reactive', scalar: false, base: true, make: (h, c) => h.gt('n', h.between('n', c.get('w')).max('n')) },
   { name: 'between', scalar: false, base: true, make: (h) => h.between('n', [200, 800]) },
   { name: 'between reactive', scalar: false, base: true, make: (h, c) => h.between('n', c.get('w')) },
+  { name: 'between by to', scalar: false, base: true, make: (h, c) => h.between('n', c.to((o: any) => [o.t - 250, o.t + 250])) },
+  { name: 'between by to of reactive', scalar: false, base: true, make: (h, c) => h.between('n', h.gt('n', c.get('t')).to(spanOf)) },
   { name: 'union', scalar: false, base: true, make: (h) => h.union(h.filter((r: Row) => r.n % 2 === 0)) },
   { name: 'intersect', scalar: false, base: true, make: (h) => h.intersect(h.filter((r: Row) => r.n % 3 === 0)) },
   { name: 'except', scalar: false, base: true, make: (h) => h.except(h.filter((r: Row) => r.n % 3 === 0)) },
+  { name: 'union2', scalar: false, base: true, two: true, make: (h, _c, h2) => h.union(h2) },
+  { name: 'intersect2', scalar: false, base: true, two: true, make: (h, _c, h2) => h.intersect(h2) },
+  { name: 'except2', scalar: false, base: true, two: true, make: (h, _c, h2) => h.except(h2) },
   { name: 'tap', scalar: false, base: true, make: (h) => h.tap(() => {}) },
   { name: 'tap records', scalar: false, base: true, make: (h) => h.tap((_r: unknown) => {}) },
   { name: 'mirror', scalar: false, base: true, make: (h) => h.mirror() },
@@ -60,7 +111,9 @@ const KINDS: Spec[] = [
   { name: 'keys', scalar: false, base: false, make: (h) => h.keys() },
   { name: 'values', scalar: false, base: false, make: (h) => h.values() },
   { name: 'distinct', scalar: false, base: false, make: (h) => h.distinct((r: Row) => r.n % 4) },
+  { name: 'top k of n', scalar: false, base: false, make: (h, c) => h.map((r: Row) => r.n).top(c.get('k')) },
   { name: 'sum', scalar: true, base: false, make: (h) => h.sum('n') },
+  { name: 'sum by to col', scalar: true, base: false, make: (h, c) => h.sum(c.to((o: any) => o.col)) },
   { name: 'sum reactive col', scalar: true, base: false, make: (h, c) => h.sum(c.get('col')) },
   { name: 'avg', scalar: true, base: false, make: (h) => h.avg('n') },
   { name: 'length', scalar: true, base: false, make: (h) => h.length() },
@@ -87,9 +140,11 @@ interface View {
   h: any
   spec: Spec | null // null: a source
   base: View | null
+  base2: View | null // a set operator's second operand
   root: 'S' | 'A'
   dead: boolean
   inBatch: number // the batch it was made in; -1: outside any batch
+  own: boolean // its node was made by this making (not a dedup hit)
   path: string
 }
 
@@ -100,18 +155,46 @@ const plain = (v: unknown) => JSON.parse(JSON.stringify(v ?? null))
 // distinct's row for a value is the first to come: compared by its values
 const readOf = (v: View) => (v.spec?.name === 'distinct' ? Object.keys(plain(v.h[value])).sort() : plain(v.h[value]))
 
-test('views made at random points inside batches each take the batch once (seeded, against the same views made after it)', () => {
+// a node and every node below it (its children's, and so on), the lowest last
+const below = (n: any): any[] => {
+  const out: any[] = []
+  const seen = new Set([n])
+  const stack = [n]
+  while (stack.length > 0) {
+    const x = stack.pop()
+    out.push(x)
+    for (const c of x.children)
+      if (!seen.has(c)) {
+        seen.add(c)
+        stack.push(c)
+      }
+  }
+  return out
+}
+// dispose a node and every node below it, the lowest first, as a scope's end does
+const disposeAll = (n: any) => {
+  for (const x of below(n).reverse()) if (!x.disposed) x.dispose()
+}
+
+test('views made at random points inside batches each take the batch once (seeded, against the same views made after it)', async () => {
   const fails: string[] = []
-  const counts = { made: 0, reactiveBase: 0, queued: 0, nested: 0, moved: 0, disposed: 0, compared: 0, outputOnly: 0 }
+  const counts = {
+    made: 0, born: 0, reactiveBase: 0, argView: 0, two: 0, queued: 0, queued2: 0, queued3: 0, nested: 0,
+    moved: 0, movedToBorn: 0, movedBack: 0, arrMoves: 0, dedupBorn: 0, disposed: 0, compared: 0, outputOnly: 0,
+  }
+  const mark = new Runtime() // node ids only grow: a source made here before a making gives a mark
   for (let seed = 1; seed <= SEEDS && fails.length === 0; seed++) {
-    const R = new Rand(seed * 7919)
+    // let the seed before's nodes go (a runtime keeps a WeakRef to each, so
+    // they live until the synchronous job ends)
+    await new Promise((r) => setTimeout(r, 0))
+    const R = new Rand(seed * 104729)
     const rt = new Runtime()
     const rt2 = new Runtime()
     const keyed: Record<string, Row> = {}
-    for (let i = 0; i < 6; i++) keyed['k' + i] = { id: 'k' + i, n: R.int(1000), m: R.int(1000) }
+    for (let i = 0; i < 6; i++) keyed['k' + i] = { id: 'k' + i, n: i * 150 + R.int(150), m: R.int(1000) }
     const arr: Row[] = []
     let ids = 0
-    for (let i = 0; i < 5; i++) arr.push({ id: 'a' + ids++, n: R.int(1000), m: R.int(1000) })
+    for (let i = 0; i < 6; i++) arr.push({ id: 'a' + ids++, n: i * 150 + R.int(150), m: R.int(1000) })
     const control = () => ({ t: 400, k: 2, w: [100, 700], col: 'n', z: 0 })
     const S = $(structuredClone(keyed), { runtime: rt })
     const A = $(structuredClone(arr), { runtime: rt })
@@ -120,10 +203,10 @@ test('views made at random points inside batches each take the batch once (seede
     const twin = { S: $(structuredClone(keyed), { runtime: rt2 }), A: $(structuredClone(arr), { runtime: rt2 }) }
     const C2 = $(control(), { runtime: rt2 })
     const log: ((S: any, A: any, C: any) => void)[] = []
-    const roots: View[] = [
-      { h: S, spec: null, base: null, root: 'S', dead: false, inBatch: -1, path: 'S' },
-      { h: A, spec: null, base: null, root: 'A', dead: false, inBatch: -1, path: 'A' },
-    ]
+    const source = (h: any, root: 'S' | 'A'): View => ({
+      h, spec: null, base: null, base2: null, root, dead: false, inBatch: -1, own: false, path: root,
+    })
+    const roots: View[] = [source(S, 'S'), source(A, 'A')]
     // Batches opened by an effect: connected before the reactive views'
     // own effects on C, so such a batch runs before their param sources are
     // written, while they read C's new values already
@@ -137,17 +220,32 @@ test('views made at random points inside batches each take the batch once (seede
     // views made outside any batch: plain ones, reactive ones, and a mirror
     const views: View[] = []
     for (const r of roots) {
-      for (const name of ['filter', 'map', 'az', 'gt reactive t', 'za reactive k']) {
+      for (const name of ['filter', 'map', 'az', 'gt reactive t', 'za reactive k', 'gt by min of reactive']) {
         const spec = kind(name)
-        views.push({ h: spec.make(r.h, C), spec, base: r, root: r.root, dead: false, inBatch: -1, path: `${r.path}.${name}` })
+        views.push({
+          h: spec.make(r.h, C), spec, base: r, base2: null, root: r.root, dead: false, inBatch: -1, own: false,
+          path: `${r.path}.${name}`,
+        })
       }
-      const f = views[views.length - 5]
-      views.push({ h: f.h.mirror(), spec: kind('mirror'), base: f, root: r.root, dead: false, inBatch: -1, path: `${f.path}.mirror` })
+      const f = views[views.length - 6]
+      views.push({
+        h: f.h.mirror(), spec: kind('mirror'), base: f, base2: null, root: r.root, dead: false, inBatch: -1, own: false,
+        path: `${f.path}.mirror`,
+      })
     }
     const known = new WeakSet<object>(views.map((v) => v.h[node]))
     let batchNo = 0
+    const backs: { m: View; prev: View }[] = [] // mirrors moved to a view made in this batch
     const live = (h: any) => [...h[node].snapshot().keys()]
     const bases = () => [...roots, ...views.filter((v) => !v.dead && v.spec !== null && v.spec.base)]
+    // an n no other row of the source holds
+    const uniqN = (h: any): number => {
+      const used = new Set([...h[node].snapshot().values()].map((r: any) => r.n))
+      for (;;) {
+        const n = R.int(1000)
+        if (!used.has(n)) return n
+      }
+    }
     const w = (f: (S: any, A: any, C: any) => void) => {
       f(S, A, C)
       log.push(f)
@@ -159,7 +257,7 @@ test('views made at random points inside batches each take the batch once (seede
         const op = R.int(5)
         if (op === 0 || ks.length === 0) {
           const k = 'k' + R.int(9)
-          const n = R.int(1000)
+          const n = uniqN(S)
           const m = R.int(1000)
           if (!ks.includes(k)) w((S) => S.set(k, { id: k, n, m }))
           else w((S) => S.get(k).set('n', n))
@@ -168,13 +266,13 @@ test('views made at random points inside batches each take the batch once (seede
           w((S) => S.get(k).remove())
         } else if (op === 2) {
           const k = R.pick(ks)
-          const n = R.int(1000)
+          const n = uniqN(S)
           const m = R.int(1000)
           w((S) => S.set(k, { id: k, n, m }))
         } else if (op === 3) {
           const k = R.pick(ks)
           const was = S.get(k)[value].n
-          const n = R.int(1000)
+          const n = uniqN(S)
           w((S) => S.get(k).set('n', n))
           if (R.chance(0.5)) w((S) => S.get(k).set('n', was)) // put back
         } else {
@@ -184,17 +282,24 @@ test('views made at random points inside batches each take the batch once (seede
         }
       } else if (which < 7) {
         const ks = live(A)
-        const op = R.int(4)
+        const op = R.int(5)
         if (op === 0 || ks.length === 0) {
-          const row = { id: 'a' + ids++, n: R.int(1000), m: R.int(1000) }
-          const at = R.chance(0.5) ? R.int(ks.length + 1) : undefined
+          const row = { id: 'a' + ids++, n: uniqN(A), m: R.int(1000) }
+          const at = R.chance(0.6) ? R.int(ks.length + 1) : undefined
           w((_S, A) => A.insert({ ...row }, at))
         } else if (op === 1) {
           const k = R.pick(ks)
           w((_S, A) => A.get(k).remove())
+        } else if (op === 2) {
+          // an order change alone: the row moves in the array (the twin's
+          // keys are the same minted keys: the same writes in the same order)
+          const k = R.pick(ks)
+          const to = R.int(ks.length)
+          w((_S, A) => A[node].move(k, to))
+          counts.arrMoves++
         } else {
           const k = R.pick(ks)
-          const n = R.int(1000)
+          const n = uniqN(A)
           w((_S, A) => A.get(k).set('n', n))
         }
       } else {
@@ -218,52 +323,107 @@ test('views made at random points inside batches each take the batch once (seede
         }
       }
     }
+    let lastMade: { base: View; spec: Spec; batch: number } | null = null
     const make = (where: string) => {
-      const base = R.pick(bases())
-      let spec = R.pick(KINDS)
+      // now and then the same kind over the same base again: a kind that
+      // dedups gives the node made before
+      const again = lastMade !== null && lastMade.batch === batchNo && !lastMade.base.dead && R.chance(0.25)
+      const base = again ? (lastMade as { base: View }).base : R.pick(bases())
+      let spec = again ? (lastMade as { spec: Spec }).spec : R.pick(KINDS)
       if (spec.name === 'mirror' && keepsOrder(base)) spec = kind('filter') // left out: see the header
-      const h = spec.make(base.h, C)
+      let base2: View | null = null
+      if (spec.two === true) {
+        const others = bases().filter((b) => b.root === base.root && b !== base)
+        if (others.length === 0) spec = kind('filter')
+        else base2 = R.pick(others)
+      }
+      const before = $({}, { runtime: mark })[node].id
+      const h = spec.make(base.h, C, base2?.h)
       const n = h[node]
-      // a dedup hit gives a node made before: it was checked from its own
-      // first state, and a second check connected mid-batch would overlap
-      // the batch (clause 7)
-      if (!known.has(n)) {
+      const own = n.id > before
+      // a node made before (a dedup hit) was checked from its own first
+      // state, if this run asked for it; a second check connected mid-batch
+      // would overlap the batch (clause 7)
+      if (!known.has(n) && own) {
         known.add(n)
         if (n.kind === 'scalar') conformScalar(n)
         else conform(n)
-      }
-      views.push({ h, spec, base, root: base.root, dead: false, inBatch: batchNo, path: `${base.path}>${spec.name}` })
+      } else if (n.birth !== null) counts.dedupBorn++
+      if (n.birth !== null) counts.born++
+      if (spec.two !== true) lastMade = { base, spec, batch: batchNo }
+      const path = `${base.path}>${spec.name}${base2 !== null ? `(${base2.path})` : ''}`
+      views.push({ h, spec, base, base2, root: base.root, dead: false, inBatch: batchNo, own, path })
       counts.made++
-      if (base.spec !== null && /reactive/.test(base.spec.name)) counts.reactiveBase++
-      if (where === 'queued') counts.queued++
-      if (where === 'nested') counts.nested++
+      if (base.spec !== null && /reactive|by /.test(base.spec.name)) counts.reactiveBase++
+      if (/ by /.test(spec.name)) counts.argView++
+      if (spec.two === true) counts.two++
       if (spec.outputOnly === true) counts.outputOnly++
+      if (where in counts) (counts as Record<string, number>)[where]++
+    }
+    const moveBack = () => {
+      const { m, prev } = backs.pop() as { m: View; prev: View }
+      if (m.dead || prev.dead) return
+      try {
+        m.h.set(prev.h)
+        m.base = prev
+        counts.movedBack++
+      } catch (e: any) {
+        if (!/cyclic/.test(e.message)) throw e
+      }
     }
     const move = () => {
+      if (backs.length > 0 && R.chance(0.4)) return moveBack()
       const ms = views.filter((v) => !v.dead && v.spec?.name === 'mirror')
       if (ms.length === 0) return
       const m = R.pick(ms)
-      const to = R.pick(bases().filter((b) => b.root === m.root && b !== m && !keepsOrder(b)))
+      const to_ = bases().filter((b) => b.root === m.root && b !== m && !keepsOrder(b))
+      const bornHere = to_.filter((b) => b.inBatch === batchNo && b.h[node].birth !== null)
+      const to = bornHere.length > 0 && R.chance(0.5) ? R.pick(bornHere) : R.pick(to_)
       try {
+        const prev = m.base as View
         m.h.set(to.h)
         m.base = to
         counts.moved++
+        if (to.inBatch === batchNo && to.h[node].birth !== null) {
+          counts.movedToBorn++
+          if (R.chance(0.7)) backs.push({ m, prev })
+        }
       } catch (e: any) {
         if (!/cyclic/.test(e.message)) throw e
       }
     }
     const dispose = () => {
-      const made = views.filter((v) => !v.dead && v.inBatch >= 0)
+      // only a node this run made itself: a dedup hit may be an inner node
+      // of another view (a reactive argument's view), which its dispose kills
+      const made = views.filter((v) => !v.dead && v.inBatch >= 0 && v.own)
       if (made.length === 0) return
       const v = R.pick(made)
-      const gone: View[] = []
-      const mark = (r: View) => {
-        r.dead = true
-        gone.push(r)
-        for (const b of views) if (!b.dead && (b.base === r || b.h[node] === r.h[node])) mark(b)
+      const taken = new Set(below(v.h[node]))
+      // the views that go with it: over it, or the same node
+      const gone = new Set<View>()
+      const stack = [v]
+      while (stack.length > 0) {
+        const r = stack.pop() as View
+        if (gone.has(r)) continue
+        gone.add(r)
+        for (const b of views) if (!b.dead && (b.base === r || b.base2 === r || b.h[node] === r.h[node])) stack.push(b)
       }
-      mark(v)
-      for (const r of gone.reverse()) if (!r.h[node].disposed) r.h.dispose() // the views over it first
+      // a view that stays and reads a node the dispose takes: skip
+      const reads = (n: any, acc: Set<any>) => {
+        if (acc.has(n)) return
+        acc.add(n)
+        for (const p of n.parents) reads(p, acc)
+        if (n.args !== null) for (const a of n.args) reads(a, acc)
+      }
+      for (const o of views) {
+        if (o.dead || gone.has(o)) continue
+        const acc = new Set<any>()
+        reads(o.h[node], acc)
+        for (const x of taken) if (acc.has(x)) return
+      }
+      for (const r of gone) r.dead = true
+      disposeAll(v.h[node])
+      for (const r of gone) if (!r.h[node].disposed) r.h.dispose()
       counts.disposed++
     }
     const steps = (count: number, where: string) => {
@@ -275,24 +435,39 @@ test('views made at random points inside batches each take the batch once (seede
         else if (R.chance(0.3)) dispose()
       }
     }
-    // the same chain of views, made now over the twin
-    const fresh = (v: View): { h: any; made: any[] } => {
-      if (v.base === null) return { h: twin[v.root], made: [] }
-      if (v.spec?.name === 'mirror') return fresh(v.base) // a mirror reads as what it points at now
-      const b = fresh(v.base)
-      const h = (v.spec as Spec).make(b.h, C2)
-      return { h, made: [...b.made, h] }
+    // a batch opened by an effect; it may queue the next level, to three
+    const queued = (depth: number) => () => {
+      steps(2 + R.int(5), depth === 1 ? 'queued' : depth === 2 ? 'queued2' : 'queued3')
+      if (depth < 3 && R.chance(0.6)) {
+        queue.push(queued(depth + 1))
+        C.set('z', R.int(1e9)) // C commits after this batch: its effect opens the next level
+      }
+    }
+    // the same chain of views, made now over the twin: one fresh view for
+    // each view of the run that a live view reads through, made once a
+    // compare (`made`), all disposed at its end
+    const fresh = (v: View, memo: Map<View, any>, made: any[]): any => {
+      if (v.base === null) return twin[v.root]
+      if (v.spec?.name === 'mirror') return fresh(v.base, memo, made) // a mirror reads as what it points at now
+      const had = memo.get(v)
+      if (had !== undefined) return had
+      const b = fresh(v.base, memo, made)
+      const b2 = v.base2 !== null ? fresh(v.base2, memo, made) : undefined
+      const h = (v.spec as Spec).make(b, C2, b2)
+      memo.set(v, h)
+      made.push(h)
+      return h
     }
     const compare = (when: string) => {
       const todo = log.splice(0)
       rt2.batch(() => {
         for (const f of todo) f(twin.S, twin.A, C2)
       })
+      const memo = new Map<View, any>()
+      const made: any[] = []
       for (const v of views) {
         if (v.dead || v.spec?.outputOnly === true) continue
-        const f = fresh(v)
-        const want = readOf({ ...v, h: f.h })
-        for (const h of f.made.reverse()) h.dispose()
+        const want = readOf({ ...v, h: fresh(v, memo, made) })
         const got = readOf(v)
         counts.compared++
         try {
@@ -301,17 +476,24 @@ test('views made at random points inside batches each take the batch once (seede
           fails.push(`seed ${seed}, ${when}: ${v.path} (made in batch ${v.inBatch}): ${JSON.stringify(got)}, not ${JSON.stringify(want)}`)
         }
       }
+      for (const h of made.reverse()) if (!h[node].disposed) disposeAll(h[node])
     }
     for (let step = 0; step < STEPS && fails.length === 0; step++) {
       batchNo++
+      backs.length = 0
       try {
         const shape = R.int(10)
         rt.batch(() => {
           steps(2 + R.int(6), 'batch')
           if (shape < 3) rt.batch(() => steps(1 + R.int(4), 'nested'))
           steps(R.int(4), 'batch')
-          if (shape >= 7) {
-            queue.push(() => steps(2 + R.int(5), 'queued'))
+          // the mirrors moved to a view made in this batch go back, still in it
+          while (backs.length > 0) {
+            moveBack()
+            if (R.chance(0.5)) write()
+          }
+          if (shape >= 6) {
+            queue.push(queued(1))
             C.set('z', R.int(1e9))
           }
         })
@@ -325,12 +507,10 @@ test('views made at random points inside batches each take the batch once (seede
   }
   assert.deepStrictEqual(fails, [])
   // what the run must have met, so that it cannot pass by making nothing
-  assert.ok(counts.made >= 1500, `views made: ${counts.made}`)
-  assert.ok(counts.reactiveBase >= 300, `views made over a reactive view: ${counts.reactiveBase}`)
-  assert.ok(counts.queued >= 200, `views made in a queued batch: ${counts.queued}`)
-  assert.ok(counts.nested >= 150, `views made in a nested batch: ${counts.nested}`)
-  assert.ok(counts.moved >= 400, `mirror moves: ${counts.moved}`)
-  assert.ok(counts.disposed >= 100, `disposes: ${counts.disposed}`)
-  assert.ok(counts.outputOnly >= 100, `views checked by output only: ${counts.outputOnly}`)
-  assert.ok(counts.compared >= 25000, `comparisons: ${counts.compared}`)
+  const floors: Record<keyof typeof counts, number> = {
+    made: 2200, born: 1200, reactiveBase: 800, argView: 300, two: 120, queued: 350, queued2: 200, queued3: 110,
+    nested: 190, moved: 650, movedToBorn: 25, movedBack: 12, arrMoves: 250, dedupBorn: 50, disposed: 200,
+    compared: 40000, outputOnly: 130,
+  }
+  for (const [k, n] of Object.entries(floors)) assert.ok(counts[k as keyof typeof counts] >= n, `${k}: ${counts[k as keyof typeof counts]}, under ${n}`)
 })
