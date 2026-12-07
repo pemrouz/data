@@ -45,7 +45,9 @@
 // row as it is now. A take that began while data did not listen is lean:
 // each notice and item is checked (B3) and skipped, no row is made and
 // nothing read, and at its end the key cache is dropped, since a place may
-// have gone to another key unseen. Each notice's flags, lengths and offsets
+// have gone to another key unseen; it is dropped again when listening turns
+// on, since a backing may tell such a window by begin and end alone, or not
+// at all (B7). Each notice's flags, lengths and offsets
 // are checked before anything of it is kept (B3): bits 6 and 7 are 0, bit 4
 // is refused unless data asked for a list of fields, and a row's bytes are
 // at least one byte inside the take's.
@@ -329,6 +331,12 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
       if (union !== null) fields = Object.freeze([...union].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
     }
     if (on === this.on && (!on || sameFields(fields, this.fields))) return
+    // Listening turns on: drop the key cache (BACKING.md B7). While nothing
+    // listened no view was keyed by row numbers, and the backing need not
+    // have told the window at all (no take, or begin and end alone), so a
+    // place may have gone to another key unseen. Every key after this comes
+    // from a pass, a read or keyOf.
+    if (on && !this.on) this.keys = []
     this.on = on
     this.fields = fields
     this.backing.listen(on, fields)

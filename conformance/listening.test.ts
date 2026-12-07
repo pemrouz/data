@@ -654,10 +654,13 @@ test('C6 and section 11: a read by key makes exactly one row and one backing cal
 test('C6: the key cache does not outlive a lean take: a place given to another key unseen shows the new key once a listener comes', () => {
   // rows taken out and their places given to new keys over lean takes, then
   // a path subscription on a new key, then a take that takes that row out:
-  // the subscription must be told, under its own key
+  // the subscription must be told, under its own key; under each way a
+  // backing may tell a lean take (B7): its lean notices, begin and end
+  // alone, or nothing at all
+  for (const lean of ['told', 'unnamed', 'silent'] as const)
   for (const form of ['records', 'connect(obj, prop)'] as const) {
     for (const switchFirst of [false, true]) {
-      const b = new RefBacking({ reuse: true, rows: { a: ROW(1, 1, 'a'), b: ROW(2, 2, 'b'), c: ROW(3, 3, 'c') } })
+      const b = new RefBacking({ reuse: true, lean, rows: { a: ROW(1, 1, 'a'), b: ROW(2, 2, 'b'), c: ROW(3, 3, 'c') } })
       const h = backed(b)
       void h[value] // a pass: data holds every number, with its key
       const s = h.sink({ apply: () => {} })
@@ -678,7 +681,7 @@ test('C6: the key cache does not outlive a lean take: a place given to another k
       b.remove('y')
       b.write('x', ['qty'], 6)
       assert.strictEqual(b.take().kind, switchFirst ? 'notices' : 'again')
-      const why = `${form}, ${switchFirst ? 'told in full' : 'read again'}`
+      const why = `${lean}, ${form}, ${switchFirst ? 'told in full' : 'read again'}`
       if (form === 'records')
         assert.deepStrictEqual(got, [{ type: 'update', key: [], value: ROW(5, 5, 'y') }, { type: 'remove', key: [], value: ROW(5, 5, 'y') }], why)
       else assert.strictEqual(obj.v, undefined, why)

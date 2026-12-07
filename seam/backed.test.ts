@@ -608,32 +608,44 @@ test('backed: a place given to another key over takes while nothing listened sho
   // nothing of it, so its notices cannot drop a number's key from the cache
   // as a full notice does (B6). A place freed and given to another key over
   // lean takes must still never show the old key: the cache is dropped at
-  // the end of each lean take (BACKING.md section 5).
-  for (const shape of ['again', 'notices'] as const) {
-    const b = new RefBacking({ reuse: true })
-    const h = backed(b)
-    const s = h.sink({ apply: () => {} })
-    b.take() // the switch: the next take is told in full
-    b.set('a', { v: 1 })
-    b.set('b', { v: 2 })
-    b.take() // data holds a's number, with a as its key
-    const aNum = b.numOf('a')
-    s.dispose() // nothing listens: the takes below are lean
-    b.remove('a')
-    assert.strictEqual(b.take().kind, 'lean')
-    b.set('z', { v: 3 }) // a later take: z takes a's place
-    assert.strictEqual(b.take().kind, 'lean')
-    assert.strictEqual(b.numOf('z'), aNum)
-    // a listener on the new key
-    const recs: any[] = []
-    h.z.connect(recs)
-    assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { v: 3 } }])
-    if (shape === 'notices') assert.strictEqual(b.take().kind, 'none') // the switch: told in full from here
-    b.remove('z')
-    assert.strictEqual(b.take().kind, shape)
-    // told of z's remove, by its own key
-    assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { v: 3 } }, { type: 'remove', key: [], value: { v: 3 } }], shape)
-    assert.deepStrictEqual(h[value], { b: { v: 2 } })
+  // the end of each lean take, and again when listening turns on, since the
+  // backing may tell such a take by begin and end alone, or not at all
+  // (B7; BACKING.md section 5). Each way of telling a lean take, with the
+  // take after the listener comes read again or told in full.
+  for (const lean of ['told', 'unnamed', 'silent'] as const) {
+    for (const shape of ['again', 'notices'] as const) {
+      const why = `${lean}, ${shape}`
+      const b = new RefBacking({ reuse: true, lean })
+      const h = backed(b)
+      const s = h.sink({ apply: () => {} })
+      b.take() // the switch: the next take is told in full
+      b.set('a', { v: 1 })
+      b.set('b', { v: 2 })
+      b.take() // data holds a's number, with a as its key
+      const aNum = b.numOf('a')
+      s.dispose() // nothing listens: the takes below are lean
+      b.remove('a')
+      assert.strictEqual(b.take().kind, 'lean')
+      // a take data was told of, lean: its key cache is dropped at its end
+      if (lean !== 'silent') assert.strictEqual(h[node].keys.length, 0, `${why}: the cache after a lean take`)
+      b.set('z', { v: 3 }) // a later take: z takes a's place
+      assert.strictEqual(b.take().kind, 'lean')
+      assert.strictEqual(b.numOf('z'), aNum)
+      // a listener on the new key, and one on the old key, which is not there
+      const recs: any[] = []
+      h.z.connect(recs)
+      const ghost: any[] = []
+      h.a.connect(ghost)
+      assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { v: 3 } }], why)
+      assert.deepStrictEqual(ghost, [{ type: 'update', key: [], value: undefined }], why)
+      if (shape === 'notices') assert.strictEqual(b.take().kind, 'none') // the switch: told in full from here
+      b.remove('z')
+      assert.strictEqual(b.take().kind, shape)
+      // told of z's remove, by its own key; the old key is told nothing
+      assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { v: 3 } }, { type: 'remove', key: [], value: { v: 3 } }], why)
+      assert.deepStrictEqual(ghost, [{ type: 'update', key: [], value: undefined }], why)
+      assert.deepStrictEqual(h[value], { b: { v: 2 } }, why)
+    }
   }
 })
 
