@@ -12,8 +12,12 @@
 // backed source must be a new object, deeply frozen, and so must every row
 // its sink sees. A few operator views over the backed source (each under
 // conform(), so every batch they and the source send passes
-// conformance/legality.ts) must match the plain source's reads. The plain
-// source's own batches pass conformance/legality.ts too.
+// conformance/legality.ts) must match the plain source's reads; among them
+// both reduce forms, the three-argument one folding the rows themselves
+// into an object, so its cut-off compares the fold of frozen backed rows,
+// and none of its changes may hold a fold equal to the one before (an
+// update of equal content, which a backed source may send, changes no
+// fold). The plain source's own batches pass conformance/legality.ts too.
 //
 // The exact check from reads. Each take's batch on the backed source must
 // equal, key by key, the change between the backed source's reads before
@@ -500,10 +504,14 @@ function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[]
   sameCommit(pc[0] ?? [], bc[0] ?? [], where, report, w.counting)
   fromReads(bc[0] ?? [], before, after, where, report, w.counting)
   // operator views over the backed source, against the plain source's reads
-  const [filtered, keys, length] = views
+  const [filtered, keys, length, folded, rows] = views
   sameRows(new Map([...pAll].filter(([, r]) => numericA(r))), entries(filtered[value]), `${where}: filter`)
   sameRows(new Map([...pAll.keys()].map((k) => [k, k])), entries(keys[value]), `${where}: keys`)
   assert.strictEqual(length[value], pAll.size, `${where}: length`)
+  let a = 0
+  for (const r of pAll.values()) if (numericA(r)) a += (r as { a: number }).a
+  assert.strictEqual(folded[value], a, `${where}: reduce(fn, init)`)
+  sameRows(pAll, entries(rows[value]), `${where}: reduce(add, remove, init)`)
   return after
 }
 
@@ -544,10 +552,31 @@ function c2(overflowOf: (seed: number) => number): void {
     const bc = watch(w.B, true, where)
     conform(w.B[node])
     legal(w.P[node])
-    const views = [w.B.filter(numericA), w.B.keys(), w.B.length()]
+    const views = [
+      w.B.filter(numericA),
+      w.B.keys(),
+      w.B.length(),
+      w.B.reduce((acc: number, r: unknown) => acc + (numericA(r) ? (r as { a: number }).a : 0), 0),
+      w.B.reduce(
+        (acc: Record<string, unknown>, r: unknown, k: string) => ({ ...acc, [k]: r }),
+        (acc: Record<string, unknown>, _r: unknown, k: string) => {
+          const o = { ...acc }
+          delete o[k]
+          return o
+        },
+        () => ({}),
+      ),
+    ]
     conform(views[0][node])
     conform(views[1][node])
     conformScalar(views[2][node])
+    conformScalar(views[3][node])
+    conformScalar(views[4][node])
+    views[4][node].connect({
+      wantsOrder: false,
+      origin: null,
+      apply: (b: any) => assert.ok(!sameValue(b.scalar.prev, b.scalar.next), `${at}: reduce(add, remove, init) sent a change of an equal fold`),
+    })
     // shape (1): after the first listeners, the take that turns listening
     // on (B5), with nothing in its window
     if (shape === 'empty') assert.strictEqual(w.b.take().kind, 'none')

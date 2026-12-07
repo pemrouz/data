@@ -252,6 +252,7 @@ test('C6: fields: each field aggregate declares its field; the list is the union
     ['filter', () => h.filter(() => true)],
     ['length(fn)', () => h.length((r: any) => r.name)],
     ['reduce', () => h.reduce((a: number) => a + 1, 0)],
+    ['reduce(add, remove, init)', () => h.reduce((a: number) => a + 1, (a: number) => a - 1, 0)],
     ['a mirror', () => h.mirror()],
   ]
   for (const [name, make] of whole) {

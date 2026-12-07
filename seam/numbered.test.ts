@@ -964,15 +964,17 @@ test('numbered: text order is UTF-16 code units, exactly (not code points, not l
     assert.deepStrictEqual([h.first()[value].g, h.last()[value].g], ['k10', 'k～'], `${at}: the source's ends`)
     assert.deepStrictEqual([f.first()[value].g, f.last()[value].g], ['k10', 'k～'], `${at}: a view's ends`)
     // both folds, and distinct's pick: every row holds one distinct value
-    // (an object: its text is '[object Object]'), shown as the smallest
-    // text key's
+    // (an object bucketed by its structure, which a symbol key is no part
+    // of), shown as the smallest text key's
     assert.deepStrictEqual(h.reduce((a: string[], _r: unknown, k: string) => [...a, k], [])[value], UTF16, `${at}: reduce`)
     assert.deepStrictEqual(
       h.reduce((a: string[], _r: unknown, k: string) => [...a, k], (a: string[], _r: unknown, k: string) => a.filter((x) => x !== k), () => [])[value],
       UTF16,
       `${at}: reduce(add, remove)`,
     )
-    assert.deepStrictEqual(Object.values(h.distinct((r: any) => ({ who: r.g }))[value]), [{ who: 'k10' }], `${at}: distinct`)
+    const WHO = Symbol('who')
+    const picked = Object.values(h.distinct((r: any) => ({ n: r.n, [WHO]: r.g }))[value]) as any[]
+    assert.deepStrictEqual([picked.length, picked[0]?.[WHO]], [1, 'k10'], `${at}: distinct`)
     // a group's members: an object, so integer-like names first, by number
     // (JavaScript's own rule), then the rest in text order
     assert.deepStrictEqual(Object.keys(h.group(() => 'all')[value].all), ['9', '10', ...UTF16.slice(2)], `${at}: group members`)
