@@ -1264,6 +1264,43 @@ test('runtime: a commit that unwinds before a second source written in the batch
   same(P.get('x'), 2)
 })
 
+test('runtime: each source the commits that unwind had not settled commits after them, in order, and goes on: none is left marked dirty off the list', () => {
+  // P, Q and R are written in one batch. P's commit unwinds before Q and
+  // R settle; Q's, next, unwinds before R settles; R's completes. A source
+  // left marked dirty but off the runtime's list would never commit again:
+  // its later writes would wait for good.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { p: 0 })
+  const Q = new SourceNode<number>(rt, { q: 0 })
+  const R = new SourceNode<number>(rt, { r: 0 })
+  const fp = new Error('P fault')
+  const fq = new Error('Q fault')
+  let armP = false
+  let armQ = false
+  faulty(P, fp, () => armP)
+  faulty(Q, fq, () => armQ)
+  const seen: string[] = []
+  for (const [name, s] of [['P', P], ['Q', Q], ['R', R]] as const)
+    s.connect({ wantsOrder: false, origin: null, apply: (b) => seen.push(`${name}${String((b.rows[0] as any).row)}`) })
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        P.write('p', [], 1)
+        Q.write('q', [], 1)
+        R.write('r', [], 1)
+        armP = armQ = true
+      }),
+    (e: any) => e instanceof AggregateError && e.errors.length === 2 && e.errors[0] === fp && e.errors[1] === fq && /2 commit\(s\) did not complete/.test(e.message),
+  )
+  armP = armQ = false
+  same(seen, ['R1']) // R committed, after both
+  same(rt.dropped?.error, fp) // the first that did not complete
+  P.write('p', [], 2)
+  Q.write('q', [], 2)
+  R.write('r', [], 2)
+  same(seen, ['R1', 'P2', 'Q2', 'R2']) // each goes on
+})
+
 test('runtime: births held by a commit that unwinds after every source settled go with it: later views made in a batch take their batches once (conform, and as views made after them on a twin runtime)', () => {
   const twinOf = (rows: Record<string, number>): number[][] => {
     const t = new Runtime()

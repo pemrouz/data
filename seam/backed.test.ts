@@ -1682,6 +1682,41 @@ test('backed: a commit that unwinds before the backed source\'s turn to settle l
   assert.strictEqual(runtime().midBatch, false)
 })
 
+test('backed: a later commit of the take\'s flush that unwinds does not break the source: the take\'s own commit completed (B2)', () => {
+  // The take's sink writes a plain source (queued, clause 5); that write's
+  // commit, the next of the flush, unwinds (a fault in a node's ingest).
+  // end() throws its error, but the take's commit completed: every view and
+  // sink took the take, and the source goes on.
+  const { b, h } = setup({ a: { v: 1 } })
+  const P = $({ x: 0 }) as any
+  const fault = new Error('the fan-out threw')
+  let arm = false
+  faulty(P, fault, () => {
+    const was = arm
+    arm = false
+    return was
+  })
+  let go = false
+  h.sink({ apply: () => {
+    if (!go) return
+    go = false
+    P.set('x', 1)
+  } })
+  const f = h.filter(() => true)
+  const seen = record(f)
+  switched(b)
+  b.set('c', { v: 3 })
+  go = arm = true
+  assert.throws(() => b.take(), (e: unknown) => e === fault)
+  assert.strictEqual(h[node].broken, false)
+  assert.deepStrictEqual(seen.batches, [[{ op: 'add', key: 'c', row: { v: 3 } }]])
+  assert.strictEqual(P.get('x')[value], 1)
+  b.set('d', { v: 4 })
+  b.take() // the source goes on
+  assert.deepStrictEqual(seen.batches[1], [{ op: 'add', key: 'd', row: { v: 4 } }])
+  assert.deepStrictEqual(Object.keys(h[value]), ['a', 'c', 'd'])
+})
+
 test('backed: a sink asked for inside a take whose commit is dropped is refused, naming the fault; end() throws both errors (section 4, B2)', () => {
   // The fault is recorded as the commit is dropped, before the take's
   // deferred attaches run. Before the fix the sink attached first, its
