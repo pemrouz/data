@@ -2949,3 +2949,57 @@ test('a row keyed __proto__ is an own field of each object data builds from keys
     same(to[value], 3)
   }
 })
+
+// data 4's own: a write by path copied the row and assigned the field, and
+// for a field named __proto__ that set the copy's prototype (the write
+// itself was lost, and the row inherited the value's fields); a write
+// below it read the prototype as the field and copied it. On the wire
+// (lane, ingest) such a path comes from another replica.
+test('a field named __proto__ written by path is an own field of the row: set, vivified below, by the lane and by ingest; removed below it when it is not there, nothing happens', () => {
+  const P = '__proto__'
+  const isRow = (row: any, want: unknown, where: string) => {
+    ok(Object.hasOwn(row, P), `${where}: an own field`)
+    same(Object.getPrototypeOf(row), Object.prototype, `${where}: the row's prototype stays Object.prototype`)
+    same(row[P], want, where)
+  }
+  const d = $({ a: { n: 1 }, b: { n: 2 }, c: { n: 3 }, e: { n: 5 } })
+  const told: any[] = []
+  d.sink({ init() {}, apply: (b: any) => void told.push(...b.rows) })
+  d.get('a').set(P, { evil: 1 })
+  isRow(d.a[value], { evil: 1 }, 'set')
+  same(told.length, 1)
+  d.get('b').get(P).set('z', 1) // vivified: the row had no such field
+  isRow(d.b[value], { z: 1 }, 'vivified')
+  lane(d)([{ type: HOT.update, key: ['c', P], value: 7 }])
+  isRow(d.c[value], 7, 'the lane')
+  d.ingest([{ t: 'update', k: 'e', path: [P, 'deep'], v: 9 }])
+  isRow(d.e[value], { deep: 9 }, 'ingest')
+  d.get('a').get(P).set('evil', 2) // below an own field: copied as a field
+  isRow(d.a[value], { evil: 2 }, 'written below')
+  const n = told.length
+  const before = d.e[value]
+  d.get('c').get('x').remove() // not there: nothing
+  const plainRow = $({ k: { n: 1 } })
+  plainRow.get('k').get(P).get('toString').remove() // a field below a __proto__ that is not there: nothing
+  same(Object.getPrototypeOf(plainRow.k[value]), Object.prototype)
+  same(plainRow.k[value], { n: 1 })
+  same(d.e[value], before)
+  same(told.length, n)
+  // an array row whose named field __proto__ holds an object: a copy of the
+  // array (slice) has no such field, so the field is set on it as an own one
+  const arr: any = [1, 2]
+  Object.defineProperty(arr, P, { value: { x: 1, y: 2 }, enumerable: true, writable: true, configurable: true })
+  const r = $({ r: arr })
+  r.get('r').get(P).get('x').remove()
+  same(Object.getPrototypeOf(r.r[value]), Array.prototype, 'a remove below it')
+  same(r.r[value][P], { y: 2 })
+  r.get('r').get(P).set('z', 3)
+  same(Object.getPrototypeOf(r.r[value]), Array.prototype, 'a write below it')
+  same(r.r[value][P], { y: 2, z: 3 })
+  // a row whose prototype has fields of its own: a write below __proto__
+  // makes the field new, and copies nothing of the prototype
+  const proto = { inherited: 1 }
+  const q = $({ k: Object.assign(Object.create(proto), { n: 1 }) })
+  q.get('k').get(P).set('z', 1)
+  isRow(q.k[value], { z: 1 }, 'vivified over a row with a prototype of its own')
+})

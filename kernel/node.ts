@@ -850,6 +850,13 @@ export function setOwn(o: object, k: PropertyKey, v: unknown): void {
   else (o as any)[k] = v
 }
 
+// o[k] for a write's walk down a path: a field '__proto__' that is not o's
+// own is not there (o[k] would give o's prototype, and a write would copy
+// it). Every other key is a plain read.
+function fieldOf(o: any, k: PropertyKey): unknown {
+  return k === '__proto__' && !Object.hasOwn(o, k) ? undefined : o[k]
+}
+
 export function leafAt(v: unknown, path: Path): unknown {
   let cur: any = v
   for (const p of path) {
@@ -891,7 +898,7 @@ export function pathDelete<T>(row: T, path: Path): T | null {
   let probe: any = row
   for (let i = 0; i < path.length - 1; i++) {
     if (probe === null || typeof probe !== 'object') return null
-    probe = probe[path[i]]
+    probe = fieldOf(probe, path[i])
   }
   const last = path[path.length - 1]
   if (probe === null || typeof probe !== 'object' || !Object.hasOwn(probe, last)) return null
@@ -913,7 +920,7 @@ export function pathDelete<T>(row: T, path: Path): T | null {
   for (let i = 0; i < path.length - 1; i++) {
     const p = path[i]
     const next = shallowCopy(src[p])
-    dst[p] = next
+    setOwn(dst, p, next) // a field named __proto__ is a field
     src = src[p]
     dst = next
   }
@@ -935,13 +942,13 @@ export function pathCopy<T>(row: T, path: Path, value: unknown): T {
     // a scalar happens to be {} for numbers/booleans, but a STRING spreads its
     // index characters into the vivified object ({'0':'a','1':'b',...}) — junk
     // that would replicate to every peer.
-    const cur = src == null ? undefined : src[p]
+    const cur = src == null ? undefined : fieldOf(src, p)
     const next = cur === null || typeof cur !== 'object' ? {} : shallowCopy(cur)
-    dst[p] = next
+    setOwn(dst, p, next) // a field named __proto__ is a field, not the prototype
     src = cur
     dst = next
   }
-  dst[path[path.length - 1]] = value
+  setOwn(dst, path[path.length - 1], value)
   return root
 }
 
