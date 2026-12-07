@@ -438,6 +438,8 @@ export declare function $<T extends object>(v: T, opts?: SourceOpts): Data<T>
 // One consolidated commit: every write inside fn settles as a single batch.
 // Always on the module's default runtime (runtime()), whatever runtime a
 // source was given: a batch on another runtime is that runtime's batch(fn).
+// When fn throws and closing the batch (its commit, or an attach asked for
+// in it) throws too, both are thrown in one AggregateError, fn's first.
 export declare function batch<R>(fn: () => R): R
 
 // The module's default Runtime instance (the devtools seam's entry into the

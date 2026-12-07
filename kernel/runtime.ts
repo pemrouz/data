@@ -259,8 +259,12 @@ export class Runtime {
     this.batchDepth++
     const prevOrigin = this.currentOrigin
     if (origin) this.currentOrigin = origin
+    let own: { e: unknown } | null = null // fn's own throw
     try {
       return fn()
+    } catch (e) {
+      own = { e }
+      throw e
     } finally {
       this.batchDepth--
       // Flush BEFORE restoring the origin — restoring first meant batch-level
@@ -282,6 +286,12 @@ export class Runtime {
             if (errors.length > 0) throw new AggregateError(errors, `data: ${errors.length} attach(es) failed when the batch closed`)
           }
         }
+      } catch (e) {
+        // fn threw, and closing the batch threw too: neither is lost. The
+        // two go together, fn's first, each as it was thrown (the close's
+        // AggregateError, or the cascade cap's error, whole).
+        if (own === null || own.e === e) throw e
+        throw new AggregateError([own.e, e], 'data: the batch\'s function threw, and closing the batch threw too: both errors are here, the function\'s first')
       } finally {
         this.currentOrigin = prevOrigin
       }

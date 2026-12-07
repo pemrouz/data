@@ -1962,6 +1962,100 @@ test('a write-free batch runs its deferred attaches each isolated: a sink whose 
   assert.strictEqual(applied, 1)
 })
 
+test('batch(fn): when fn throws and closing the batch throws too, both come in one AggregateError, fn\'s first, each whole; when only one throws, it is thrown as it was', () => {
+  // Before the fix the close's error took the place of fn's own: the
+  // throw that a caller's code made was lost.
+  const both = "data: the batch's function threw, and closing the batch threw too: both errors are here, the function's first"
+  const rt = new Runtime()
+  // write-free: an attach asked for in fn fails as the batch closes
+  {
+    const s = $({ a: 1 }, { runtime: rt })
+    const own = new Error('fn threw')
+    const initErr = new Error('the init threw')
+    assert.throws(
+      () =>
+        rt.batch(() => {
+          s.sink({ init: () => { throw initErr }, apply: () => {} })
+          throw own
+        }),
+      (e: any) =>
+        e instanceof AggregateError &&
+        e.message === both &&
+        e.errors.length === 2 &&
+        e.errors[0] === own &&
+        e.errors[1] instanceof AggregateError &&
+        e.errors[1].message === 'data: 1 attach(es) failed when the batch closed' &&
+        e.errors[1].errors[0] === initErr,
+    )
+  }
+  // a write in fn, whose sink throws as the batch commits
+  {
+    const s = $({ a: 1 }, { runtime: rt })
+    const own = new Error('fn threw')
+    const sinkErr = new Error('the sink threw')
+    s.sink({ apply: () => { throw sinkErr } })
+    assert.throws(
+      () =>
+        rt.batch(() => {
+          s.set('a', 2)
+          throw own
+        }),
+      (e: any) =>
+        e instanceof AggregateError &&
+        e.message === both &&
+        e.errors.length === 2 &&
+        e.errors[0] === own &&
+        e.errors[1] instanceof AggregateError &&
+        e.errors[1].errors.length === 1 &&
+        e.errors[1].errors[0] === sinkErr,
+    )
+    assert.strictEqual(s.a[value], 2) // the write committed
+  }
+  // the cascade cap's error, whole: thrown alone by the flush, it stays one
+  // error inside, not flattened
+  {
+    const c = $({ z: 0 }, { runtime: rt })
+    const own = new Error('fn threw')
+    let loop = true
+    c.sink({ apply: () => void (loop && c.set('z', c.z[value] + 1)) })
+    assert.throws(
+      () =>
+        rt.batch(() => {
+          c.set('z', 1)
+          throw own
+        }),
+      (e: any) =>
+        e instanceof AggregateError &&
+        e.message === both &&
+        e.errors.length === 2 &&
+        e.errors[0] === own &&
+        !(e.errors[1] instanceof AggregateError) &&
+        /^data: re-entrant write cascade exceeded 1000 commits/.test(e.errors[1].message),
+    )
+    loop = false
+  }
+  // only fn throws, or only the close: thrown as it was
+  {
+    const s = $({ a: 1 }, { runtime: rt })
+    const own = new Error('fn threw')
+    assert.throws(
+      () =>
+        rt.batch(() => {
+          s.set('a', 2)
+          throw own
+        }),
+      (e: unknown) => e === own,
+    )
+    assert.strictEqual(s.a[value], 2) // the write committed
+    const sinkErr = new Error('the sink threw')
+    s.sink({ apply: () => { throw sinkErr } })
+    assert.throws(
+      () => rt.batch(() => s.set('a', 3)),
+      (e: any) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0] === sinkErr && e.message !== both,
+    )
+  }
+})
+
 test('a write queued by an attach that runs at the end of a flush runs in that flush (clauses 5 and 7)', () => {
   // An effect queues a batch that only makes a sink: no commit is left for
   // its attach, so it runs at the end of the flush, and its init writes.
