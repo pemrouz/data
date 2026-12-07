@@ -128,9 +128,28 @@ reference backing, section 10, holds them all):
   with `abort`, and the source is then broken (section 4). `end` may throw
   clause 4's `AggregateError` when a sink threw; the commit has then
   completed, and the shell catches it and goes on *(added 2026-12-07)*.
-  When an operator throws while the commit settles, the commit does not
-  complete: `end` breaks the source, naming that error, and then throws
-  it. `end` and `abort` may also throw clause 4's `AggregateError` when a
+  A view that throws while the commit settles does not stop the commit
+  either (SCHEDULE clause 4, `SCHEDULE_VERSION` 5): a `filter`, `map` or
+  compare filter leaves the row its function threw on out of its view, as
+  if the row did not match, and asks again when a notice or a read-again
+  item next names that row; any other operator that throws is stopped
+  (disposed, so the source hears it leave, section 6). Every other view
+  and every sink takes the take, the commit completes, the source is not
+  broken, and `end` throws clause 4's `AggregateError`, which names each
+  such view and each row left out by its text key, in text order
+  *(changed 2026-12-07, at the merge of `data` 4's `SCHEDULE_VERSION` 5
+  work: until then an operator's throw unwound the commit and broke the
+  source)*. A commit that does not complete breaks the source: `end`
+  breaks it, naming that error, and then throws it. Since
+  `SCHEDULE_VERSION` 5 no user function a view runs unwinds a commit;
+  only a throw from `data`'s own commit work outside a view's settle
+  does: a source's settle, or a node's ingest of a parent's batch. No
+  node in `data` throws in its ingest, and a backed source's settle does
+  not throw; a plain source's settle reads, for a row written more than
+  once in the batch, the row's values along the paths written (clause 8),
+  so a getter or a Proxy trap there that throws unwinds the commit, and
+  the take's with it when that plain source was written inside the take.
+  `end` and `abort` may also throw clause 4's `AggregateError` when a
   sink or connect asked for during the take fails as it attaches at the
   take's close (clause 7); the take is closed all the same
   *(added 2026-12-07, after step 1's recheck)*.
@@ -289,8 +308,9 @@ then reads the source throws there, naming the fault.
   same leaf), a backed source cannot see the path, and sends an update
   whose row equals its row before; a read-again take does the same for a
   row whose records all left it as it was.
-- **A broken source.** When the backing breaks a promise (B2 to B6) or the
-  shell aborts a take, `data` drops the take and closes its commit. The
+- **A broken source.** When the backing breaks a promise (B2 to B6), the
+  shell aborts a take, or the take's commit does not complete (B2), `data`
+  drops the take and closes its commit. The
   backing's reads may already show that take, so the source's views could
   no longer be kept right: from then on every read of the source, every
   take told to it and every view or sink made on it throws, naming the
@@ -319,12 +339,16 @@ then reads the source throws there, naming the fault.
   a take whose commit is dropped is refused, naming the fault, like one
   asked for after: the fault is recorded as the commit is dropped, before
   the take's deferred attaches run, and `end` throws clause 4's
-  `AggregateError` with the operator's error and the refusal (B2). The
+  `AggregateError` with the commit's error and the refusal (B2). The
   first code attached it before the fault was recorded, with the dropped
   take's rows in its first state. A mirror moved to a broken source, or to
   a view whose rows come from one, throws too, naming the fault, and
   changes nothing *(changed 2026-12-07, after the round's recheck: the
   code before linked the mirror below a node no commit reaches again)*.
+  A view that throws while a take's commit settles breaks nothing (B2,
+  SCHEDULE clause 4): it leaves a row out, or it is stopped, and the
+  source goes on *(added 2026-12-07, at the merge of `data` 4's
+  `SCHEDULE_VERSION` 5 work)*.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
@@ -589,6 +613,10 @@ counts.)*
   too; over a backed source it kept the backing listening to whole rows
   for good. A reactive argument on another runtime is refused before its
   node is made, and `set()` on a disposed mirror throws.
+  *(Added 2026-12-07, at the merge of `data` 4's `SCHEDULE_VERSION` 5
+  work.)* A view that throws while a commit settles and is stopped (B2)
+  is disposed, so it leaves as any disposed view does: the source hears
+  the leave, and the fields it listens to are the others' again.
 - **Which forms declare a field.** The field is given as text:
   `sum('price')`, `max('price')`, `some('active')`, `median('price')`,
   `percentile('price', 90)`. A field given as a handle (a reactive column
@@ -716,7 +744,14 @@ planted in a scratch copy (a reviewer shows it).
   read-only source can show run over a backed source too: one commit a
   take, clause 4's isolated effects, clause 5's queued writes from an
   effect (to a plain source), clause 7's mid-batch attach, clause 8's
-  legal batches through `conformance/legality.ts`.
+  legal batches through `conformance/legality.ts`. *(Added 2026-12-07, at
+  the merge of `data` 4's `SCHEDULE_VERSION` 5 work.)* Clause 4's views
+  are isolated too: a `filter` whose function throws on a backed row
+  leaves it out, the take commits, a sink on a sibling view is told, and
+  the row's next notice, or read-again item, asks again (the row comes in
+  once the function stops throwing); a sort whose comparator throws is
+  stopped, the source stays usable, and its listening drops the sort's
+  whole rows.
 - **C4. Two numberings** (fero's `data-backing.5` check). Two reference
   backings hold the same rows and get the same writes in the same takes,
   but number the rows in two different orders. For every operator in the
@@ -883,7 +918,13 @@ planted in a scratch copy (a reviewer shows it).
   key at two numbers in one take breaks it; a key that is not text, from
   `keyOf`, `read`, `pass` or a read-again item's read, breaks it; a sink
   asked for inside a take whose commit is dropped is refused, naming the
-  fault. The tests that step 3 turned into read-again or lean takes by
+  fault. *(Added 2026-12-07, at the merge of `data` 4's `SCHEDULE_VERSION`
+  5 work.)* A commit is dropped there by a fault planted in a node's
+  ingest, since a view's throw no longer drops one; an operator that
+  throws as a take's commit settles leaves its row out, names it by text
+  key, and breaks nothing, a sink asked for inside such a take attaches
+  as usual, and a reactive compare whose threshold throws leaves every
+  row out and takes them back when the threshold moves again. The tests that step 3 turned into read-again or lean takes by
   accident (the clause-7 and clause-8 hand tests, C2's field write on a
   primitive row and its read after a take, and eight more) make their
   empty take after the first listener again, or gain a listener, and

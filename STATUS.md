@@ -1384,6 +1384,39 @@ types did not change.
   `test:contract` 18/18, run on its own (`npm test` chains it after the
   first half, which is red) *(checked)*.
 
+### Merging data 4's SCHEDULE_VERSION 5 work (the plan)
+
+The owner's v4 branch (tip `436d3ec`, 127 commits on
+`63fea66`, the base this branch was cut from) holds data 4's
+`SCHEDULE_VERSION` 5 work: a view whose function throws never touches
+anything else (clause 4: each node's settle isolated; a `filter`, `map`
+or compare filter leaves the row out and asks again when it changes; any
+other operator that throws is stopped), a commit that unwinds leaves
+nothing behind, the cycle cap fires between commits and clears the queue
+(clause 5), a view whose function throws while it is built leaves
+nothing attached; then the 3-argument `reduce`'s cut-off compare and the
+replay oracle. It is merged here, so data 5 carries `SCHEDULE_VERSION` 5;
+data 5's own work changes no clause. Decided before the merge:
+
+- **One mechanism for a commit that unwinds.** The owner's `commitOnce`
+  cleanup and data 5's dropped commit do the same job; one is kept, the
+  one that passes every test of both sides with the least code. However a
+  commit ends it leaves nothing behind, the queue drains in order, every
+  error is thrown at the flush's end, a take's dropped commit tells its
+  backed source, and births held by a dropped commit go with it.
+- **Clause 4 holds for every node data 5 added**: views over a backed
+  source (a throwing view breaks nothing; BACKING.md B2 and section 4
+  say so now), views made in a batch, the translator's consumers and
+  reactive views.
+- **One clean-up for a view call that throws**: the owner's id watermark
+  or data 5's `makeAll()`; the one kept still tells a backed source each
+  leave and covers a reactive argument's hidden nodes.
+- **`ops/misc.ts` keeps both**: the owner's cut-off work, and data 5's
+  field declarations and text-key order.
+- **The cycle cap and births**: what a cascade the cap drops left
+  behind goes with it.
+- Out of scope: the two stranded-write faults on the open list above.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
