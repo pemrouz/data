@@ -22,7 +22,12 @@
 //   and on, the fields go from a list to the whole row and back, and B5's
 //   read-again takes come with rows; half the runs overflow (read-again
 //   items beside notices, in lean takes too), and a take made while nothing
-//   listens is told in each of B7's three ways. After every take: A and B
+//   listens is told in each of B7's three ways. In the runs that do not
+//   overflow, views are made inside takes too: from inside the take (after
+//   its first item: between two notices, or after a read-again item, in
+//   lean takes too) and from the take's commit hook (Runtime.onCommit, as
+//   the commit ends), each compared as the others are; the plain source
+//   makes them inside its batch and from its commit. After every take: A and B
 //   exactly (every live output's reads and streams), A against the plain
 //   source as sets, every subscription's consumer holding what its view
 //   reads, and the listen() calls exactly what the live listeners call for.
@@ -1067,10 +1072,14 @@ function wantOf(active: Iterable<Kind>): Asked {
 const sameAsked = (a: Asked, b: Asked): boolean => J(a) === J(b)
 
 test(`C6: listeners come and go between and inside takes; two numberings agree exactly, and with a plain source (${SEEDS} seeded runs of ${TAKES} takes)`, () => {
-  const tally = { again: 0, lean: 0, leanCounted: 0, listCounted: 0, listRows: 0, inTake: 0, lists: 0, wholes: 0, offs: 0, mixed: 0, leanAgain: 0, dedup: 0, twoEffects: 0 }
+  const tally = { again: 0, lean: 0, leanCounted: 0, listCounted: 0, listRows: 0, inTake: 0, lists: 0, wholes: 0, offs: 0, mixed: 0, leanAgain: 0, dedup: 0, twoEffects: 0, viewIn: 0, viewInLean: 0, viewInAgain: 0, viewHook: 0 }
   const leanBy = { told: 0, unnamed: 0, silent: 0 } // lean takes with rows, by B7's mode
   for (let seed = 1; seed <= SEEDS; seed++) {
     const r = new Rand(seed * 6151 + 7)
+    // Views made inside takes, in the runs that do not overflow: draws of
+    // their own, so that the overflowing runs, and their lean takes with
+    // read-again items, stay as they were.
+    const rv = overflowOf(seed) === 0 ? new Rand(seed * 7349 + 3) : null
     const init: Record<string, unknown> = {}
     for (const k of KEYS) if (r.chance(0.6)) init[k] = newRow(r)
     const model = new Map<string, unknown>(Object.entries(init))
@@ -1155,21 +1164,65 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
         for (const j of leave) active.delete(j)
         note()
       }
+      // A view made from inside the take, after the leave: a listener at
+      // once (a view made in a batch or a take takes it once, its first
+      // state from the backing, which shows the whole take). One of a kind
+      // not held, so it makes a node.
+      const views = (): Kind[] => KINDS.filter((k) => !k.inTake && held(k) === 0)
+      const viewIn = rv !== null && rv.chance(0.3) && views().length > 0 ? rv.pick(views()) : null
+      const viewInId = viewIn === null ? -1 : nextId++
+      if (viewIn !== null) {
+        active.set(viewInId, viewIn)
+        note()
+      }
       if (attach !== null && held(attach) === 1) tally.twoEffects++ // a second of its kind
       const mid = expected.slice()
       if (attach !== null) {
         active.set(attachId, attach)
         note()
       }
+      // A view made from the take's commit hook (Runtime.onCommit, as the
+      // commit ends, after its attaches and effects): a listener then; made
+      // after the take where the take commits nothing.
+      const untilHook = expected.length // the calls made before the hook's view
+      const viewHook = rv !== null && rv.chance(0.25) && views().length > 0 ? rv.pick(views()) : null
+      const viewHookId = viewHook === null ? -1 : nextId++
+      if (viewHook !== null) {
+        active.set(viewHookId, viewHook)
+        note()
+      }
+      const hookOn = (s: Side, armed = true): { fired: boolean; off(): void } => {
+        const st = { fired: false, off: () => {} }
+        if (viewHook === null || !armed) return st
+        const h = (s.X[node].runtime as Runtime).onCommit(() => {
+          if (st.fired) return
+          st.fired = true
+          make(viewHookId, viewHook, s)
+          ;(s.lives.get(viewHookId) as Live).after()
+        })
+        st.off = () => h.dispose()
+        return st
+      }
+      const hookOff = (s: Side, st: { fired: boolean; off(): void }): void => {
+        st.off()
+        if (viewHook !== null && !st.fired) {
+          make(viewHookId, viewHook, s)
+          ;(s.lives.get(viewHookId) as Live).after()
+        }
+      }
       // inTake: done from inside the take (the attach waits for its
       // commit), or after a take that told nothing (an empty window: the
       // attach is at once)
       const inside = (s: Side, inTake: boolean): void => {
         if (leave !== null) for (const j of leave) drop(j, s)
+        if (viewIn !== null) {
+          make(viewInId, viewIn, s)
+          ;(s.lives.get(viewInId) as Live).after()
+        }
         if (attach !== null) make(attachId, attach, s)
-        if (s.ref !== null) listens(s.ref, inTake ? mid : expected, `${where(i)}: ${inTake ? 'inside the take' : 'after an empty take'}, side ${s.name}`)
+        if (s.ref !== null) listens(s.ref, inTake ? mid : expected.slice(0, untilHook), `${where(i)}: ${inTake ? 'inside the take' : 'after an empty take'}, side ${s.name}`)
       }
-      const acts = leave !== null || attach !== null
+      const acts = leave !== null || attach !== null || viewIn !== null || viewHook !== null
       if (acts) tally.inTake++
       // A and B: the take, the actions from inside it (after its first item)
       let fired: boolean | null = null
@@ -1184,11 +1237,19 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
         }
         const sizes: number[] | null = s === A ? [] : null
         const calls = asked(ref)
+        const hook = hookOn(s)
         const rep = sizes === null ? ref.take() : counted(sizes, () => ref.take())
         ;(s.inside as { fn: (() => void) | null }).fn = null
         if (fired === null) fired = ran
         assert.strictEqual(ran, fired, `${where(i)}: both sides were told from inside their takes, or neither`)
         if (!ran) inside(s, false) // an empty window: done after the take
+        if (s === A && hook.fired) tally.viewHook++
+        hookOff(s, hook)
+        if (s === A && ran && viewIn !== null) {
+          tally.viewIn++
+          if (rep.kind === 'lean') tally.viewInLean++
+          if (rep.kind === 'again') tally.viewInAgain++
+        }
         kind = rep.kind
         if (s === A && rep.again > 0 && rep.kind === 'notices') tally.mixed++
         if (s === A && rep.again > 0 && rep.kind === 'lean') tally.leanAgain++
@@ -1213,11 +1274,15 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
         leanBy[leanOf(seed)]++
       }
       // P: the same writes in one batch, the same actions inside it
+      // (where A and B were told nothing, a take not told at all while
+      // nothing listened (B7), the views are made after the batch, in order)
+      const hookP = hookOn(P, fired === true)
       batch(() => {
         for (const w of ws) P.write(w)
         if (fired) inside(P, true)
       })
       if (!fired) inside(P, false)
+      hookOff(P, hookP)
       // after the take
       for (const s of backedSides) listens(s.ref as RefBacking, expected, `${where(i)}: after the take, side ${s.name}`)
       for (const s of sides) for (const l of s.lives.values()) l.after()
@@ -1249,5 +1314,6 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
   assert.ok(tally.lists >= SEEDS && tally.wholes >= SEEDS && tally.offs >= SEEDS, `listen calls: ${J(tally)}`)
   assert.ok(tally.mixed >= 60 && tally.leanAgain >= 10, `overflowing takes, told in full and lean: ${J(tally)}`)
   assert.ok(tally.dedup >= SEEDS && tally.twoEffects >= SEEDS, `two of a kind held: ${J(tally)}`)
+  assert.ok(tally.viewIn >= SEEDS * 2 && tally.viewInLean >= 5 && tally.viewInAgain >= 10 && tally.viewHook >= SEEDS, `views made inside takes: ${J(tally)}`)
   for (const m of LEAN) assert.ok(leanBy[m] >= SEEDS / 2, `lean takes with rows, told '${m}': ${J(leanBy)}`)
 })
