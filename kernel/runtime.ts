@@ -300,85 +300,103 @@ export class Runtime {
     this.viewFailures = 0
     const errors: unknown[] = []
     let drops = 0
+    let writes = 0 // queued writes that threw
     try {
       let rounds = 0
-      while (this.dirty.length > 0 || this.queue.length > 0) {
-        ++rounds
-        if (this.dirty.length === 0) {
-          // The cycle cap (clause 5) fires only here, between commits: every
-          // write so far has committed, so dropping the rest of the cascade
-          // leaves nothing behind. It used to fire with the source still dirty
-          // and the queue full, and the next write — on ANY source — resumed
-          // the cycle and threw the same error. It counts each commit and
-          // each queued write run, together (a cycle of one write per
-          // commit stops after about half as many commits). The errors the
-          // flush collected before it are kept (clause 4): with any, the
-          // cap's error joins them in one AggregateError whose message
-          // starts with the cap's; with none, it is thrown alone.
-          if (rounds > REENTRANCY_CAP) {
-            this.dropQueue()
-            const cap = new Error(
-              `data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits and queued writes, counted together — cycle?`,
-            )
-            if (errors.length === 0) throw cap
-            errors.push(cap)
-            throw new AggregateError(errors, `${cap.message} (with ${errors.length - 1} error(s) before it in the flush)`)
+      for (;;) {
+        while (this.dirty.length > 0 || this.queue.length > 0) {
+          ++rounds
+          if (this.dirty.length === 0) {
+            // The cycle cap (clause 5) fires only here, between commits: every
+            // write so far has committed, so dropping the rest of the cascade
+            // leaves nothing behind. It used to fire with the source still dirty
+            // and the queue full, and the next write — on ANY source — resumed
+            // the cycle and threw the same error. It counts each commit and
+            // each queued write run, together (a cycle of one write per
+            // commit stops after about half as many commits). The errors the
+            // flush collected before it are kept (clause 4): with any, the
+            // cap's error joins them in one AggregateError whose message
+            // starts with the cap's; with none, it is thrown alone.
+            if (rounds > REENTRANCY_CAP) {
+              this.dropQueue()
+              const cap = new Error(
+                `data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits and queued writes, counted together — cycle?`,
+              )
+              if (errors.length === 0) throw cap
+              errors.push(cap)
+              throw new AggregateError(errors, `${cap.message} (with ${errors.length - 1} error(s) before it in the flush)`)
+            }
+            // Drain ONE queued re-entrant write per commit, FIFO (v2's transact
+            // discipline: each queued write runs its own cascade).
+            const q = this.queue.shift()!
+            this.draining = true
+            const prevO = this.currentOrigin
+            this.currentOrigin = q.origin
+            try {
+              q.w()
+            } catch (e) {
+              // A queued write that throws (a write verb that refuses, as a
+              // deep write at a missing path does; a queued batch whose
+              // function throws, its writes before the throw kept) is caught
+              // as a commit's throw is: its error kept with the others, and
+              // the rest of the queue drains on, in order (clause 5). It
+              // used to leave the flush at once, the rest of the queue
+              // stranded until a later write and the errors before it lost.
+              errors.push(e)
+              writes++
+            } finally {
+              this.currentOrigin = prevO
+              this.draining = false
+            }
+            continue
           }
-          // Drain ONE queued re-entrant write per commit, FIFO (v2's transact
-          // discipline: each queued write runs its own cascade).
-          const q = this.queue.shift()!
-          this.draining = true
-          const prevO = this.currentOrigin
-          this.currentOrigin = q.origin
           try {
-            q.w()
-          } finally {
-            this.currentOrigin = prevO
-            this.draining = false
+            this.commitOnce(errors)
+          } catch (e) {
+            // The commit did not complete. Clear what it left, keep its error
+            // with the others and go on: errors collected earlier in this
+            // flush are not lost (clause 4), and the write queue still drains
+            // in order, each queued write its own commit (clause 5).
+            this.dropCommit(errors)
+            errors.push(e)
+            if (drops++ === 0) this.drop = { seq: this.seq, error: e }
+            if (onDrop !== null) onDrop(this.seq, e)
           }
-          continue
         }
-        try {
-          this.commitOnce(errors)
-        } catch (e) {
-          // The commit did not complete. Clear what it left, keep its error
-          // with the others and go on: errors collected earlier in this
-          // flush are not lost (clause 4), and the write queue still drains
-          // in order, each queued write its own commit (clause 5).
-          this.dropCommit(errors)
-          errors.push(e)
-          if (drops++ === 0) this.drop = { seq: this.seq, error: e }
-          if (onDrop !== null) onDrop(this.seq, e)
-        }
+        // No commit is left to come in this flush, so no birth can wait for
+        // one: a batch queued by an effect that wrote nothing, before a queued
+        // write that changed nothing, leaves its views' births (and a copy of
+        // a parent's rows) here. The cap drops them itself (dropQueue).
+        this.dropBorn()
+        // A write-free queued batch can leave deferred attaches with nothing
+        // left to commit — run them against the settled end-of-flush state.
+        if (this.attaches !== null) this.drainAttaches(errors)
+        // Such an attach may queue a write (its init writes, or opens a
+        // batch): it runs now, in this flush, as any queued write does
+        // (clause 5). It used to wait in the queue for a later write.
+        if (this.dirty.length === 0 && this.queue.length === 0) break
       }
-      // No commit is left to come in this flush, so no birth can wait for
-      // one: a batch queued by an effect that wrote nothing, before a queued
-      // write that changed nothing, leaves its views' births (and a copy of
-      // a parent's rows) here. The cap drops them itself (dropQueue).
-      this.dropBorn()
-      // A write-free queued batch can leave deferred attaches with nothing
-      // left to commit — run them against the settled end-of-flush state.
-      if (this.attaches !== null) this.drainAttaches(errors)
     } finally {
       this.flushing = false
     }
     if (errors.length > 0) {
-      // One commit that did not complete, and nothing else: its error as it
-      // was thrown. Otherwise clause 4's AggregateError, of every error in
-      // the order they came, its message counting the views that failed
-      // (stopped, or rows left out), the commits that did not complete and
-      // the rest (effects, attaches).
-      if (drops === 1 && errors.length === 1) throw errors[0]
+      // One commit that did not complete, or one queued write that threw,
+      // and nothing else: its error as it was thrown. Otherwise clause 4's
+      // AggregateError, of every error in the order they came, its message
+      // counting the views that failed (stopped, or rows left out), the
+      // commits that did not complete, the queued writes that threw and the
+      // rest (effects, attaches).
+      if (drops + writes === 1 && errors.length === 1) throw errors[0]
       const views = this.viewFailures
-      const fx = errors.length - views - drops
+      const fx = errors.length - views - drops - writes
       const failed =
         views === 0 ? `${fx} effect(s)` : fx === 0 ? `${views} view(s)` : `${views} view(s) and ${fx} effect(s)`
-      throw new AggregateError(
-        errors,
-        drops === 0
-          ? `data: ${failed} failed during commit`
-          : `data: ${errors.length} error(s) during commit: ${drops} commit(s) did not complete${errors.length > drops ? `, ${failed} failed` : ''}`,
-      )
+      if (drops === 0 && writes === 0) throw new AggregateError(errors, `data: ${failed} failed during commit`)
+      const parts: string[] = []
+      if (drops > 0) parts.push(`${drops} commit(s) did not complete`)
+      if (writes > 0) parts.push(`${writes} queued write(s) threw`)
+      if (views + fx > 0) parts.push(`${failed} failed`)
+      throw new AggregateError(errors, `data: ${errors.length} error(s) during commit: ${parts.join(', ')}`)
     }
   }
 

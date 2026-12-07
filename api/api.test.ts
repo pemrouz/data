@@ -1955,6 +1955,105 @@ test('a write-free batch runs its deferred attaches each isolated: a sink whose 
   assert.strictEqual(applied, 1)
 })
 
+test('a write queued by an attach that runs at the end of a flush runs in that flush (clauses 5 and 7)', () => {
+  // An effect queues a batch that only makes a sink: no commit is left for
+  // its attach, so it runs at the end of the flush, and its init writes.
+  // That write used to wait in the queue until some later write, on any
+  // source, ran it; and a view made in such a batch never got made.
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 2 } } as Record<string, { n: number }>, { runtime: rt })
+  const T = $({ x: 0 }, { runtime: rt })
+  const C = $({ t: 0 }, { runtime: rt })
+  const seen: unknown[] = []
+  T.sink({ apply: (b: any) => seen.push(b.rows.map((r: any) => r.op + ' ' + r.key).join()) })
+  let V: any = null
+  C.sink({
+    apply() {
+      rt.batch(() => {
+        S.sink({ init() { T.set('x', 1) }, apply() {} })
+        S.sink({ init() { rt.batch(() => { S.get('a').set('n', 10); V = S.filter((r) => r.n > 5) }) }, apply() {} })
+      })
+    },
+  })
+  C.set('t', 1)
+  assert.strictEqual(T.x[value], 1) // written before the flush returned
+  assert.deepStrictEqual(seen, ['update x']) // and committed, its sink told
+  assert.strictEqual((rt as any).queue.length, 0)
+  assert.strictEqual(T[node].queued, 0)
+  assert.strictEqual(S.a.n[value], 10)
+  assert.notStrictEqual(V, null) // the view was made
+  conform(V[node])
+  assert.deepStrictEqual(Object.keys(V[value]), ['a'])
+})
+
+test('a queued write that throws does not strand the queue: the writes after it run in the same flush, in order, and its error is thrown at the end (clauses 4 and 5)', () => {
+  // An effect's deep write at a missing path refuses. It used to leave the
+  // flush at once: the write queued after it waited for some later write,
+  // and a view over it (here a between whose bounds it sets) stayed behind.
+  const rt = new Runtime()
+  const d = $({ a: { val: 100 }, b: { val: 500 }, c: { val: 900 } } as Record<string, { val: number }>, { runtime: rt })
+  const C = $({ w: [0, 1000] as number[] }, { runtime: rt })
+  const T = $({ t: { x: 1 } } as Record<string, { x: number }>, { runtime: rt })
+  const B = d.between('val', C.get('w'))
+  const got: string[] = []
+  B.sink({ apply: (b: any) => got.push(b.rows.map((r: any) => r.op + ' ' + r.key).join()) })
+  const order: string[] = []
+  T.sink({ apply: () => order.push('T') })
+  let step = 0
+  C.sink({
+    apply() {
+      step++
+      if (step !== 1) return
+      T.get('missing').set('x', 2) // queued; refuses when it runs
+      C.set('w', [0, 1000]) // queued after it
+      T.get('t').set('x', 3) // and one more
+    },
+  })
+  assert.throws(
+    () => C.set('w', [0, 200]),
+    (e: any) => !(e instanceof AggregateError) && /^data: deep write at \[missing\.x\]/.test(e.message),
+  )
+  assert.deepStrictEqual(C.w[value], [0, 1000]) // the write after the throw ran
+  assert.strictEqual(T.t.x[value], 3) // and the one after that
+  assert.deepStrictEqual(order, ['T'])
+  assert.deepStrictEqual(got.map((g) => g.split(',').sort().join()), ['remove b,remove c', 'add b,add c'])
+  assert.deepStrictEqual(Object.keys(B[value]).sort(), ['a', 'b', 'c'])
+  conform(B[node])
+  assert.strictEqual((rt as any).queue.length, 0)
+  assert.strictEqual(C[node].queued, 0)
+})
+
+test('a queued write that throws keeps the errors of the flush with its own, in the order they came (clause 4)', () => {
+  const rt = new Runtime()
+  const S = $({ n: 0 }, { runtime: rt })
+  const T = $({ t: { x: 1 } } as Record<string, { x: number }>, { runtime: rt })
+  const fxErr = new Error('the effect threw')
+  let step = 0
+  S.sink({
+    apply() {
+      step++
+      if (step !== 1) return
+      T.get('missing').set('x', 2)
+      rt.batch(() => { T.get('t').set('x', 5); throw new Error('the queued batch threw') })
+      S.set('n', 2)
+    },
+  })
+  S.sink({ apply() { if (step === 1) throw fxErr } })
+  assert.throws(
+    () => S.set('n', 1),
+    (e: any) =>
+      e instanceof AggregateError &&
+      e.errors.length === 3 &&
+      e.errors[0] === fxErr &&
+      /^data: deep write at \[missing\.x\]/.test(e.errors[1].message) &&
+      e.errors[2].message === 'the queued batch threw' &&
+      e.message === 'data: 3 error(s) during commit: 2 queued write(s) threw, 1 effect(s) failed',
+  )
+  assert.strictEqual(T.t.x[value], 5) // the queued batch's write before its throw was kept and committed
+  assert.strictEqual(S.n[value], 2) // the last queued write ran
+  assert.strictEqual((rt as any).queue.length, 0)
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)
