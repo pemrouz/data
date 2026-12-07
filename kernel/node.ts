@@ -900,9 +900,11 @@ function rowsLive(n: DataNode<any>): boolean {
 // undone: Runtime.batchHere), unless n gave a batch in it too.
 function keptThen(n: DataNode<any>): Kept {
   const had = thenRows
+  const undid = undoThen
   thenRows = null
   try {
     return n.runtime.lastReads(n, () => {
+      undoThen = n.runtime.undoingNow
       const order = orderThen(n)
       const rows = new Map<RowKey, unknown>()
       for (const k of order ?? keysThen(n)) {
@@ -913,8 +915,15 @@ function keptThen(n: DataNode<any>): Kept {
     })
   } finally {
     thenRows = had
+    undoThen = undid
   }
 }
+
+// While a copy is made (keptThen): whether a batch given in the commit in
+// flight is undone around its reads (Runtime.undoingNow). Read once for
+// the copy: when it is false (outside a commit's settle, the usual case)
+// no read of one key looks for a delta to undo.
+let undoThen = false
 
 // While a copy is made (keptThen): the rows of each node read whose read
 // of one key makes a snapshot of all of them (a node that keeps the base
@@ -956,11 +965,14 @@ function deltaHere(n: DataNode<any>, key: RowKey): RowDelta<any> | undefined {
 // What n gave for key at its last commit (NONE: it had no such row).
 function rowThen(n: DataNode<any>, key: RowKey): unknown {
   if (n.kept !== null) return n.kept.rows.has(key) ? n.kept.rows.get(key) : NONE
-  const d = deltaHere(n, key)
-  if (d !== undefined) return d.op === 'add' ? NONE : d.prev
-  const rows = rowsOnce(n)
-  if (rows !== null) return rows.has(key) ? rows.get(key) : NONE
-  return n.lastRow(key)
+  if (undoThen) {
+    const d = deltaHere(n, key)
+    if (d !== undefined) return d.op === 'add' ? NONE : d.prev
+  }
+  // a node that reads one key at once (rowsOnce gives null for it)
+  if (n.lastRow !== baseLastRow || n.hasRow !== baseHasRow) return n.lastRow(key)
+  const rows = rowsOnce(n) as Map<RowKey, unknown>
+  return rows.has(key) ? rows.get(key) : NONE
 }
 
 function keysThen(n: DataNode<any>): Iterable<RowKey> {

@@ -124,7 +124,8 @@ export class BetweenNode<T> extends DataNode<T> {
   }
 
   lastRow(key: RowKey): unknown {
-    if (!this.view.hasThen(key, (k) => parentRowThen(this, 0, k) !== NONE)) return NONE
+    // a member then (a key its host lacked then reads NONE from it below)
+    if (!this.view.hasSansHost(key)) return NONE
     return parentRowThen(this, 0, key)
   }
 

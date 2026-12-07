@@ -213,7 +213,8 @@ export class SetOpNode<T> extends DataNode<T> {
 
   // as exposed(), then (DataNode.lastRow)
   lastRow(key: RowKey): unknown {
-    if (!this.view.hasThen(key, (k) => parentRowThen(this, 0, k) !== NONE)) return NONE
+    // a member then (a key its host lacked then reads NONE from it below)
+    if (!this.view.hasSansHost(key)) return NONE
     if (this.variant !== 'union') return parentRowThen(this, 0, key)
     for (let i = 0; i < this.parents.length; i++) {
       const r = parentRowThen(this, i, key)

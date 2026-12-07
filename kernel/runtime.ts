@@ -91,6 +91,12 @@ export class Runtime {
     }
   }
 
+  // Inside lastReads: whether a batch given in the commit whose settle runs
+  // is undone (false: batchHere gives null for every node).
+  get undoingNow(): boolean {
+    return this.undoing
+  }
+
   // Inside lastReads: the batch n gave in the commit whose settle runs, to
   // be undone; null when it gave none (or none is to be undone).
   batchHere(n: DataNode<any>): CommitBatch<any> | null {
