@@ -173,10 +173,18 @@ function inside(at: number, len: number, size: number): boolean {
   return Number.isInteger(at) && Number.isInteger(len) && at >= 0 && len >= 1 && at + len <= size
 }
 
-// A row before: length 0 is "no row" (pat -1, not given, or any offset in
-// the take); otherwise a row's bytes inside the take (B3, B4).
+// A row after a record: at -1 is "no bytes", and comes with length 0;
+// otherwise a row's bytes inside the take (B3).
+function rowInside(at: number, len: number, size: number): boolean {
+  return at === -1 ? len === 0 : inside(at, len, size)
+}
+
+// A row before: pat -1 is "not given", and comes with length 0, as at -1
+// does; length 0 at an offset in the take is "no row"; otherwise a row's
+// bytes inside the take (B3, B4).
 function beforeInside(pat: number, plen: number, size: number): boolean {
-  if (plen === 0) return pat === -1 || (Number.isInteger(pat) && pat >= 0 && pat <= size)
+  if (pat === -1) return plen === 0
+  if (plen === 0) return Number.isInteger(pat) && pat >= 0 && pat <= size
   return inside(pat, plen, size)
 }
 
@@ -505,10 +513,10 @@ export class BackedSource<T = unknown> extends DataNode<T> {
       throw broken('B3', `a notice's flags are ${String(flags)}: bits 6 and 7 are 0, and nothing above them is set`)
     if ((flags & FIELDS) !== 0 && this.fields === null)
       throw broken('B3', 'a notice has flag bit 4 (only the listeners\' fields) while data asked for whole rows')
-    if (at !== -1 && !inside(at, len, bytes.length))
-      throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes (at -1: no bytes)`)
+    if (!rowInside(at, len, bytes.length))
+      throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes, or at -1 with length 0 (no bytes)`)
     if (!beforeInside(pat, plen, bytes.length))
-      throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes (at -1: not given)`)
+      throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0 (not given)`)
     const before = (flags & BEFORE) !== 0
     const key = this.keyFor(num, before && plen === 0)
     let c = this.changes.get(key)
@@ -556,7 +564,7 @@ export class BackedSource<T = unknown> extends DataNode<T> {
   private readAgain(take: Take, num: RowNumber, pat: number, plen: number): void {
     const bytes = take.bytes
     if (!beforeInside(pat, plen, bytes.length))
-      throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes`)
+      throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0`)
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
     let key: string

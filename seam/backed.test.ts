@@ -728,6 +728,19 @@ test('backed: a broken promise throws, names it, breaks the source, and leaves t
       t.begin(bytes)
       t.begin(bytes)
     }],
+    // -1 says "no bytes" (at) or "not given" (pat) only with length 0
+    [/broke B3.*row is at \[-1, \+3\).*or at -1 with length 0/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(2 | BEFORE | OUT, num.a, 1, -1, 3, at.a[0], at.a[1]) // the record took a out
+    }],
+    [/broke B3.*row is at \[-1, \+3\).*or at -1 with length 0/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(BEFORE | SAME, num.a, 1, -1, 3, at.a[0], at.a[1]) // the record left a as it was
+    }],
+    [/broke B3.*row before is at \[-1, \+3\).*or at -1 with length 0/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], -1, 3)
+    }],
     // a good notice, then a refused one: the take is dropped whole
     [/broke B3/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
