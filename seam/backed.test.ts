@@ -382,6 +382,57 @@ test('backed: data sets a read slot\'s key before find(), which leaves the key i
   assert.deepStrictEqual(stale, [])
 })
 
+test('backed: a sink attached while a take that commits nothing is told attaches at its end (clause 7)', () => {
+  // A take of records that left their rows as they were commits nothing, so
+  // no commit drains the attach: closeBatch() must run it at end(), against
+  // the unchanged state, and delivery starts at the next take.
+  const ref = new RefBacking({ rows: { a: 1, b: { v: 2 } } })
+  let hook: (() => void) | null = null
+  const wrapped: RowBacking = {
+    bind: (t: Teller) =>
+      ref.bind({
+        begin: (bytes) => t.begin(bytes),
+        notice: (...a) => {
+          t.notice(...a)
+          const f = hook
+          hook = null
+          f?.()
+        },
+        again: (...a) => t.again(...a),
+        end: () => t.end(),
+      }),
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  const h = backed(wrapped)
+  ref.take() // the switch take; its window is empty
+  const seen = record(h)
+  const inits: unknown[] = []
+  const applied: unknown[] = []
+  ref.set('a', 1) // the same value: bit 3
+  ref.write('b', ['v'], 2) // the same leaf: bit 3
+  hook = () => {
+    assert.strictEqual(inits.length, 0) // mid-take: the attach waits
+    h.sink({
+      init: (m: Map<string, unknown>) => inits.push(Object.fromEntries(m)),
+      apply: (bt: any) => applied.push(bt.rows.map((d: any) => `${d.op}:${d.key}`)),
+    })
+  }
+  assert.strictEqual(ref.take().kind, 'notices')
+  assert.strictEqual(hook, null) // the hook ran
+  assert.deepStrictEqual(seen.batches, []) // the take committed nothing
+  assert.deepStrictEqual(inits, [{ a: 1, b: { v: 2 } }]) // attached at end(), against the unchanged state
+  assert.deepStrictEqual(applied, [])
+  ref.set('a', 5)
+  ref.take()
+  assert.deepStrictEqual(applied, [['update:a']])
+})
+
 // ── broken promises, told by hand ────────────────────────────────────────────
 
 // A backing that keeps the Teller and answers reads from a fixed table.
