@@ -753,6 +753,44 @@ class OnlyHeldKeys extends RefBacking {
   held = new Set<number>()
 }
 
+test('backed: a key at two row numbers in one take breaks the source, and nothing of the take commits (B6)', () => {
+  // B6's converse: within a take a key keeps its number. A backing that
+  // tells a key's remove at one number and its add at another would give
+  // one text key two deltas in one batch (contract/delta.ts allows one),
+  // and a consumer told the add first would end without the row.
+  for (const order of ['remove first', 'add first'] as const) {
+    const { bytes, at } = takeBytes([{ n: 1 }, { n: 2 }, { n: 3 }])
+    const keys = ['a', 'a', 'b'] // numbers 0 and 1: one key
+    let teller: Teller | null = null
+    const backing: RowBacking = {
+      bind: (t) => void (teller = t),
+      size: () => 0,
+      find: () => false,
+      read: () => false,
+      numOf: () => -1,
+      keyOf: (n) => keys[n],
+      pass: () => {},
+      listen: () => {},
+    }
+    const h = backed(backing)
+    const seen = record(h)
+    const t = teller as unknown as Teller
+    const remove = (): void => t.notice(2 | BEFORE | OUT, 0 as RowNumber, 1, -1, 0, at[0][0], at[0][1])
+    const add = (): void => t.notice(1 | BEFORE, 1 as RowNumber, 2, at[1][0], at[1][1], -1, 0)
+    t.begin(bytes)
+    t.notice(1 | BEFORE, 2 as RowNumber, 3, at[2][0], at[2][1], -1, 0) // another key's add beside them
+    if (order === 'remove first') (remove(), add())
+    else (add(), remove())
+    assert.throws(() => t.end(), /broke B6.*the key "a" came at two row numbers in one take \((0 and 1|1 and 0)\)/, order)
+    assert.deepStrictEqual(seen.batches, [], `${order}: nothing of the take committed`)
+    assert.throws(() => h[value], /is broken, since.*two row numbers/, order)
+    const p = $({ x: 1 }) as any
+    const plain = record(p)
+    p.set('x', 2) // the runtime is not left mid-batch
+    assert.strictEqual(plain.batches.length, 1, order)
+  }
+})
+
 test('backed: a key is read only for a row the take makes a delta for; a number data never held is never asked (B6)', () => {
   const b = new OnlyHeldKeys({ rows: { a: { n: 1 } } })
   const h = backed(b)

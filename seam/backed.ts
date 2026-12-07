@@ -629,13 +629,21 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     if (!take.listened) this.keys = []
     // A key is read only for a row the take makes a delta for, when the
     // cache does not hold it: here, before the commit, so a number with no
-    // key (B6) drops the take whole
+    // key (B6) drops the take whole. B6's converse is checked here too: a
+    // key keeps one number within a take, else one text key would have two
+    // deltas in one batch (contract/delta.ts allows one).
     let dirty = false
+    const numOfKey = this.changes.size > 1 ? new Map<string, number>() : null
     try {
       for (const c of this.changes.values()) {
         if (c.op === null) continue
         dirty = true
-        if (this.keys[c.key] === undefined) this.readKey(c.key)
+        const k = this.keys[c.key] ?? this.readKey(c.key)
+        if (numOfKey === null) continue
+        const other = numOfKey.get(k)
+        if (other !== undefined)
+          throw this.fail(broken('B6', `the key ${JSON.stringify(k)} came at two row numbers in one take (${other} and ${c.key}): within a take a key keeps its number`))
+        numOfKey.set(k, c.key)
       }
     } catch (e) {
       throw this.failTake(take, e as Error)
