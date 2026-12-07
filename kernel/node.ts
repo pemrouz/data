@@ -96,7 +96,11 @@ let making: DataNode<any>[] | null = null
 // Run make(), which makes nodes (the api's operator calls); if it throws,
 // dispose every node it made, the last made first, and throw its error. A
 // node whose own constructor threw may not finish its dispose: the base
-// one finishes it. A call inside another one hands its nodes to the outer.
+// one finishes it (every subclass here calls it first, then throws on a
+// field its constructor never set; one made outside this tree, as a
+// DataNode subclass of a consumer's, may throw before it). A call inside
+// another one (a view made from a user function as a view seeds) hands
+// its nodes to the outer, so they go if the outer call fails.
 export function makeAll<R>(make: () => R): R {
   const outer = making
   const mine: DataNode<any>[] = []

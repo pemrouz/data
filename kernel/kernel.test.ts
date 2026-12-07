@@ -1746,3 +1746,94 @@ test('a commit where a view AND an effect throw names both in the AggregateError
     (e: any) => e instanceof AggregateError && e.message === 'data: 1 view(s) and 1 effect(s) failed during commit' && e.errors.length === 2,
   )
 })
+
+test('makeAll: a node whose dispose throws before the base dispose runs (a subclass made outside this tree) is still taken off its parents when the call that made it fails', async () => {
+  const { makeAll } = await import('./node.ts')
+  const rt = new Runtime()
+  const src = new SourceNode<{ v: number }>(rt, { a: { v: 1 } })
+  const made = new Error('the constructor threw')
+  class HalfMade extends DataNode<any> {
+    constructor(parent: DataNode<any>) {
+      super(parent.runtime, 'operator', 'half', [parent]) // linked to its parent here
+      throw made
+    }
+    dispose(): void {
+      throw new Error('its own dispose throws first')
+    }
+    settle() {
+      return null
+    }
+    snapshot() {
+      return new Map()
+    }
+  }
+  assert.throws(() => makeAll(() => new HalfMade(src)), (e) => e === made)
+  assert.strictEqual(src.children.length, 0) // the base dispose finished it
+})
+
+test('makeAll: a call made inside another hands its nodes to the outer one, so they go if the outer call fails', async () => {
+  const { makeAll } = await import('./node.ts')
+  const rt = new Runtime()
+  const src = new SourceNode<{ v: number }>(rt, { a: { v: 1 }, b: { v: 2 } })
+  const other = new SourceNode<{ v: number }>(rt, { x: { v: 1 } })
+  const inner: DataNode<any>[] = []
+  const threw = new Error('the outer function threw')
+  assert.throws(
+    () =>
+      makeAll(() =>
+        filter(src, (r) => {
+          // a view made from inside the outer view's function, as it seeds
+          if (r.v === 1) inner.push(makeAll(() => sum(other, 'v')))
+          if (r.v === 2) throw threw
+          return true
+        }),
+      ),
+    (e) => e === threw,
+  )
+  assert.strictEqual(inner.length, 1)
+  assert.strictEqual(inner[0].disposed, true) // made inside, so it went with the outer call
+  assert.strictEqual(other.children.length, 0)
+  assert.strictEqual(src.children.length, 0)
+})
+
+test('a view stopped by a throw keeps none of the commit\'s batch it was given (clause 4)', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<{ v: number }>(rt, { a: { v: 1 } })
+  let armed = false
+  const v = sum(src, 'v')
+  const bad = length(src)
+  // a view whose settle throws: stopped (disposed)
+  const orig = bad.settle.bind(bad)
+  bad.settle = (seq: number, o: any) => {
+    if (armed) throw new Error('settle threw')
+    return orig(seq, o)
+  }
+  armed = true
+  assert.throws(() => src.write('b', [], { v: 2 }), (e: any) => e instanceof AggregateError && e.errors.length === 1)
+  assert.strictEqual(bad.disposed, true)
+  // the batch it was given is not kept: a handle kept on a stopped view
+  // does not hold the commit's rows
+  assert.strictEqual((bad as any).in0, null)
+  assert.strictEqual((bad as any).inFrom0, null)
+  assert.strictEqual(v.value(), 3)
+})
+
+test('a view made in a batch after a write and disposed before the batch closes is not settled at its commit (its function is not called, nothing is thrown)', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<{ v: number }>(rt, { a: { v: 1 } })
+  let calls = 0
+  let after = false
+  rt.batch(() => {
+    src.write('b', [], { v: 2 }) // a write above it: the view keeps a birth
+    const f = filter(src, (r) => {
+      calls++
+      if (after) throw new Error('called after it was disposed')
+      return r.v > 0
+    })
+    f.dispose()
+    after = true
+    src.write('c', [], { v: 3 }) // a change since it was made
+  })
+  assert.strictEqual(calls, 2) // its first state only
+  assert.strictEqual(src.snapshot().size, 3)
+})
