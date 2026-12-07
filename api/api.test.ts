@@ -9,6 +9,8 @@ import { conform, conformScalar } from '../conformance/harness.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 import { deeplyFrozen } from '../conformance/value-kit.ts'
 import type { Teller } from '../seam/backing.ts'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -3068,6 +3070,118 @@ test('a chain two deep below a disposed node is cut off: the dependency of the l
   same(calls, was)
   same([Q[value], C[value], G[value], total[value]], last)
   same([Q, C, G, total].map((h) => h[node].held), [true, true, true, true])
+})
+
+// A view made over a cut-off view after the cut is cut off as it is made. A
+// reactive one linked itself after that, as its constructor returned: it
+// became its hidden param source's child and subscribed to its argument. At
+// the argument's next change it settled and told its sinks, while its reads
+// in the batch gave its making state, and the argument kept it alive.
+test('a reactive view made over a cut-off view after the cut (gt, za with a reactive n, sum, avg, max and min with a reactive column, between with reactive bounds) keeps its making state when its argument moves, in a batch and after it, tells its sinks nothing, and links to nothing', () => {
+  for (const inBatch of [false, true]) {
+    const rt = new Runtime()
+    const S = $({ a: { id: 'a', n: 1, m: 7 }, b: { id: 'b', n: 5, m: 0 }, c: { id: 'c', n: 9, m: 0 } }, { runtime: rt })
+    const C = $({ t: 2, k: 1, col: 'n', w: [0, 4] }, { runtime: rt })
+    const X = S.filter(() => true)
+    const V = X.filter(() => true)
+    X.dispose()
+    same(V[node].held, true)
+    let calls = 0
+    const byN = (a: any, b: any) => (calls++, a.n - b.n)
+    const views: Record<string, any> = {
+      gt: V.gt('n', C.get('t')),
+      za: V.za(byN, C.get('k')),
+      sum: V.sum(C.get('col')),
+      avg: V.avg(C.get('col')),
+      max: V.max(C.get('col')),
+      min: V.min(C.get('col')),
+      between: V.between('n', C.get('w')),
+    }
+    const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.parse(JSON.stringify(h[value]))]))
+    const made = read()
+    same(made, {
+      gt: { b: { id: 'b', n: 5, m: 0 }, c: { id: 'c', n: 9, m: 0 } },
+      za: [{ id: 'c', n: 9, m: 0 }],
+      sum: 15,
+      avg: 5,
+      max: 9,
+      min: 1,
+      between: { a: { id: 'a', n: 1, m: 7 } },
+    })
+    let told = 0
+    for (const h of Object.values(views)) {
+      const n = h[node]
+      same(n.held, true)
+      same(n.argSubs, null, `${n.opName}: no subscription on its argument`)
+      same(n.parents.filter((p: any) => p.children.includes(n)).map((p: any) => p.opName), [], `${n.opName}: a child of no parent`)
+      if (n.kind === 'scalar') {
+        conformScalar(n)
+        n.connect({ wantsOrder: false, origin: null, apply: () => void told++ })
+      } else {
+        conform(n)
+        h.sink({ apply: () => void told++ })
+      }
+    }
+    same(C[node].effects.length, 0, 'the argument keeps no view alive')
+    calls = 0
+    const move = () => {
+      C.set('t', 0)
+      C.set('k', 3)
+      C.set('col', 'm')
+      C.set('w', [0, 100])
+      S.set('d', { id: 'd', n: 3, m: 1 })
+    }
+    if (inBatch)
+      rt.batch(() => {
+        move()
+        same(read(), made, 'reads in the batch')
+      })
+    else move()
+    same(read(), made)
+    same(told, 0)
+    same(calls, 0)
+  }
+})
+
+// The same views, and views cut off below a disposed one with live other
+// parents (a dependency, a reactive argument, between's bounds), are
+// collected once no handle to them is kept: nothing live holds them.
+test('views cut off below a disposed view, and reactive views made over one after the cut, are collected once no handle holds them', async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  const rt = new Runtime()
+  const S = $({ a: { id: 'a', n: 1 }, b: { id: 'b', n: 5 } }, { runtime: rt })
+  const D = $({ t: 1 }, { runtime: rt })
+  const C = $({ t: 2, w: [0, 9], k: 1, col: 'n' }, { runtime: rt })
+  const refs: Record<string, WeakRef<object>> = {}
+  const build = (after: boolean) => {
+    const X = S.filter(() => true)
+    const make = (base: any, tag: string) => {
+      const views: Record<string, any> = {
+        dependency: base.filter((r: any) => r.n > D.get('t')[value], D),
+        gt: base.gt('n', C.get('t')),
+        za: base.za((a: any, b: any) => a.n - b.n, C.get('k')),
+        between: base.between('n', C.get('w')),
+        sum: base.sum(C.get('col')),
+        max: base.max(C.get('col')),
+        union: base.union(S),
+        tap: base.tap(() => {}),
+      }
+      for (const [k, h] of Object.entries(views)) refs[`${tag} ${k}`] = new WeakRef(h[node])
+    }
+    if (!after) make(X, 'cut')
+    X.dispose()
+    if (after) make(X, 'made after the cut')
+  }
+  build(false)
+  build(true)
+  await new Promise((r) => setTimeout(r, 0)) // a WeakRef holds its target until the job ends
+  gc()
+  same(Object.entries(refs).filter(([, w]) => w.deref() !== undefined).map(([k]) => k), [])
+  // the parents stay live and in use
+  C.set('t', 0)
+  D.set('t', 0)
+  same([S[value], D[value].t, C[value].t], [{ a: { id: 'a', n: 1 }, b: { id: 'b', n: 5 } }, 0, 0])
 })
 
 test('a mirror pointed at a disposed node is not cut off: until it is moved it reads the rows that node held when disposed, and nothing reaches it; moved, it reads its new view', () => {
