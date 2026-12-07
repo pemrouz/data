@@ -793,7 +793,134 @@ tests alone (C6's seeded run, under every lean mode, still misses it).
 - C6's seeded run does not meet the key cache plant, under any lean mode
   (its hand tests do).
 - Step 4: the pins' bench (section 11), STATUS, README, the version,
-  `npm run pack:check`.
+  `npm run pack:check` (done, below).
+
+### What landed: step 4, the pins and the pre-release
+
+BACKING.md sections 9 and 11, on 2026-12-07. No runtime code changed: a
+bench, the build's smoke, the version and the docs.
+
+- **The recorded bench** (`perf/backing.bench.ts`, `npm run
+  bench:backing`; informational, it never fails on a number): at 10^3,
+  10^5 and 10^6 rows of fero's probe shape (`{ name: 'user', n, tags:
+  ['a', 'b'] }`, keyed `'u' + i`), each size in a fresh process, against
+  the reference backing. Rows enter in one seeded random order of their
+  keys; reads go through the node's own `get` and `rowAt`, as fero's probe
+  read; the cases of one item run in interleaved rounds, the median of the
+  rounds kept; a take is timed from the `Teller`'s `begin` to the return
+  of its `end`. The reference backing is JavaScript, so there is no
+  crossing into Rust; its own part of a read is timed alone beside it.
+  The decoder has no switch for its freeze, so the bench makes an unfrozen
+  twin of `seam/value.ts` as it runs (its three freezes taken out) and
+  decodes the same bytes with both. Every read, take, view and fold is
+  checked against what it must give.
+- **Its numbers**: three runs at 5e6817d, one after another, on the shared
+  4-core cloud box (Node 22.23), under its lock for timed work; each cell
+  is the range of the three runs' medians *(measured, provisional)*:
+
+  | | 10^3 rows | 10^5 rows | 10^6 rows |
+  |---|---|---|---|
+  | read by key, plain `get` (object rows), ns | 18 to 25 | 90 to 124 | 225 to 298 |
+  | read by key, backed `get`, ns | 277 to 414 | 1,048 to 1,081 | 1,876 to 1,961 |
+  | of it, the reference backing's `find` alone, ns | 42 to 43 | 363 to 471 | 889 to 979 |
+  | read by row number, backed `rowAt`, ns | 241 to 264 | 571 to 776 | 1,053 to 1,202 |
+  | of it, the reference backing's `read` alone, ns | 22 to 27 | 174 to 225 | 390 to 518 |
+  | a changed row made whole, ns | 203 to 259 | 275 to 443 | 440 to 488 |
+  | a changed row made with one field (`n`), ns | 121 to 148 | 216 to 231 | 285 to 316 |
+  | the freeze, ns (median of each round's difference) | 38 to 63 | 42 to 52 | 40 to 64 |
+  | the freeze's share of a backed read by key | 13 to 15 % | 4.0 to 4.8 % | 2.1 to 3.4 % |
+  | the freeze's share of the decode | 19 to 24 % | 11 to 16 % | 9 to 13 % |
+  | a take of 1,000 notices, `sum('n')` listening, ms | 0.52 to 0.79 | 1.04 to 1.34 | 1.25 to 1.34 |
+  | a take of 1,000 notices, nothing listening, ms | 0.035 to 0.069 | 0.032 to 0.044 | 0.039 to 0.045 |
+  | a filter view (7 rows in 10), `[value]`, plain, ms | 0.12 to 0.19 | 40 to 51 | 711 to 1,062 |
+  | the same, backed (text-key order), ms | 0.29 to 0.42 | 74 to 79 | 1,390 to 1,469 |
+  | its `each()`, plain, ms | 0.017 to 0.022 | 3.2 to 4.5 | 29 to 37 |
+  | its `each()`, backed (text-key order), ms | 0.19 to 0.27 | 53 to 62 | 922 to 1,171 |
+  | the backed view's inner node's `each()` (no text key, no sort), ms | 0.016 to 0.022 | 2.0 to 2.7 | 21 to 29 |
+  | `reduce(fn, init)`, first state, plain, ms | 0.12 to 0.17 | 15 to 22 | 164 to 180 |
+  | the same, backed, ms | 1.04 to 1.55 | 177 to 206 | 2,396 to 2,648 |
+  | `reduce(fn, init)`, a commit of one changed row, plain, ms | 0.015 to 0.022 | 8.7 to 13.5 | 140 to 197 |
+  | the same, backed, ms | 0.81 to 1.08 | 151 to 181 | 2,554 to 3,003 |
+  | `reduce(add, remove, init)`, first state, plain, ms | 0.09 to 0.12 | 12.6 to 15.1 | 145 to 212 |
+  | the same, backed, ms | 1.11 to 1.46 | 177 to 213 | 2,645 to 2,968 |
+  | `reduce(add, remove, init)`, a commit of one changed row, plain, µs | 2.4 to 2.6 | 3.7 to 5.0 | 4.5 to 5.8 |
+  | the same, backed, µs | 5.4 to 6.0 | 6.1 to 7.5 | 5.9 to 7.9 |
+
+  What they say. A read by key on a backed source takes 6 to 17 times a
+  plain one; a third to a half of it at 10^5 and 10^6 rows is the
+  reference backing's own lookup (a JavaScript `Map` by text key, an array
+  of byte arrays), which fero's kernel replaces. Read off by subtraction,
+  data's part is 0.23 to 0.37 µs at 10^3 rows, 0.58 to 0.72 at 10^5 and
+  0.90 to 1.05 at 10^6 (rough: the two parts share the caches). fero's
+  probe, through the same `get` with its crossing into Rust, read 984 ns
+  at 10^6 rows, and data 4's object row 333 *(measured there)*. A row made
+  with one field is 1.3 to 1.9 times cheaper than a whole one here, where
+  fero's probe saw 2.2 to 3.6: data's cut checks each skipped field as the
+  whole decode does, and this row has three short fields *(reasoned)*.
+  The freeze is small: single rounds' differences spread from −300 to
+  +342 ns around a median of 38 to 64. A take while nothing listens costs
+  32 to 69 ns a notice; with `sum('n')` listening, 1.25 to 1.34 µs a
+  notice at 10^6 rows (each notice's row and row before made with one
+  field, the key cache, the commit). Text-key order costs most where rows
+  are many: a backed filter view's `each()` at 700,000 rows takes 0.92 to
+  1.17 s, against 21 to 29 ms for its inner node, nearly all of it the
+  keys turned into text and sorted (step 2's open point: an order kept per
+  commit would make repeated reads cheap). `reduce` over a backed source
+  makes every row from bytes and folds in text-key order, so its first
+  state takes 8 to 21 times a plain one; the two-argument form folds
+  again at each commit (2.6 to 3.0 s at 10^6 rows), and the
+  three-argument one takes 5 to 8 µs a commit, a plain source's 2 to 6.
+- **The judged pins**, once more: `npm run perf`, three runs of each,
+  turn about, data 4's base 92b96c9 (data-5 before the backing), then the
+  tip b9d9ebe, under the box's lock: the four gates pass every run, no
+  ceiling widened. There, then here: m1 bare 0.771 to 1.151 µs, 0.903 to
+  1.273; chain 1.291 to 1.603, 1.306 to 1.463; ratio 1.437 to 1.689,
+  1.354 to 1.632; m2 brush 0.192 to 0.273 ms, 0.188 to 0.208; batch
+  0.033 to 0.042, 0.048 to 0.057; m3 frame-16 best 0.441 to 0.494 µs,
+  0.619 to 0.670, with versions 0.444 to 0.499, 0.506 to 0.621; m4 B1
+  131.7 to 132.0 and 128.7 to 128.9 B a record, 132.3 to 132.5 and 128.7
+  to 128.9; B2 below 0 both; B3 best 1.237 to 1.391, 0.551 to 1.277; B4
+  best 0.612 to 0.814, 0.437 to 0.533; B5 best 0.593 to 0.608, 0.386 to
+  0.607. m2's batch and m3's frame-16 sat higher here in those three, so
+  both ran six more times each, turn about, the tip first: batch 0.034 to
+  0.060 ms there and 0.036 to 0.050 here, frame-16 best 0.423 to 0.645
+  µs and 0.439 to 0.494. The ranges overlap *(measured, on a shared box)*.
+- **m1's chain/bare ratio, once more** (it leaned higher at some data 5
+  commits in the reviews): m1's two cases with both trees loaded in one
+  process, 21 rounds a run, 13 runs in each load order. The ratio was
+  higher here in 14 of 26 runs; its mean 1.91 here and 1.86 there, its
+  runs 1.33 to 2.30 and 1.17 to 2.50. It did not move. Bare and chain
+  each sat a little higher here, in 17 of 26 runs, by a median of 4.3 %
+  and 2.9 %, with single runs from −13 to +37 %: a lean inside the
+  spread, far under the ceilings *(measured)*. Since 92b96c9 the commit
+  path gained a few steps a commit (a `try` around each commit, the
+  record of a dropped one, the check for views made inside a batch); no
+  cause for the lean is shown *(reasoned)*.
+- **The build and the tarball.** The build's consumer smoke (a fresh
+  Node process, the built files) also runs data 5's surface now: a backed
+  source on a runtime of its own, over a small backing written in the
+  smoke with its own encoder of fero's value form, with listening on and
+  off, a take told as read-again items and one as notices, reads by key,
+  `versionOf`, text keys in order and a write refused; and `$(value, {
+  runtime, name })` with a write and a lane call with a version. A
+  backing that leaves out the row before turns it red *(checked)*.
+  `npm run pack:check` lists 44 files: 37 `dist` modules (the backed
+  source's `seam/backed.js`, `seam/backing.js`, `seam/value.js` and
+  `kernel/textkeys.js` among them), the three `types/*.d.ts` (the
+  backing's types are in `public.d.ts`), `contract/SCHEDULE.md`, README,
+  LICENSE and package.json *(checked)*.
+- **The version** is `5.0.0-pre.0` (package.json and its lock file).
+  SCHEDULE_VERSION stays 4: against 92b96c9, contract/ differs by one
+  comment in `delta.ts`'s merge notes (a remove then an add of a value
+  equal by `Object.is` gives nothing: clause 8's no-phantom rule, which
+  data 4's SourceNode broke and step 1 fixed), and no clause's text
+  changed *(checked)*. `exportContract()` names the schema version, not
+  the package's. The site and its notes still say data v4 and
+  `data@4.0.0` on npm, which stays true until the owner publishes; the
+  site is not made again here (no file its strip reads changed).
+- **Tests:** 520, all passing; the four type programs pass *(checked)*.
+  fero's suite was not run again: no runtime code changed since step 3's
+  review ran it.
 
 ### Next
 
@@ -802,7 +929,21 @@ tests alone (C6's seeded run, under every lean mode, still misses it).
 code: the backing's calls, rows made from bytes and frozen at each read,
 row numbers inside and text keys outward, listeners and their fields, the
 checks (C1 to C6, each with the mistakes it must catch), the pins and the
-build's four steps. Steps 1 to 3 are built (above); step 4 is next.
+build's four steps. Steps 1 to 4 are built (above).
+
+**What is left for the pre-release.** For the owner: publishing. The
+version reads `5.0.0-pre.0`. Whether to publish it now under a
+pre-release dist-tag, once fero's kernel has built section 13's asks, or
+at the end of fero's slice 1 is the owner's choice; nothing waits on it,
+since fero reads data from a checkout, not from npm. For fero: BACKING.md
+section 13's asks of its kernel and shell: B4's "no row before" as a
+zero-length row before; B5's read-again items for every take whose window
+was open while data did not listen; the reads `numOf` and `keyOf` beside
+SHAPES 10.1 call 6; the `Teller`'s sequence, closed by `end` or `abort` on
+every path; and B6, with its converse (a key keeps its place within a
+take). Then fero's shell over its kernel can take the reference backing's
+place under data's checks. For data: section 12's open points, then D1
+and D2 (below).
 
 fero v5's decision V5-42 (2026-11-29) changes what data 5 builds first. On
 fero's servers, Rust now holds a resource's rows as key, version and value
@@ -1047,3 +1188,13 @@ million rows read at fero's batch line or over it.
   list keeps to ordered views, and a view made inside an open batch (or a
   take) takes it once (`data` 4's own fault). Suite 520/520, the four
   type programs clean, the four perf gates green.
+- 2026-12-07 — STEP 4, THE PINS AND THE PRE-RELEASE (see "data 5"
+  above). `npm run bench:backing` records section 11's numbers, and both
+  `reduce` forms and a filter view's `[value]` and `each()`, at 10^3,
+  10^5 and 10^6 rows (three runs in STATUS, provisional); the four perf
+  gates pass against 92b96c9, turn about, and m1's ratio did not move in
+  26 in-process runs; the build's smoke runs a backed source and `$(value,
+  { runtime })` from the built files; `pack:check` lists 44 files; the
+  version is `5.0.0-pre.0` (SCHEDULE_VERSION stays 4); README gains a
+  data 5 section. Publishing is the owner's. Suite 520/520, the four type
+  programs clean.
