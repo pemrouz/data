@@ -182,28 +182,36 @@ function birthOf(p: DataNode<any>, shared: Map<DataNode<any>, unknown>): Birth {
 //   in the same order, and the same content under each key, read as a get
 //   (a getter runs). A hole in an array is a key that is not there;
 // - two byte views of one kind (a Uint8Array, a DataView, ...) with the
-//   same bytes.
-// Any other object (a Date, a Map, a class's, a function) is the same only
-// by Object.is. Not compared: a key's attributes (enumerable, writable,
-// configurable, a getter in place of a value) and whether an object is
-// frozen. A parent whose read makes its rows again (a map read inside a
-// batch, a backed source, whose every read makes a row from bytes) gives a
-// row of the same content where nothing changed; a write that changes a
-// value under any key, adds or takes out a key, or puts the keys in
-// another order gives one of other content. A row may hold any value
-// (clause 11): a cycle, nesting thousands deep, or one object reached by
-// many paths (a row of 40 objects, each holding the next twice, has 2^40
-// paths). So the walk goes at most SAME_DEPTH arrays and objects down, and
-// into at most SAME_STEPS of them for one row or value; past either, two
-// values that differ by Object.is count as changed, which gives an update
-// (legal, and what a node made in a batch was given before this compare
-// came). It never overflows the stack, and its work is bounded. Once one
-// compare has gone into SAME_MEMO of them, it remembers each pair of
-// objects that finished comparing the same, and a pair met again is the
-// same at once, so a row whose objects are reached by many paths costs in
-// proportion to its objects, not its paths (a pair still being compared,
-// met again through a cycle, is walked again, to the depth bound). A row
-// below SAME_MEMO allocates nothing.
+//   same bytes. Their bytes only: a named field set on a byte view, and
+//   which buffer it views at which offset, are not compared (clause 11
+//   makes binary values opaque leaf values).
+// Any other object (a Date, a Map, an ArrayBuffer, a class's, a function)
+// is the same only by Object.is. Not compared: a key's attributes
+// (enumerable, writable, configurable, a getter in place of a value) and
+// whether an object is frozen. The compare reads a row as user code would:
+// it runs getters and a Proxy's traps (getPrototypeOf, ownKeys, get) and
+// compares what they give at the commit. A throw while it reads (a getter or a trap that throws, a revoked Proxy, a
+// strict-mode arguments object's callee, a byte view over a detached
+// buffer) counts as changed, and the error is not kept: no user function
+// was called, data chose to read the value. A parent whose read makes its
+// rows again (a map read inside a batch, a backed source, whose every read
+// makes a row from bytes) gives a row of the same content where nothing
+// changed; a write that changes a value under any key of an array or a
+// plain object, adds or takes out such a key, or puts the keys in another
+// order gives one of other content. A row may hold any value (clause 11):
+// a cycle, nesting thousands deep, or one object reached by many paths (a
+// row of 40 objects, each holding the next twice, has 2^40 paths). So the
+// walk goes at most SAME_DEPTH arrays and objects down, and into at most
+// SAME_STEPS of them for one row or value; past either, two values that
+// differ by Object.is count as changed, which gives an update (legal, and
+// what a node made in a batch was given before this compare came). It
+// never overflows the stack, and its work is bounded. Once one compare has
+// gone into SAME_MEMO of them, it remembers each pair of objects that
+// finished comparing the same, and a pair met again is the same at once,
+// so a row whose objects are reached by many paths costs in proportion to
+// its objects, not its paths (a pair still being compared, met again
+// through a cycle, is walked again, to the depth bound). A row below
+// SAME_MEMO allocates nothing.
 const SAME_DEPTH = 64
 const SAME_STEPS = 10_000
 const SAME_MEMO = 1_000
