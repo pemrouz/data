@@ -38,7 +38,6 @@
 
                                                                                      
                                                                                      
-import { isBackingFault } from './node.js'
                                            
 
 // What a subscription reads its first state from and connects through: a
@@ -100,26 +99,22 @@ class Translator    {
            node             
            dom                   // null: a view whose keys are its own
   users = 0
-  // each batch translated, or null: its translation met a backed source's
-  // fault (BACKING.md section 4), thrown once, from the first subscription
-  // it was handed to; the node's other subscriptions are told nothing of
-  // that batch, which none of them can be told whole
-                   done = new WeakMap                                       ()
+  // each batch translated. A translation that meets a backed source's fault
+  // (BACKING.md section 4: bytes the decoder refuses, a key the backing
+  // fails to give) throws it, and keeps nothing: the runtime makes each
+  // numbered node's batch here before any effect of the commit runs
+  // (translateEarly), and once the source has broken no effect of its
+  // family runs in that commit.
+                   done = new WeakMap                                ()
 
   constructor(node             ) {
     this.node = node
     this.dom = node.domain
   }
 
-  translate(input                )                        {
+  translate(input                )                 {
     const hit = this.done.get(input)
-    if (hit !== undefined) return hit
-    try {
-      return this.made(input)
-    } catch (e) {
-      if (isBackingFault(e)) this.done.set(input, null)
-      throw e
-    }
+    return hit !== undefined ? hit : this.made(input)
   }
 
           made(input                )                 {
@@ -184,10 +179,7 @@ function connectTranslated   (n             , entry                )            
   const wrapped                 = {
     wantsOrder: entry.wantsOrder,
     origin: entry.origin,
-    apply: (b) => {
-      const out = tr.translate(b)
-      if (out !== null) entry.apply(out)
-    },
+    apply: (b) => entry.apply(tr.translate(b)),
   }
   let handle                    
   try {
@@ -220,6 +212,16 @@ export function outward   (n             )             {
   return n.noArrival ? new TextView   (n) : n
 }
 
+// A commit's batch of numbered node n, made for its subscriptions before
+// any effect of the commit runs (Runtime.commitOnce): a backed source's
+// fault met in its rows or keys is thrown here, before any sink is told
+// part of the change (BACKING.md section 4). Kept, so each subscription is
+// then handed the same batch.
+export function translateEarly(n               , b                  )       {
+  const tr = translators.get(n)
+  if (tr !== undefined) tr.translate(b)
+}
+
 // The translator of a numbered node, while it has subscriptions (for tests:
 // how many it serves).
 export function translatorOf(n               )                                         {
@@ -235,7 +237,8 @@ function textOrder(dom           , o                   )           {
 // ── reads with text keys ────────────────────────────────────────────────────
 
 // Whether a view with no arrival order can be read: not if its source is
-// broken (it throws, naming the fault: BACKING.md section 4), nor if it, or
+// broken, or a backed source's fault spoiled it (it throws, naming the
+// fault: BACKING.md section 4, DataNode.spoiledBy), nor if it, or
 // a view it reads from, was disposed (section 5 item 2: its row numbers
 // would be turned into text through the live key cache, and a place given
 // to another key since would show the old row under the new key). The
@@ -243,6 +246,7 @@ function textOrder(dom           , o                   )           {
 // read checks each, and walks nothing.
 export function readable(n               )       {
   if (n.domain !== null) n.domain.assertUsable()
+  if (n.spoiledBy !== null) n.spoiledBy.assertUsable()
   if (!n.noArrival) return
   if (n.disposed) throw disposedRead('the view itself')
   const ups = n.ups

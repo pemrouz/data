@@ -34,7 +34,8 @@ export class FilterNode    extends DataNode    {
       // A row the predicate throws on is left out here too, as settle leaves
       // it out — and settle is what reports it, when the batch commits. A
       // backed source's fault met inside it (BACKING.md section 4) is not
-      // the predicate's: it goes on.
+      // the predicate's: this is a read, not a commit (no commit runs while
+      // a batch is open), and a read that meets the fault throws it.
       const m = new Map           ()
       this.parents[0].each((k, row) => {
         try {
@@ -224,7 +225,7 @@ export class MapNode         extends DataNode      {
   snapshot()                   {
     if (this.runtime.midBatch) {
       // A row fn throws on is left out, as settle leaves it out (and reports
-      // it); a backed source's fault met inside fn goes on (as above).
+      // it); a backed source's fault met inside fn is thrown (as above).
       const m = new Map             ()
       this.parents[0].each((k, row) => {
         try {

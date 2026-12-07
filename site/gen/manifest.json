@@ -1,6 +1,6 @@
 {
  "dependencies": 0,
- "tests": 649,
+ "tests": 669,
  "SCHEDULE_VERSION": 5,
  "SCHEMA_VERSION": 3,
  "operators": {
@@ -226,11 +226,12 @@
   "normChildren",
   "onCleanup",
   "render",
+  "rowOf",
   "runtime",
   "text",
   "value",
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-12-07T14:55:24.217Z"
+ "builtAt": "2026-12-07T17:13:02.653Z"
 }

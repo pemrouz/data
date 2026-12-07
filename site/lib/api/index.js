@@ -28,7 +28,7 @@ import { V2RecordSink, materialize,                 } from '../compat/v2-records
 import { currentScope } from '../kernel/scope.js'
 import { installReactive } from '../ops/reactive.js'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.js'
-import { ingest as seamIngest } from '../seam/index.js'
+import { ingest as seamIngest, versionOf as sourceVersionOf,                   } from '../seam/index.js'
 import { BackedSource } from '../seam/backed.js'
 import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable,              } from '../kernel/textkeys.js'
                                                     
@@ -50,7 +50,7 @@ export { onCleanup } from '../kernel/scope.js'
 // module, so classic/automatic interop shares one module instance — and dist
 // mirrors the tree file-for-file (build.mjs), so that holds on npm as well.
 export { jsx, jsxs, jsxDEV } from '../jsx/runtime.js'
-export { ingest, fromAsync, exportContract, InMemoryBacking, lane, HOT, wireSink, mount, versionOf } from '../seam/index.js'
+export { ingest, fromAsync, exportContract, InMemoryBacking, lane, HOT, wireSink, mount } from '../seam/index.js'
 // Devtools-support re-exports: the devtools layer and its consumers need these
 // BY VALUE (instanceof DataNode, the Runtime class), reachable from the main
 // entry so nobody imports kernel paths of their own — one module instance,
@@ -106,7 +106,11 @@ function reserved(name        )          {
 function readAt(state             )          {
   if (state.path.length === 0) {
     const n = state.node
-    if (n.kind === 'scalar') return (n       ).value()
+    if (n.kind === 'scalar') {
+      // a scalar a backed source's fault spoiled is not read (BACKING.md section 4)
+      if (n.spoiledBy !== null) n.spoiledBy.assertUsable()
+      return (n       ).value()
+    }
     if (!n.noArrival) return materialize(n.snapshot(), n.currentOrder())
     // a numbered node's read has text keys, and a node with no arrival
     // order gives its keys in one order (BACKING.md section 5); a backed
@@ -731,6 +735,120 @@ function optsOf(call        , opts         )                                    
 export function handleFor(n               )      {
   const source = n instanceof SourceNode || n instanceof BackedSource ? n : null
   return wrap({ node: n, source, path: [], children: null, dedup: null, methods: null })
+}
+
+// ── rowOf (data 5): one row by key, no handle kept ───────────────────────────
+//
+// rowOf(target, key) gives the row at key, as target.get(key)[value] gives
+// it at that moment: by reference on a plain source and on a view, one
+// backing call and a new frozen value on a backed source, undefined when
+// there is no such row. get(key) makes a child handle and keeps it in the
+// handle's child cache for the source's life, so a reader of many keys
+// (fero's client reads its rows by key on every delta) grows without bound.
+// rowOf keeps no handle, makes no node, subscribes nothing and changes no
+// listening. Target: the api handle of a $() or backed() source or of any
+// collection view, or a raw node. Key: as get() takes it there. A free
+// function, not a method: a method's name would be reserved, and a row
+// keyed by it could no longer be read by property sugar.
+export function rowOf(target         , key        )          {
+  const st = target !== null && typeof target === 'object' ? ((target       )[HANDLE]                           ) : undefined
+  const n = st === undefined ? target : st.path.length === 0 ? st.node : childPathRefused()
+  // The hot path first, kept small so that it inlines: a plain source's
+  // handle, one store probe (d[node].get(key)'s cost). A handle's node is a
+  // DataNode; of kind 'source' it is a SourceNode or a backed source, which
+  // is its own domain. Two field reads tell them apart, a few ns a read
+  // cheaper here than instanceof.
+  if (st !== undefined && (n                 ).kind === 'source' && (n                 ).domain === null)
+    return plainRow(n                   , key)
+  return rowOfOther(n, key, target)
+}
+
+// versionOf(target, key) (seam/index.ts), on the public entry: a child
+// handle is refused, as rowOf() refuses one. Its node is its source's, so
+// it answered for the source's row `key`, whatever the child's path. The
+// plain source's handle stays the hot path: one read of the handle, as
+// before (a guard's per-write cost).
+export function versionOf(target              , key        )                     {
+  if (target instanceof SourceNode) return target.versionOf(key) // a raw SourceNode
+  const st = target !== null && typeof target === 'object' ? ((target       )[HANDLE]                           ) : undefined
+  if (st === undefined) return sourceVersionOf(target, key) // a raw backed source, or refused there
+  if (st.path.length > 0) childVersionRefused(st.path)
+  const n = st.node
+  if (n instanceof SourceNode) return n.versionOf(key)
+  return sourceVersionOf(n                , key)
+}
+
+function childVersionRefused(path      )        {
+  throw new Error(
+    `data: versionOf() reads the version of a source's row, not of a child path — pass the source's handle and the row's key (versionOf(d, ${JSON.stringify(String(path[0]))}), not versionOf(d.get(${JSON.stringify(String(path[0]))}), key))`,
+  )
+}
+
+function rowOfOther(n         , key        , target         )          {
+  if (n instanceof SourceNode) return plainRow(n, key) // a raw SourceNode
+  // a backed source: one find() and a new frozen value; a broken one throws
+  if (n instanceof BackedSource) return n.get(typeof key === 'string' ? key : String(key))
+  if (n instanceof DataNode) {
+    if (n.kind === 'scalar') throw new Error('data: rowOf() reads a row of a collection view — a scalar view has no rows; read it with [value]')
+    return viewRow(n, typeof key === 'string' ? key : String(key))
+  }
+  throw new Error(
+    `data: rowOf() target must be a view — pass the api handle of a $() or backed() source or of any collection view, or a raw node (got ${target === null ? 'null' : Array.isArray(target) ? 'an array' : typeof target === 'object' ? 'an object that is not a handle' : typeof target})`,
+  )
+}
+
+// A plain source's row: a key already in the store's form (text on an
+// object-born source, a whole number on an array-born one) is probed as it
+// is; any other goes through sourceKey. The typeof comes first: `>>> 0` on
+// a Symbol or a BigInt (keys the types refuse, but JavaScript can pass)
+// throws a bare TypeError, where get() answers.
+function plainRow(src                 , k        )          {
+  return src.get((src.ordered ? typeof k === 'number' && k >>> 0 === k : typeof k === 'string') ? k : sourceKey(src, k))
+}
+
+function childPathRefused()        {
+  throw new Error("data: rowOf() reads a row of a view, not of a child path — pass the view's handle (a child reads with [value])")
+}
+
+// A key as get() takes it on a plain source (childHandle's String(k), then
+// coerceKey): text on an object-born source; on an array-born one, digits
+// become its minted int key. Read off `ordered`, never currentOrder(), which
+// would make an array-born source's order real: a read changes nothing.
+const DIGITS = /^\d+$/
+function sourceKey(src                 , k        )         {
+  if (typeof k === 'string') return src.ordered && DIGITS.test(k) ? Number(k) : k
+  if (!src.ordered) return String(k)
+  if (Number.isSafeInteger(k) && k >= 0) return k // its text is its digits
+  const s = String(k)
+  return DIGITS.test(s) ? Number(s) : s
+}
+
+// A view's row by key (k is text, as a child handle's key is), as childRead
+// reads it: a view with no arrival order is checked first (readable); a
+// numbered view turns the text key into a row number and reads that row;
+// any other view reads the row at the key, or else at the key as a number
+// (a minted int key given as text). Inside a batch it reads the snapshot
+// childRead reads. Outside one, a view with per-key reads of its own (a
+// filter, a map, an ordered or bucket view, a set operator, a mirror) is
+// read through them, which give the same rows without copying a
+// materialized view; a view with none (distinct, keys, values, tap: its
+// rowAt is DataNode's, a snapshot a call) is read from one snapshot, as
+// childRead reads it, not from the up to three a rowAt, hasRow and number
+// fallback would copy.
+const BASE_ROW_AT = DataNode.prototype.rowAt
+function viewRow(n               , k        )          {
+  if (n.noArrival) readable(n)
+  if (n.domain !== null) {
+    const num = keyIn(n, k)
+    return num === -1 ? undefined : n.rowAt(num)
+  }
+  if (n.runtime.midBatch || n.rowAt === BASE_ROW_AT) {
+    const snap = n.snapshot()
+    return snap.has(k) ? snap.get(k) : snap.get(Number(k))
+  }
+  const row = n.rowAt(k)
+  if (row !== undefined || n.hasRow(k)) return row
+  return n.rowAt(Number(k))
 }
 
 // ── backed (data 5) ──────────────────────────────────────────────────────────

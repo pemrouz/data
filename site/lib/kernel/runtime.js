@@ -6,8 +6,9 @@
 // graphs by construction.
 
                                                                             
-                                                                  
+                                                                             
 import { isBackingFault } from './node.js'
+import { translateEarly } from './textkeys.js'
 
                              
                       
@@ -46,6 +47,15 @@ export class Runtime {
   // reported once per view per commit.
           viewFailures = 0
           rowFaults                                                                = null
+  // data 5 (BACKING.md section 4): the flush's errors while it runs (null
+  // between flushes), the backed sources' faults among them (each named
+  // once), and, while a commit runs, whether one is in flight and the
+  // backed sources that broke in it with the nodes whose rows come from
+  // them (null: none broke).
+          errs                   = null
+          faults = 0
+          committing = false
+          broke                            = null
 
   // True during the apply phase of an open batch() — derived reads must
   // recompute pure (flush-on-read) rather than trust materialized state.
@@ -94,7 +104,7 @@ export class Runtime {
       try {
         run()
       } catch (e) {
-        errors.push(e)
+        this.named(errors, e)
       }
     }
   }
@@ -137,13 +147,63 @@ export class Runtime {
   // Only a view's settle calls this, and only commitOnce() calls settle,
   // inside a flush (a mid-batch read and a construction call the function
   // bare). A backed source's fault met inside the function (a read of the
-  // source that broke it) is not the function's throw on the row: it goes
-  // on, and unwinds the commit (commitOnce).
+  // source that broke it, BACKING.md section 4) leaves the row out the
+  // same way, but the error the flush gives for it is the fault itself,
+  // named once however many views met it: not "threw on row".
   rowThrew(node               , key        , e         )       {
-    if (isBackingFault(e)) throw e
+    if (isBackingFault(e)) {
+      this.named(this.errs , e)
+      return
+    }
     const f = (this.rowFaults ??= new Map()).get(node)
     if (f === undefined) this.rowFaults.set(node, { keys: [key], first: e })
     else f.keys.push(key)
+  }
+
+  // data 5 (BACKING.md section 4): a backed source broke, at its first
+  // fault; `over` are the nodes whose rows come from it (cutOff). In a
+  // commit, the fault never unwinds it: the fault joins the flush's errors
+  // (once), none of these nodes is settled further in the commit and no
+  // effect of the source or of one of them runs in it (no sink is told any
+  // part of its change), and each that settled in it already, or was
+  // settling, may hold part of that change: every read of it throws from
+  // now on, naming the fault (spoiledBy). Every other node settles and
+  // every other effect runs: the commit completes. Outside a commit the
+  // read that met the fault throws it, and nothing else is left to do.
+  sourceBroke(src               , over                          , fault       )       {
+    if (!this.committing) return
+    this.named(this.errs , fault)
+    const seq = this.seq
+    const broke = (this.broke ??= new Set())
+    broke.add(src)
+    for (let i = 0; i < over.length; i++) {
+      const n = over[i]
+      broke.add(n)
+      if (n.settledSeq === seq) n.spoiledBy = src                        
+      else {
+        n.settledSeq = seq // not settled in this commit, if it waits on the agenda
+        n.clearInputs()
+      }
+    }
+  }
+
+  // Whether n is a backed source that broke in the commit in flight, or a
+  // node whose rows come from one (its reads in that commit throw the
+  // fault itself, so it is named once).
+  brokeHere(n               )          {
+    return this.broke !== null && this.broke.has(n)
+  }
+
+  // An error into the flush's errors, once: the same error met twice (a
+  // backed source's fault, met by many views and translators in the commit
+  // where it broke) is named once. A backed source's fault is counted as
+  // one; true when e is new and is not one, for the caller to count it.
+          named(errors           , e         )          {
+    if (errors.includes(e)) return false
+    errors.push(e)
+    if (!isBackingFault(e)) return true
+    this.faults++
+    return false
   }
 
   graph()                  {
@@ -199,8 +259,12 @@ export class Runtime {
     this.batchDepth++
     const prevOrigin = this.currentOrigin
     if (origin) this.currentOrigin = origin
+    let own                        = null // fn's own throw
     try {
       return fn()
+    } catch (e) {
+      own = { e }
+      throw e
     } finally {
       this.batchDepth--
       // Flush BEFORE restoring the origin — restoring first meant batch-level
@@ -222,6 +286,12 @@ export class Runtime {
             if (errors.length > 0) throw new AggregateError(errors, `data: ${errors.length} attach(es) failed when the batch closed`)
           }
         }
+      } catch (e) {
+        // fn threw, and closing the batch threw too: neither is lost. The
+        // two go together, fn's first, each as it was thrown (the close's
+        // AggregateError, or the cascade cap's error, whole).
+        if (own === null || own.e === e) throw e
+        throw new AggregateError([own.e, e], 'data: the batch\'s function threw, and closing the batch threw too: both errors are here, the function\'s first')
       } finally {
         this.currentOrigin = prevOrigin
       }
@@ -301,7 +371,9 @@ export class Runtime {
     this.flushing = true
     this.drop = null
     this.viewFailures = 0
+    this.faults = 0
     const errors            = []
+    this.errs = errors
     let drops = 0
     let writes = 0 // queued writes that threw
     try {
@@ -345,8 +417,7 @@ export class Runtime {
               // the rest of the queue drains on, in order (clause 5). It
               // used to leave the flush at once, the rest of the queue
               // stranded until a later write and the errors before it lost.
-              errors.push(e)
-              writes++
+              if (this.named(errors, e)) writes++
             } finally {
               this.currentOrigin = prevO
               this.draining = false
@@ -361,8 +432,8 @@ export class Runtime {
             // flush are not lost (clause 4), and the write queue still drains
             // in order, each queued write its own commit (clause 5).
             this.dropCommit(errors)
-            errors.push(e)
-            if (drops++ === 0) this.drop = { seq: this.seq, error: e }
+            if (this.named(errors, e)) drops++
+            if (this.drop === null) this.drop = { seq: this.seq, error: e }
             if (onDrop !== null) onDrop(this.seq, e)
           }
         }
@@ -381,23 +452,27 @@ export class Runtime {
       }
     } finally {
       this.flushing = false
+      this.errs = null
     }
     if (errors.length > 0) {
       // One commit that did not complete, or one queued write that threw,
       // and nothing else: its error as it was thrown. Otherwise clause 4's
-      // AggregateError, of every error in the order they came, its message
-      // counting the views that failed (stopped, or rows left out), the
-      // commits that did not complete, the queued writes that threw and the
-      // rest (effects, attaches).
+      // AggregateError, of every error in the order they came, each once,
+      // its message counting the views that failed (stopped, or rows left
+      // out), the commits that did not complete, the queued writes that
+      // threw, the backed sources that broke (each named by its fault,
+      // once: BACKING.md section 4) and the rest (effects, attaches).
       if (drops + writes === 1 && errors.length === 1) throw errors[0]
       const views = this.viewFailures
-      const fx = errors.length - views - drops - writes
+      const faults = this.faults
+      const fx = errors.length - views - drops - writes - faults
       const failed =
         views === 0 ? `${fx} effect(s)` : fx === 0 ? `${views} view(s)` : `${views} view(s) and ${fx} effect(s)`
-      if (drops === 0 && writes === 0) throw new AggregateError(errors, `data: ${failed} failed during commit`)
+      if (drops === 0 && writes === 0 && faults === 0) throw new AggregateError(errors, `data: ${failed} failed during commit`)
       const parts           = []
       if (drops > 0) parts.push(`${drops} commit(s) did not complete`)
       if (writes > 0) parts.push(`${writes} queued write(s) threw`)
+      if (faults > 0) parts.push(`${faults} backed source(s) broke`)
       if (views + fx > 0) parts.push(`${failed} failed`)
       throw new AggregateError(errors, `data: ${errors.length} error(s) during commit: ${parts.join(', ')}`)
     }
@@ -427,11 +502,10 @@ export class Runtime {
           _agenda                  = []
           _fx                     = []
 
-  // A commit unwound: a backed source's fault met as a view read it
-  // (BACKING.md section 4), or a throw from data's own commit work in
-  // commitOnce (a source's settle, or a node's ingest; a view's own throw
-  // and an effect are isolated there, clause 4, VERSION 5). Without this
-  // the scratch above,
+  // A commit unwound: a throw from data's own commit work in commitOnce (a
+  // source's settle, or a node's ingest; a view's own throw and an effect
+  // are isolated there, clause 4, VERSION 5, and a backed source's fault
+  // never unwinds it, BACKING.md section 4). Without this the scratch above,
   // the nodes' inputs and the dirty list kept the commit that threw, and
   // every later commit, of any source, met it again and threw too. Clear
   // what the commit left, so the next commit starts clean; flush() keeps
@@ -457,6 +531,8 @@ export class Runtime {
   // write queue drains after it as after any commit, and deferred attaches
   // run at the next commit of this flush, or at its end.
           dropCommit(errors           )       {
+    this.committing = false
+    this.broke = null
     const dirty = this.dirty
     let left = 0
     for (let i = 0; i < dirty.length; i++) if (dirty[i].inDirty) dirty[left++] = dirty[i]
@@ -472,8 +548,7 @@ export class Runtime {
     agenda.length = 0
     if (left === 0) this.dropBorn()
     else {
-      // what parents gave, shared by births: their state may have moved
-      // in the commit that unwound, so it is read again
+      // A guard: a stale shared birth matters only if a node is made in a batch before the next commit (none can be today).
       this.sharedBirths = null
       this.sharedNow = null
     }
@@ -488,6 +563,7 @@ export class Runtime {
           commitOnce(errors           )       {
     const seq = ++this.seq
     const origin = this.currentOrigin ?? this.defaultOrigin
+    this.committing = true
 
     const measure = this.hooks.size > 0
     const stats                                                      = measure ? [] : null
@@ -499,10 +575,10 @@ export class Runtime {
 
     // A commit that unwinds leaves nothing behind: flush() catches it and
     // dropCommit() clears this scratch, the dirty list and the nodes' inputs.
-    // Views and effects are isolated below (clause 4, VERSION 5), so only a
-    // backed source's fault met as a view reads it (BACKING.md section 4),
-    // or data's own commit work, can still unwind it: a source's settle, or
-    // a node's ingest of its parent's batch (no in-tree one throws).
+    // Views and effects are isolated below (clause 4, VERSION 5), and a
+    // backed source's fault never unwinds it (BACKING.md section 4:
+    // sourceBroke), so only data's own commit work can: a source's settle,
+    // or a node's ingest of its parent's batch (no in-tree one throws).
 
     // Settle sources first (height 0), seeding the agenda with children.
     // (settledSeq doubles as the enqueued-marker: enqueue sets it to -seq.)
@@ -535,11 +611,12 @@ export class Runtime {
     if (born !== null) {
       this.born = null
       for (let i = 0; i < born.length; i++) {
-        // (One disposed, or cut off from a broken source, since it was made
-        // has no birth now, and no inputs: it is no parent's child, so no
-        // batch reached it. Its settle gives nothing, as every view's does
-        // with no inputs.)
+        // One disposed, or cut off from a broken source, since it was made
+        // has no birth now: it is not settled. (It has no inputs either, and
+        // data's own views give nothing with none; but a node class made
+        // outside data, on the exported DataNode, need not.)
         const n = born[i]
+        if (n.birth === null) continue
         if (n.settledSeq !== -seq) {
           n.settledSeq = -seq
           agenda.push(n)
@@ -567,12 +644,17 @@ export class Runtime {
         // still runs, and the failure joins the flush's AggregateError. A
         // view made in the batch is isolated the same way, its rebirth too.
         // A backed source's fault met as the view read it (BACKING.md
-        // section 4) is the backing's, not the view's: the source broke
-        // where it met it, and the fault unwinds this commit, which flush()
-        // drops (the view is not stopped). The views of a broken source
-        // could no longer be kept right, and none of them is told the take.
-        if (isBackingFault(e)) throw e
+        // section 4) is the backing's: the source broke where the view met
+        // it (sourceBroke named it). A view whose rows come from that
+        // source is left as it is, its reads throwing the fault; any other
+        // is stopped as for any throw, the flush's error for it the fault
+        // itself, named once.
         n.clearInputs()
+        if (isBackingFault(e)) {
+          this.named(errors, e)
+          if (!this.brokeHere(n)) this.stopQuietly(n, errors)
+          continue
+        }
         this.stopView(n, e, errors)
         continue
       }
@@ -600,6 +682,23 @@ export class Runtime {
     // Rows a filter/map left out this commit: one error per view.
     if (this.rowFaults !== null) this.reportRows(errors)
 
+    // A numbered node's subscriptions are given its batch through its
+    // translator (kernel/textkeys.ts), which makes a backed source's rows
+    // from bytes and reads text keys: a backed source's fault can be met
+    // there. So each such batch is made here, before any attach or effect
+    // runs: a fault met then breaks the source before any sink of its
+    // family is told part of its change (BACKING.md section 4). A data 4
+    // node pays one field check.
+    for (let i = 0; i < emitN.length; i++) {
+      const n = emitN[i]
+      if (n.domain === null || n.effects.length === 0 || this.brokeHere(n)) continue
+      try {
+        translateEarly(n, emitB[i])
+      } catch (e) {
+        this.named(errors, e)
+      }
+    }
+
     // Mid-batch attaches (clause 7): run after settle, before effects — the
     // init snapshot is this commit's settled state, connectSeq() stamps
     // bornSeq = seq so the effect loop below skips this batch for them.
@@ -614,7 +713,8 @@ export class Runtime {
     // (dead) entries are skipped; entries born THIS commit (bornSeq === seq)
     // are skipped too — their init snapshot already contains it.
     for (let i = 0; i < emitN.length; i++) {
-      const effects = emitN[i].effects
+      const n = emitN[i]
+      const effects = n.effects
       if (effects.length === 0) continue
       const batch = emitB[i]
       fx.length = 0
@@ -635,10 +735,14 @@ export class Runtime {
       for (let ei = 0; ei < fx.length; ei++) {
         const entry = fx[ei]
         if (entry.dead === true) continue // tombstoned by an earlier effect this phase
+        // a backed source that broke in this commit (before this effect, or
+        // as an effect before it ran), or a node whose rows come from one:
+        // none of its effects runs (BACKING.md section 4)
+        if (this.broke !== null && this.broke.has(n)) break
         try {
           entry.apply(batch)
         } catch (e) {
-          errors.push(e)
+          this.named(errors, e)
         }
       }
     }
@@ -653,9 +757,22 @@ export class Runtime {
         try {
           h(info)
         } catch (e) {
-          errors.push(e)
+          this.named(errors, e)
         }
       }
+    }
+    this.committing = false
+    this.broke = null
+  }
+
+  // A view whose settle met a backed source's fault, whose rows come from
+  // elsewhere: stopped as for any throw (clause 4), the fault, named
+  // already, its only error.
+          stopQuietly(n               , errors           )       {
+    try {
+      n.dispose()
+    } catch (d) {
+      this.named(errors, d)
     }
   }
 
@@ -683,14 +800,13 @@ export class Runtime {
       const { shown: k, fault } = keysShown(n, f.keys)
       const shown = k.slice(0, 3).join(', ') + (k.length > 3 ? `, and ${k.length - 3} more` : '')
       // the backing failed to name a row (BACKING.md section 3): the source
-      // broke there, and this error names the break once
-      const broke =
-        fault === null ? '' : `; naming them, the backed source broke: ${fault instanceof Error ? fault.message.replace(/^data: /, '') : String(fault)}`
+      // broke there, and its fault is named once, before this error
+      if (fault !== null) this.named(errors, fault)
       errors.push(
         new Error(
           k.length === 1
-            ? `data: ${n.opName} threw on row ${shown} — left out of that view until the row changes${broke}`
-            : `data: ${n.opName} threw on ${k.length} rows (${shown}) — left out of that view until they change${broke}`,
+            ? `data: ${n.opName} threw on row ${shown} — left out of that view until the row changes`
+            : `data: ${n.opName} threw on ${k.length} rows (${shown}) — left out of that view until they change`,
           { cause: f.first },
         ),
       )
@@ -709,8 +825,8 @@ export class Runtime {
 // not there is read from the backing; if that read fails (its keyOf()
 // throws, or gives no text: B6), the source breaks there, the row is named
 // as one the backing could not name, after the others, and the fault is
-// given back so the error names the break. It is not thrown: this runs as a
-// commit that unwound is dropped too, where nothing may throw.
+// given back so the flush names the break, once. It is not thrown: this
+// runs as a commit that unwound is dropped too, where nothing may throw.
 function keysShown(n               , keys          )                                      {
   if (!n.noArrival) return { shown: keys.map((k) => JSON.stringify(k)), fault: null }
   const d = n.domain
