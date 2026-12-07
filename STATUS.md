@@ -1241,9 +1241,11 @@ checks (C1 to C6, each with the mistakes it must catch), the pins and the
 build's four steps. Steps 1 to 4 are built (above).
 
 **What is left for the pre-release.** For the owner: publishing. The
-version reads `5.0.0-pre.0`. Whether to publish it now under a
-pre-release dist-tag, once fero's kernel has built section 13's asks, or
-at the end of fero's slice 1 is the owner's choice; nothing waits on it,
+version reads `5.0.0-pre.0`. Decided 2026-12-07: nothing is published
+yet; once fero's kernel has built section 13's asks (fero's kernel lane
+took them as its design, to build with the take items in its stage M or
+D), the backing interface is checked against fero's shell and the
+question of publishing comes back to the owner. Nothing waits on it,
 since fero reads data from a checkout, not from npm. For fero: BACKING.md
 section 13's asks of its kernel and shell: B4's "no row before" as a
 zero-length row before; B5's read-again items for every take whose window
