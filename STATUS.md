@@ -350,7 +350,8 @@ the bullets below and in the log.
   `conform()` over a plain source when rows hold -0 and 0 (data 4; step 2's
   C4 will meet it); a row key `'__proto__'`; backed rows typed `R`, not
   `Readonly<R>`; an operator made between two notices of a take applies
-  the take twice (data 4 too, for an operator made mid-batch); `between`,
+  the take twice (data 4 too, for an operator made mid-batch; closed at
+  step 3's review); `between`,
   `limit` and `top` call `parent.rowAt` per row, a backing read each; `'k'
   in h` and `Object.keys(h)` on a backed handle decode every row; the main
   entry now loads three more modules (value, backing, backed).
@@ -711,12 +712,46 @@ change stricter; with it, the points step 2's recheck had left):
   catching the mistake they were written for (the clause-8 phantom, an
   attach not deferred, a second notice dropping the row before).
 
+- **data's graph:** the translator keeps each commit's batch in a
+  `WeakMap` by the batch it was given, so it holds no batch and no row
+  made for one after the commit (before, a node's last batch stayed until
+  its next commit); a read checks the view and each view with no arrival
+  order it reads from once each, from a list made when the view is made
+  (before, it walked every path to the source: exponential on stacked
+  diamonds); a view whose making throws after it is linked leaves nothing
+  behind (the nodes made since the call are disposed, so a backed source
+  gets its `listen(false)`; a reactive argument on another runtime is
+  refused before any node is made; `set()` on a disposed mirror throws);
+  `$()` and `backed()` refuse opts that are not a plain object, a Runtime
+  given in place of opts, and a name that is not text (five type
+  negatives too); when a backed source breaks, every view whose rows come
+  from it leaves every parent's children, so a write to a plain source
+  that feeds one commits as if it were not there; a mirror under a DOM
+  list does not move to an unordered view with no arrival order; the
+  list refusal says to order the view last; `versionOf()` and `lane()`
+  name themselves in their errors. Two tests pin rules that held: the
+  three-argument `reduce` folds a commit of several rows over an ordered
+  view in the commit's order, and one commit's rows of an ordered
+  numbered view come in text key order.
+- **A view made inside an open batch** after a write above it took that
+  batch twice (`data` 4's own, left open since step 1: a `sum` counted the
+  writes twice, a filter kept a removed row, `group` threw), and so did a
+  view made between two notices of a take, since the backing shows the
+  whole take (B1). Now such a node keeps each parent's state from its
+  making, and at the batch's commit takes each parent's change since then
+  in place of the parent's batch; a reactive argument bound inside a
+  batch is read again at its commit. No SCHEDULE clause changes: this is
+  clause 3 (each node processes each commit once). The test covers 31
+  kinds of view in five shapes over a plain source, and one over a take
+  *(each fails on the code before)*; m2's batch shape, alternated seven
+  times, is unchanged (0.039 ms a commit).
+
 Each fix ships a test that fails on the code before it; each planted
 mistake the reviews named turns the suite red *(checked, in a scratch
 copy)*, dropping only the cache entries a lean take names by the hand
 tests alone (C6's seeded run, under every lean mode, still misses it).
-- **Tests:** 496 before, 509 after, all passing; the four type programs
-  pass. The suite took 18.4 to 19.2 s at db25ec9 and 17.0 to 17.3 s here,
+- **Tests:** 496 before, 520 after (509 from the seam's and the checks'
+  fixes, 11 from the graph's), all passing; the four type programs pass. The suite took 18.4 to 19.2 s at db25ec9 and 17.0 to 17.3 s here,
   C4 alone 15.3 to 16.5 s and 13.6 to 13.8 s *(measured, turn about)*.
 - **fero's suite** against this code: the same 29 of 1216 fail as at
   db25ec9, by name; `test:contract` 18/18 *(checked)*.
@@ -751,9 +786,6 @@ tests alone (C6's seeded run, under every lean mode, still misses it).
 - `keys()` makes the source listen to the whole row though it reads no
   field; it could declare none, as `length()` does (BACKING.md section
   12).
-- A view made inside an open batch applies the batch twice, over a plain
-  source as over a backed one (data 4's own, left open after step 1); C6
-  makes no view inside a take.
 - The kernel's own cut (flag bit 4) is not built (section 12); data cuts
   from whole bytes.
 - A view's first state reads whole rows, a `sum('price')` too (section
@@ -1008,5 +1040,10 @@ million rows read at fero's batch line or over it.
   mode, and the tests step 3 had turned into read-again or lean takes are
   re-pointed. fero's suite, first run against data 5 at the review: the
   same 29 of 1216 fail at 0e87b92 and db25ec9, none from step 3, and the
-  same at this round's code. Suite 509/509, the four type programs clean,
-  the four perf gates green.
+  same at this round's code. In data's graph: the translator keeps no
+  batch after its commit, a read checks its views once each, a view whose
+  making throws leaves nothing behind, `$()` and `backed()` refuse bad
+  opts, a broken source's views leave their parents, a mirror under a DOM
+  list keeps to ordered views, and a view made inside an open batch (or a
+  take) takes it once (`data` 4's own fault). Suite 520/520, the four
+  type programs clean, the four perf gates green.

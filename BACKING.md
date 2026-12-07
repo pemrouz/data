@@ -812,10 +812,11 @@ planted in a scratch copy (a reviewer shows it).
   and on, and B5's read-again takes come with rows. After every take: A
   and B byte-equal, every live output exactly (its reads, and each
   subscription's stream from its first state on), and A against the plain
-  source as sets, by C4's rule. A view is never made inside a take there:
-  a view made inside an open batch applies that batch twice, over a plain
-  source as over a backed one (`data` 4's own; STATUS, left open after
-  step 1). **Counted rows.** A hook in the decoder counts each row it
+  source as sets, by C4's rule. A view is never made inside a take there;
+  a view made inside an open batch, or between two notices of a take,
+  takes it once, checked by hand *(changed 2026-12-07, after step 3's
+  review: until then such a view took the batch twice, `data` 4's own
+  fault, fixed in that round)*. **Counted rows.** A hook in the decoder counts each row it
   makes by its number of fields, and the backing counts every call: a take
   while nothing listens makes no row and no backing call; a take while
   only `sum('price')` and `length()` listen, over rows of three fields or
