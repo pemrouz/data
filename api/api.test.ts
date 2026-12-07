@@ -2825,6 +2825,125 @@ test('a mirror made in a batch over a mirror that then moves between an ordered 
   same(cases, 4)
 })
 
+// Two mirrors moved in one commit: the outer onto the inner (or onto a tap
+// of it), while the inner moves between an unordered view and an ordered
+// one that both hold no rows. The inner gives no batch, so it turned the
+// mirrors whose order is its own at once, the outer too, whose order was
+// then emptied (or dropped) under the rows it still held until its own move
+// settled: its batch removed them with no order step, so a replay kept the
+// order and the mirror read [], or a sink kept an order of rows gone.
+test('a mirror moved onto a mirror in the commit that mirror moves between an unordered view and an ordered one with no rows gives legal batches and reads what a mirror made now over it reads (plain and backed, in a batch and from inside a take)', () => {
+  const fails: string[] = []
+  let cases = 0
+  for (const how of ['plain', 'backed', 'take'] as const)
+    for (const [from, to] of [['unEmpty', 'ordEmpty'], ['ordEmpty', 'unEmpty']] as const)
+      for (const was of ['ord', 'un'] as const)
+        for (const onto of ['mirror', 'tap'] as const) {
+          const rt = new Runtime()
+          const start = { a: { n: 1 }, b: { n: 2 } }
+          const ref = how !== 'plain' ? new RefBacking({ rows: structuredClone(start) }) : null
+          const S: any = ref !== null ? backed(ref, { runtime: rt }) : $(structuredClone(start), { runtime: rt })
+          const views: Record<string, any> = {
+            ord: S.az('n'),
+            un: S.filter((r: any) => r.n > 0),
+            ordEmpty: S.filter((r: any) => r.n > 100).az('n'),
+            unEmpty: S.filter((r: any) => r.n > 100),
+          }
+          const inner = views[from].mirror()
+          const tap = inner.tap(() => {})
+          const outer = views[was].mirror()
+          const below = outer.mirror()
+          const name = `${how}, from ${from} to ${to}, the outer over ${was} onto the inner${onto === 'tap' ? "'s tap" : ''}`
+          // each batch legal, replayed onto the state it was connected with
+          const checks = [conform(outer[node]), conform(below[node])]
+          // and a sink's order holds no key that is not one of its rows
+          const sinkOrders: string[] = []
+          for (const m of [outer, below]) {
+            const rows = new Map<string, unknown>()
+            let order: string[] | null = null
+            m.sink({
+              wantsOrder: true,
+              init(snapshot: Map<string, unknown>, o?: readonly string[]) {
+                for (const k of snapshot.keys()) rows.set(k, true)
+                order = o === undefined ? null : o.slice()
+              },
+              apply(b: any) {
+                for (const d of b.rows) d.op === 'remove' ? rows.delete(d.key) : rows.set(d.key, true)
+                if (b.order !== undefined) {
+                  order ??= []
+                  for (const d of b.order) {
+                    if (d.op === 'orderInsert') order.splice(d.index, 0, d.key)
+                    else if (d.op === 'orderRemove') order.splice(d.index, 1)
+                    else order.splice(d.index, 0, ...order.splice(d.from, 1))
+                  }
+                }
+                if (order !== null && order.some((k) => !rows.has(k))) sinkOrders.push(JSON.stringify(order))
+              },
+            })
+          }
+          const move = () => {
+            outer.set(onto === 'tap' ? tap : inner)
+            inner.set(views[to])
+          }
+          const check = (when: string) => {
+            for (const [m, over] of [[outer, onto === 'tap' ? tap : inner], [below, outer]]) {
+              const fresh = over.mirror()
+              const got = [JSON.stringify(m[value]), JSON.stringify(m[node].currentOrder())]
+              const want = [JSON.stringify(fresh[value]), JSON.stringify(fresh[node].currentOrder())]
+              fresh.dispose()
+              if (got[0] !== want[0] || got[1] !== want[1]) throw new Error(`${when}: ${got.join(' ')}, not ${want.join(' ')}`)
+            }
+            for (const c of checks) c()
+            if (sinkOrders.length > 0) throw new Error(`${when}: a sink kept the order ${sinkOrders[0]} over rows gone`)
+          }
+          const write = (k: string, row: { n: number } | null) => {
+            if (ref === null) {
+              if (row === null) S.get(k).remove()
+              else S.set(k, row)
+            } else {
+              if (row === null) ref.remove(k)
+              else ref.set(k, row)
+              ref.take()
+            }
+          }
+          try {
+            if (how === 'take') {
+              // the moves made from inside a take, after its first notice
+              const t = ref as RefBacking
+              t.take() // data listens from the first take on
+              const real = (t as any).teller
+              let moved = false
+              ;(t as any).teller = {
+                begin: (bytes: Uint8Array) => real.begin(bytes),
+                again: (...a: unknown[]) => real.again(...a),
+                end: () => real.end(),
+                abort: (why: string) => real.abort(why),
+                notice: (...a: unknown[]) => {
+                  real.notice(...a)
+                  if (moved) return
+                  moved = true
+                  move()
+                },
+              }
+              t.set('c', { n: 3 })
+              t.take()
+              ;(t as any).teller = real
+              same(moved, true)
+            } else rt.batch(move)
+            check('after the moves')
+            write('d', { n: 200 }) // a row both views hold
+            check('after an add')
+            write('a', null)
+            check('after a remove')
+          } catch (e: any) {
+            fails.push(`${name}: ${(e.errors?.[0] ?? e).message.split('\n')[0]}`)
+          }
+          cases++
+        }
+  same(fails, [])
+  same(cases, 24)
+})
+
 // data 4's own: a view that outlived a parent its owner disposed, or one
 // data stopped (clause 4), stayed a child of its other parents (a filter's
 // dependency, the hidden source of a reactive argument or of between's
