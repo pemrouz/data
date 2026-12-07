@@ -3589,6 +3589,41 @@ test('an except or an intersect whose other operand is disposed reads it at its 
 // with a filter of it, the filter disposed, read its rows squared (seconds
 // at 10^4 rows). Now the copy takes one snapshot of such a parent. Counted
 // as the rows the parent's snapshots give while the copy is made.
+// Over a backed source, a disposed operand's last rows are keyed by row
+// numbers, which a later take may give to other keys (BACKING.md section 5
+// item 2): with { reuse: true } a removed row's number goes to the next
+// new key. An except or an intersect left live over such an operand took
+// the new row for the old one (an except left a new row out, an intersect
+// told it came), and, its reads throwing, still listened and was told. So
+// over a backed source it is cut off with any operand, as a union is.
+test('over a backed source, an except or an intersect is cut off when any operand is disposed: a later take that gives a gone row\'s number to a new key tells it nothing, and it no longer listens', () => {
+  for (const op of ['except', 'intersect'] as const) {
+    const rt = new Runtime()
+    const b = new RefBacking({ rows: { a: { n: 1 }, b: { n: 5 } }, reuse: true })
+    const X = backed(b, { runtime: rt })
+    const B = X.filter((r: any) => r.n > 4)
+    const E = op === 'except' ? X.except(B) : X.intersect(B)
+    const L = E.length()
+    const told: string[] = []
+    E.sink({ apply: (bt: any) => told.push(bt.rows.map((d: any) => d.op + ':' + d.key).join(',')) })
+    b.take()
+    const last = L[value]
+    same(last, 1, op)
+    B.dispose()
+    same([E[node].held, L[node].held], [true, true], `${op}: cut off with its other operand`)
+    same(b.listening.asked, false, `${op}: nothing listens once its views are cut off`)
+    const nb = b.numOf('b')
+    b.remove('b')
+    b.take()
+    b.set('c', { n: 5 })
+    b.take()
+    same(b.numOf('c'), nb, 'c has the number b had')
+    same(told, [], `${op}: told nothing after the dispose`)
+    same(L[value], last, `${op}: the length below it keeps its last state`)
+    assert.throws(() => E[value], /disposed/, `${op}: a read of its rows throws, as for any view over a backed source cut off`)
+  }
+})
+
 test('the copy a view cut off keeps reads each parent it reads from once: a union of a view with a disposed filter of it reads the view in one snapshot at most (distinct, keys, filter, map; rows read counted)', () => {
   const N = 400
   const start: Record<string, { n: number }> = {}
