@@ -2223,3 +2223,55 @@ test('backed: a disposed backed source ignores later takes', () => {
   assert.strictEqual(batches.length, 1)
   assert.strictEqual(h.a[value], 3) // reads still go to the backing
 })
+
+test('a row a view left out whose key the backing then fails to give: the source breaks there, and the flush\'s error names the row as one the backing could not name and the break once (BACKING.md section 3)', () => {
+  // The keys of the rows a commit's views meet are mostly in the key cache
+  // when the error names them; a user function can drop the cache as the
+  // commit settles (it disposes the source's last listener and makes a new
+  // one). The key is then read from the backing, and here that read fails.
+  const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  let failKey = false
+  const backing: RowBacking = {
+    bind: (t: Teller) => ref.bind(t),
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => {
+      if (failKey) throw new Error('keyOf failed')
+      return ref.keyOf(n)
+    },
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  const h = backed(backing) as any
+  ref.take()
+  const P = $({ t: 0 }) as any
+  let armed = false
+  let V: any = null
+  V = h.filter((_r: any, k: string) => {
+    if (!armed) return true
+    if (k === 'a') {
+      V.dispose() // the source's last listener goes
+      h.length() // and a new one comes: the key cache is dropped
+      throw new Error('the function threw on a')
+    }
+    failKey = true // b's key was read before the call; a's is read again when the error names it
+    throw new Error('the function threw on b')
+  }, P)
+  armed = true
+  assert.throws(
+    () => P.set('t', 1),
+    (e: any) =>
+      e instanceof AggregateError &&
+      e.errors.length === 1 &&
+      e.errors[0].message ===
+        'data: filter(rescope) threw on 2 rows ("b", a row the backing could not name) — left out of that view until they change; naming them, the backed source broke: the backing\'s keyOf() threw (BACKING.md section 3): keyOf failed',
+  )
+  assert.strictEqual(h[node].broken, true)
+  assert.throws(() => h.a[value], /is broken, since: the backing's keyOf\(\) threw/)
+  const p = $({ x: 1 }) as any
+  const plain = record(p)
+  p.set('x', 2)
+  assert.strictEqual(plain.batches.length, 1) // a plain source still commits
+})

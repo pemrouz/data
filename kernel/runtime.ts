@@ -672,13 +672,17 @@ export class Runtime {
   private reportRows(errors: unknown[]): void {
     for (const [n, f] of this.rowFaults!) {
       this.viewFailures++
-      const k = keysShown(n, f.keys)
-      const shown = k.slice(0, 3).map((x) => JSON.stringify(x)).join(', ') + (k.length > 3 ? `, and ${k.length - 3} more` : '')
+      const { shown: k, fault } = keysShown(n, f.keys)
+      const shown = k.slice(0, 3).join(', ') + (k.length > 3 ? `, and ${k.length - 3} more` : '')
+      // the backing failed to name a row (BACKING.md section 3): the source
+      // broke there, and this error names the break once
+      const broke =
+        fault === null ? '' : `; naming them, the backed source broke: ${fault instanceof Error ? fault.message.replace(/^data: /, '') : String(fault)}`
       errors.push(
         new Error(
           k.length === 1
-            ? `data: ${n.opName} threw on row ${shown} — left out of that view until the row changes`
-            : `data: ${n.opName} threw on ${k.length} rows (${shown}) — left out of that view until they change`,
+            ? `data: ${n.opName} threw on row ${shown} — left out of that view until the row changes${broke}`
+            : `data: ${n.opName} threw on ${k.length} rows (${shown}) — left out of that view until they change${broke}`,
           { cause: f.first },
         ),
       )
@@ -687,24 +691,40 @@ export class Runtime {
   }
 }
 
-// The keys of rows a view left out, as its error names them. Over a backed
-// source a node's keys are row numbers, which never leave data, and its
-// rows have no arrival order (BACKING.md section 5): so its text keys, in
-// text order (UTF-16 code units), the same on every numbering. The keys a
-// commit's views meet are in the source's key cache; one the backing cannot
-// name (B6, which breaks the source) is named as such.
-function keysShown(n: DataNode<any>, keys: RowKey[]): RowKey[] {
-  if (!n.noArrival) return keys
+// The keys of rows a view left out, as its error names them (each as
+// JSON). Over a backed source a node's keys are row numbers, which never
+// leave data, and its rows have no arrival order (BACKING.md section 5): so
+// its text keys, in text order (UTF-16 code units), the same on every
+// numbering. The keys a commit's views meet are mostly in the source's key
+// cache, but not always: a user function may drop it as the commit settles
+// (by disposing the source's last listener and making a new one). A key
+// not there is read from the backing; if that read fails (its keyOf()
+// throws, or gives no text: B6), the source breaks there, the row is named
+// as one the backing could not name, after the others, and the fault is
+// given back so the error names the break. It is not thrown: this runs as a
+// commit that unwound is dropped too, where nothing may throw.
+function keysShown(n: DataNode<any>, keys: RowKey[]): { shown: string[]; fault: unknown } {
+  if (!n.noArrival) return { shown: keys.map((k) => JSON.stringify(k)), fault: null }
   const d = n.domain
-  const text = keys.map((k) => {
-    if (d === null) return String(k)
-    try {
-      return d.textOf(k)
-    } catch {
-      return 'a row with no key'
+  const text: string[] = []
+  let unnamed = 0
+  let fault: unknown = null
+  for (const k of keys) {
+    if (d === null) {
+      text.push(String(k))
+      continue
     }
-  })
-  return text.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    try {
+      text.push(d.textOf(k))
+    } catch (e) {
+      unnamed++
+      if (fault === null) fault = e
+    }
+  }
+  text.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const shown = text.map((t) => JSON.stringify(t))
+  for (let i = 0; i < unnamed; i++) shown.push('a row the backing could not name')
+  return { shown, fault }
 }
 
 function countDeltas(b: CommitBatch<any>): number {
