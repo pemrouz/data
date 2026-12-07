@@ -6,7 +6,8 @@ import { test } from 'node:test'
 import assert from 'node:assert'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
-import { decodeValue, encodeValue, ValueError, MAX_DEPTH } from './value.ts'
+import { decodeValue, decodeFields, countMade, encodeValue, ValueError, MAX_DEPTH } from './value.ts'
+import { Rand, sameValue, show } from '../conformance/value-kit.ts'
 
 const dec = (b: Uint8Array): unknown => decodeValue(b, 0, b.length)
 const bytes = (...xs: number[]): Uint8Array => Uint8Array.from(xs)
@@ -237,4 +238,153 @@ test('value: many short keys in a row read back right (the key table never mixes
     for (let j = i; j < Math.min(i + 7, keys.length); j++) o[keys[j]] = j
     assert.deepStrictEqual(dec(encodeValue(o)), o)
   }
+})
+
+// ── a row cut to some fields (decodeFields, BACKING.md section 6) ───────────
+
+const cut = (v: unknown, fields: readonly string[]): unknown => {
+  const b = encodeValue(v)
+  return decodeFields(b, 0, b.length, fields)
+}
+
+test('value: a row cut to some fields keeps only those own fields, in their order in the bytes, frozen', () => {
+  const row = { z: 1, price: { cents: [1, 2], cur: 'é' }, a: 'x', name: 'n', bin: new Uint8Array([3]) }
+  const c = cut(row, ['name', 'price', 'missing']) as Record<string, unknown>
+  assert.deepStrictEqual(Object.keys(c), ['price', 'name']) // the bytes' order, not the list's
+  assert.deepStrictEqual(c, { price: { cents: [1, 2], cur: 'é' }, name: 'n' })
+  assert.ok(deeplyFrozen(c))
+  assert.strictEqual(Object.getPrototypeOf(c), Object.prototype)
+  assert.deepStrictEqual(cut(row, []), {}) // no field listed: an empty object
+  assert.ok(Object.isFrozen(cut(row, [])))
+  assert.deepStrictEqual(cut(row, ['bin']), { bin: new Uint8Array([3]) })
+  assert.deepStrictEqual(cut({}, ['a']), {})
+  // a field holding undefined is a field
+  assert.deepStrictEqual(Object.keys(cut({ a: undefined, b: 1 }, ['a']) as object), ['a'])
+  // '__proto__' is an own field, never the prototype; an inherited name reads as on the whole row
+  const proto = cut(JSON.parse('{"__proto__": {"p": 1}, "q": 2}'), ['__proto__']) as any
+  assert.ok(Object.hasOwn(proto, '__proto__'))
+  assert.deepStrictEqual(proto.__proto__, { p: 1 })
+  assert.strictEqual(Object.getPrototypeOf(proto), Object.prototype)
+  const whole = dec(encodeValue({ q: 2 })) as any
+  const lacking = cut({ q: 2 }, ['constructor', 'toString']) as any
+  assert.strictEqual(lacking.constructor, whole.constructor)
+  assert.strictEqual(lacking.toString, whole.toString)
+})
+
+test('value: a value that is not an object is made whole by a cut', () => {
+  for (const v of [null, undefined, true, false, 0, -0, 7, 2 ** 40, NaN, 'text', 'é', '', [1, { a: 2 }], [], new Uint8Array([1, 2])]) {
+    const c = cut(v, ['a', 'length', '0'])
+    assert.ok(Object.is(c, v) || JSON.stringify(c) === JSON.stringify(v) || (c instanceof Uint8Array && v instanceof Uint8Array), String(v))
+    assert.deepStrictEqual(c, dec(encodeValue(v)))
+  }
+  // a field read of a text or an array reads what the whole value holds
+  assert.strictEqual((cut('abc', ['length']) as string).length, 3)
+  assert.strictEqual((cut([5, 6], ['0']) as number[])[0], 5)
+})
+
+test('value: a cut skips the fields it leaves out, refusing what the whole decode refuses', () => {
+  const both = (b: Uint8Array, fields: readonly string[], code: string): void => {
+    refused(code, () => decodeValue(b, 0, b.length))
+    refused(code, () => decodeFields(b, 0, b.length, fields))
+  }
+  // {a: 1, s: <text>}: the text left out is not UTF-8
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 7, 1, 0xff), ['a'], 'NotUtf8')
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 7, 2, 0xc3, 0x28), ['a'], 'NotUtf8')
+  // a key inside a field left out is not UTF-8
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 8, 1, 1, 0xff, 1), ['a'], 'NotUtf8')
+  // a field left out runs past the end; has an unknown tag; a varint past 10 bytes
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 7, 5, 0x61), ['a'], 'PastEnd')
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 6, 0, 0), ['a'], 'PastEnd')
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 10, 4, 1), ['a'], 'PastEnd')
+  both(bytes(8, 2, 1, 0x61, 5, 2, 1, 0x73, 12), ['a'], 'BadTag')
+  both(Uint8Array.from([8, 2, 1, 0x61, 5, 2, 1, 0x73, 5, ...Array(10).fill(0x80), 0]), ['a'], 'BadVarint')
+  both(bytes(8, 1, 1, 0x73, 1, 1), ['a'], 'Trailing')
+  both(bytes(8, 0xff, 0xff, 0x0f, 1, 0x73, 1), ['a'], 'PastEnd')
+  // nesting: a field left out may nest to 60 with the row, not past it
+  const nest = (depth: number): number[] => {
+    const out: number[] = []
+    for (let i = 0; i < depth; i++) out.push(9, 1)
+    out.push(1)
+    return out
+  }
+  const row = (inner: number[]): Uint8Array => Uint8Array.from([8, 2, 1, 0x61, 5, 2, 1, 0x64, ...inner])
+  assert.deepStrictEqual(decodeFields(row(nest(59)), 0, row(nest(59)).length, ['a']), { a: 1 })
+  assert.ok(dec(row(nest(59))) !== undefined) // 60 deep with the row: read by both
+  both(row(nest(60)), ['a'], 'TooDeep')
+})
+
+test('value: a seeded cut agrees with the whole decode field by field, and on every refusal (4,000 rows, some bytes broken)', () => {
+  const r = new Rand(0xc07)
+  const NAMES = ['a', 'b', 'price', 'é', '__proto__', 'constructor', 'k'.repeat(30), '']
+  const gen = (depth: number, row = false): unknown => {
+    switch (row ? 7 : r.int(depth > 3 ? 7 : 10)) {
+      case 0: return null
+      case 1: return r.chance(0.5)
+      case 2: return r.int(1000) - 500
+      case 3: return r.next() * 1e6
+      case 4: return r.pick(['', 'x', 'é', '😀', 'long text '.repeat(3)])
+      case 5: return Uint8Array.from({ length: r.int(5) }, () => r.int(256))
+      case 6: return undefined
+      case 7: case 8: {
+        const o: Record<string, unknown> = {}
+        for (let i = r.int(row ? 6 : 4); i > 0; i--) {
+          const k = r.pick(NAMES)
+          if (k === '__proto__') Object.defineProperty(o, k, { value: gen(depth + 1), writable: true, enumerable: true, configurable: true })
+          else o[k] = gen(depth + 1)
+        }
+        return o
+      }
+      default: return Array.from({ length: r.int(4) }, () => gen(depth + 1))
+    }
+  }
+  let refusedBoth = 0
+  let cutRows = 0
+  for (let i = 0; i < 4000; i++) {
+    const v = gen(0, r.chance(0.8)) // mostly object rows
+    const b = encodeValue(v)
+    if (r.chance(0.3) && b.length > 1) b[1 + r.int(b.length - 1)] = r.chance(0.5) ? r.int(256) : 0xff
+    const len = r.chance(0.1) ? r.int(b.length) : b.length
+    const fields = NAMES.filter(() => r.chance(0.4))
+    let whole: unknown, wholeErr: ValueError | null = null
+    let part: unknown, partErr: ValueError | null = null
+    try { whole = decodeValue(b, 0, len) } catch (e) { wholeErr = e as ValueError }
+    try { part = decodeFields(b, 0, len, fields) } catch (e) { partErr = e as ValueError }
+    if (wholeErr !== null) {
+      assert.ok(partErr !== null, `row ${i}: the whole decode refused (${wholeErr.code}), the cut did not`)
+      assert.strictEqual(partErr.code, wholeErr.code, `row ${i}`)
+      refusedBoth++
+      continue
+    }
+    assert.strictEqual(partErr, null, `row ${i}: the cut refused (${partErr?.code}), the whole decode did not`)
+    assert.ok(deeplyFrozen(part), `row ${i}: not frozen`)
+    if (whole !== null && typeof whole === 'object' && !Array.isArray(whole) && !(whole instanceof Uint8Array)) {
+      const want: Record<string, unknown> = {}
+      for (const k of Object.keys(whole)) {
+        if (!fields.includes(k)) continue
+        if (k === '__proto__') Object.defineProperty(want, k, { value: (whole as any)[k], writable: true, enumerable: true, configurable: true })
+        else want[k] = (whole as any)[k]
+      }
+      assert.ok(sameValue(part, want), `row ${i}: cut to ${JSON.stringify(fields)}: ${show(part)}, want ${show(want)}`)
+      cutRows++
+    } else assert.ok(sameValue(part, whole), `row ${i}: not an object, so whole: ${show(part)}, want ${show(whole)}`)
+  }
+  assert.ok(refusedBoth > 400 && cutRows > 1500, `the run covered ${refusedBoth} refusals and ${cutRows} cut rows`)
+})
+
+test('value: countMade is told of each value a decode makes, with its number of fields', () => {
+  const seen: number[] = []
+  countMade((n) => seen.push(n))
+  try {
+    dec(encodeValue({ a: 1, b: { c: 2 }, d: 3 }))
+    cut({ a: 1, b: { c: 2 }, d: 3 }, ['b'])
+    dec(encodeValue([1, 2]))
+    dec(encodeValue('text'))
+    cut(5, ['a'])
+    dec(encodeValue(new Uint8Array(2)))
+  } finally {
+    countMade(null)
+  }
+  assert.deepStrictEqual(seen, [3, 1, -1, -1, -1, -1])
+  dec(encodeValue({ a: 1 }))
+  assert.strictEqual(seen.length, 6, 'off once set to null')
 })
