@@ -1150,7 +1150,10 @@ test('backed: a listen() that throws breaks the source, naming its error; the ca
     const g = h.sum('v')
     b.boom = 'cannot stop'
     f.dispose()
-    assert.deepStrictEqual(h[node].children, [g[node]], 'the filter left the source')
+    // the filter left the source; the fault then cut every view off its
+    // parents (section 4: a view over a broken source is told nothing more)
+    assert.ok(!h[node].children.includes(f[node]), 'the filter left the source')
+    assert.deepStrictEqual(h[node].children, [], 'the fault cut the sum off too')
     assert.throws(() => h[value], named('cannot stop'))
     assert.strictEqual(g[value], 1, 'a view made before keeps its last state')
     // the source disposed: listen(false) throws there too, and is not thrown
