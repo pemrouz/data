@@ -538,7 +538,9 @@ test('backed: backed(backing, { runtime }) commits on that runtime; two servers 
   assert.strictEqual(runtime().seq, seqDefault) // the module's runtime saw neither
   assert.strictEqual(sumA[value], 5)
   assert.strictEqual(sumB[value], 20)
-  assert.throws(() => backed(new RefBacking(), { runtime: 'default' as any }), /takes a Runtime/)
+  // anything given as the runtime that is not a Runtime is refused, null too
+  for (const bad of ['default', null, 0, { seq: 0, batch: (fn: () => unknown) => fn() }])
+    assert.throws(() => backed(new RefBacking(), { runtime: bad as any }), /takes a Runtime/, String(bad))
 })
 
 test('backed: a view whose parents are on two runtimes throws when it is made', () => {

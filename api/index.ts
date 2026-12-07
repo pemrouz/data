@@ -726,7 +726,7 @@ export interface BackedOpts {
 }
 
 export function backed(backing: RowBacking, opts: BackedOpts = {}): any {
-  const rt = opts.runtime ?? defaultRuntime
+  const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
   if (!(rt instanceof Runtime)) throw new Error('data: backed(backing, { runtime }) takes a Runtime')
   const src = new BackedSource(rt, backing, opts.name)
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
