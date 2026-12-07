@@ -62,6 +62,25 @@ export function backedOf(n: DataNode<any>): RowDomain | null {
   return (n.domain as unknown) === n ? n.domain : null
 }
 
+// data 5 (BACKING.md section 4): the errors a backed source broke with. A
+// backing call that threw, an answer the backing may not give, or bytes
+// the decoder refused break the source where data meets them, and the
+// error is thrown on, marked here. It is the backing's broken promise, not
+// a view's own throw: met while a commit settles it unwinds that commit
+// (Runtime.commitOnce: the view that met it is not stopped), and a row
+// operator does not take it for its function's throw on a row
+// (Runtime.rowThrew).
+const backingFaults = new WeakSet<object>()
+
+export function backingFault(e: Error): Error {
+  backingFaults.add(e)
+  return e
+}
+
+export function isBackingFault(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && backingFaults.has(e)
+}
+
 let nextNodeId = 1
 
 const NO_UPS: readonly DataNode<any>[] = Object.freeze([])

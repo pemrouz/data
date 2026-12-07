@@ -1875,6 +1875,210 @@ test('backed: a sink asked for inside a take where an operator throws attaches a
   assert.strictEqual(runtime().spanOwner, null)
 })
 
+// ── the backing's faults, wherever data meets them (BACKING.md section 4) ────
+
+// A backing over the reference backing whose pass(), read(), find(),
+// size() and numOf() can be made to throw, and whose notices' rows can be
+// given bytes the decoder refuses (tag 0xEE: SHAPES 4's tags are 1 to 10).
+// hook.fn runs once, after the next notice.
+function faultable(rows: Record<string, unknown>): {
+  ref: RefBacking
+  h: any
+  arm: { pass: boolean; read: boolean; find: boolean; size: boolean; numOf: boolean; bad: boolean }
+  hook: { fn: (() => void) | null }
+} {
+  const ref = new RefBacking({ rows })
+  const arm = { pass: false, read: false, find: false, size: false, numOf: false, bad: false }
+  const hook: { fn: (() => void) | null } = { fn: null }
+  let bytes: Uint8Array | null = null
+  const fails = (call: keyof typeof arm): void => {
+    if (arm[call]) throw new Error(`the backing failed a ${call}`)
+  }
+  const backing: RowBacking = {
+    bind: (t: Teller) =>
+      ref.bind({
+        begin: (b) => {
+          bytes = b
+          t.begin(b)
+        },
+        notice: (flags, num, ver, at, len, pat, plen) => {
+          if (arm.bad && at >= 0) (bytes as Uint8Array)[at] = 0xee
+          t.notice(flags, num, ver, at, len, pat, plen)
+          const f = hook.fn
+          hook.fn = null
+          f?.()
+        },
+        again: (...a) => t.again(...a),
+        end: () => t.end(),
+        abort: (r) => t.abort(r),
+      }),
+    size: () => (fails('size'), ref.size()),
+    find: (k, o) => (fails('find'), ref.find(k, o)),
+    read: (n, o) => (fails('read'), ref.read(n, o)),
+    numOf: (k) => (fails('numOf'), ref.numOf(k)),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => (fails('pass'), ref.pass(o, v)),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  const h = backed(backing)
+  ref.take()
+  return { ref, h, arm, hook }
+}
+
+// After a backing's fault: the source is broken, every later read and take
+// throws naming the fault, no sink was told any of the take, and a plain
+// source on the runtime still commits.
+function brokenBy(ref: RefBacking, h: any, named: RegExp, sinks: { batches: unknown[] }[]): void {
+  assert.strictEqual(h[node].broken, true)
+  const said = (e: Error): boolean => /is broken, since/.test(e.message) && named.test(e.message)
+  assert.throws(() => h.a[value], said, 'a later read')
+  ref.set('z', { v: 26 })
+  assert.throws(() => ref.take(), said, 'a later take')
+  for (const s of sinks) assert.deepStrictEqual(s.batches, [], 'no sink is told the take')
+  const p = $({ x: 1 }) as any
+  const plain = record(p)
+  p.set('x', 2)
+  assert.strictEqual(plain.batches.length, 1)
+  assert.strictEqual(runtime().spanOwner, null)
+  assert.strictEqual(runtime().midBatch, false)
+}
+
+test('backed: bytes the decoder refuses break the source wherever a take\'s commit meets them, naming the fault once; no view takes it for its own throw, and no sink is told the take (BACKING.md section 4)', () => {
+  // Since the per-view isolation of SCHEDULE 5, a view that read such a
+  // row as the take's commit settled was stopped as if its own function
+  // threw (and a sum froze), the commit went on, and the source did not
+  // break: a sink of the source was told nothing of that take and the next
+  // take's rows after it, its replica wrong for good. A sink alone, whose
+  // rows the translator reads as the sink is told, never broke it.
+  const named = /the backing gave a row whose bytes are not a value \(BACKING\.md section 4\): value tag 238/
+  for (const shape of ['a filter with a sink', 'sum alone', 'a sink alone'] as const) {
+    const { ref, h, arm } = faultable({ a: { v: 1 }, b: { v: 2 } })
+    const sinks: { batches: unknown[] }[] = []
+    let f: any = null
+    let s: any = null
+    if (shape === 'a filter with a sink') {
+      f = h.filter((r: any) => r.v > 0)
+      sinks.push(record(f), record(h))
+    }
+    if (shape === 'sum alone') s = h.sum('v')
+    if (shape === 'a sink alone') sinks.push(record(h), record(h))
+    switched(ref)
+    ref.set('a', { v: 5 })
+    ref.set('c', { v: 7 })
+    arm.bad = true
+    let thrown: any = null
+    try {
+      ref.take()
+    } catch (e) {
+      thrown = e
+    }
+    arm.bad = false
+    if (shape === 'a sink alone') {
+      // met as the sinks are told (the translator reads the rows): an
+      // effect's error (clause 4), once for the two sinks, neither told
+      assert.ok(thrown instanceof AggregateError, shape)
+      assert.strictEqual(thrown.errors.length, 1, shape)
+      assert.match(thrown.errors[0].message, named, shape)
+    } else {
+      // met as a view settles: the take's commit unwinds; its error alone,
+      // as it was thrown, and the view is not stopped
+      assert.ok(!(thrown instanceof AggregateError), shape)
+      assert.match(String(thrown?.message), named, shape)
+    }
+    if (f !== null) assert.strictEqual(f[node].disposed, false)
+    if (s !== null) {
+      assert.strictEqual(s[node].disposed, false)
+      assert.strictEqual(s[value], 3) // its last state (section 4)
+    }
+    brokenBy(ref, h, named, sinks)
+  }
+})
+
+test('backed: a backing call that throws as a take\'s commit settles (pass, read, find) breaks the source, naming it; the commit unwinds, and no sink is told the take (BACKING.md section 4)', () => {
+  // pass() and read(): a filter whose dependency moved inside the take
+  // sweeps the source at its commit (hasRow reads each row it holds, then
+  // one pass); find(): a filter's function reads a row by key. Since the
+  // per-view isolation of SCHEDULE 5 the filter was stopped as if its own
+  // function threw, its sinks and the source's went on, and the source did
+  // not break.
+  for (const call of ['pass', 'read', 'find'] as const) {
+    const { ref, h, arm, hook } = faultable({ a: { v: 1 }, b: { v: 2 } })
+    const D = $({ t: 0 }) as any
+    const f =
+      call === 'find'
+        ? h.filter((r: any) => {
+            if (arm.find) void h.b[value]
+            return r.v > 0
+          })
+        : h.filter((r: any) => r.v > D.get('t')[value], D)
+    const sinks = [record(f), record(h)]
+    switched(ref)
+    hook.fn = () => {
+      if (call !== 'find') D.set('t', 0.5) // inside the take
+      arm[call] = true
+    }
+    ref.set('a', { v: 5 })
+    const named = new RegExp(`the backing's ${call}\\(\\) threw \\(BACKING\\.md section 3\\): the backing failed a ${call}`)
+    assert.throws(() => ref.take(), (e: any) => !(e instanceof AggregateError) && named.test(e.message) && e.cause instanceof Error, call)
+    arm[call] = false
+    assert.strictEqual(f[node].disposed, false, call) // not stopped: the fault is not the filter's
+    brokenBy(ref, h, named, sinks)
+    D.set('t', 1) // the dependency commits, the filter cut off
+    assert.strictEqual(D.get('t')[value], 1)
+  }
+})
+
+test('backed: a backing call that throws in a read, outside a take or inside a batch, breaks the source, naming it, and is thrown (BACKING.md section 4)', () => {
+  const cases: [keyof ReturnType<typeof faultable>['arm'], (h: any) => unknown][] = [
+    ['find', (h) => h.a[value]],
+    ['size', (h) => h.rowCount()],
+    ['pass', (h) => h[value]],
+    ['numOf', (h) => h.filter(() => true).get('a')[value]],
+  ]
+  for (const inBatch of [false, true])
+    for (const [call, read] of cases) {
+      const { ref, h, arm } = faultable({ a: { v: 1 } })
+      if (call === 'numOf') read(h) // makes the view; the read below makes a text key a row number
+      arm[call] = true
+      const named = new RegExp(`the backing's ${call}\\(\\) threw \\(BACKING\\.md section 3\\): the backing failed a ${call}`)
+      assert.throws(() => (inBatch ? batch(() => read(h)) : read(h)), named, `${call}${inBatch ? ' inside a batch' : ''}`)
+      arm[call] = false
+      brokenBy(ref, h, named, [])
+    }
+  // a filter over a plain source, read inside a batch, whose function reads
+  // the backed source: a row the function throws on is left out of that
+  // read, but the backing's fault is not the function's own: it is thrown
+  {
+    const { ref, h, arm } = faultable({ a: { v: 1 } })
+    const P = $({ x: 1 }) as any
+    let once = false
+    const F = P.filter(() => {
+      if (once) {
+        once = false
+        arm.find = true
+        try {
+          void h.a[value]
+        } finally {
+          arm.find = false
+        }
+      }
+      return true
+    })
+    const named = /the backing's find\(\) threw \(BACKING\.md section 3\): the backing failed a find/
+    assert.throws(
+      () =>
+        batch(() => {
+          P.set('x', 2)
+          once = true
+          void F[value]
+        }),
+      named,
+    )
+    assert.deepStrictEqual(F[value], { x: 2 })
+    brokenBy(ref, h, named, [])
+  }
+})
+
 test('backed: a reactive compare whose threshold throws leaves every row out, names them by text key in text order, and takes them back when the threshold moves again (SCHEDULE 5)', () => {
   // the threshold object's valueOf throws, so the compare throws on every
   // row it reads; a seeded numbering, so the rows' numbers are not in

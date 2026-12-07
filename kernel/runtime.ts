@@ -7,6 +7,7 @@
 
 import type { CommitBatch, OriginToken, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, SourceNode } from './node.ts'
+import { isBackingFault } from './node.ts'
 
 export interface CommitInfo {
   readonly seq: number
@@ -134,8 +135,11 @@ export class Runtime {
   // clause 4, VERSION 5). The operator leaves the row out and carries on; the
   // runtime names it once per view per commit in the flush's AggregateError.
   // Outside a flush (a mid-batch read, a construction) nothing calls this.
+  // A backed source's fault met inside the function (a read of the source
+  // that broke it) is not the function's throw on the row: it goes on, and
+  // unwinds the commit (commitOnce).
   rowThrew(node: DataNode<any>, key: RowKey, e: unknown): void {
-    if (!this.flushing) throw e
+    if (!this.flushing || isBackingFault(e)) throw e
     const f = (this.rowFaults ??= new Map()).get(node)
     if (f === undefined) this.rowFaults.set(node, { keys: [key], first: e })
     else f.keys.push(key)
@@ -386,9 +390,11 @@ export class Runtime {
   private _agenda: DataNode<any>[] = []
   private _fx: EffectEntry<any>[] = []
 
-  // A commit unwound: a throw from data's own commit work in commitOnce (a
-  // source's settle, or a node's ingest; a view's settle and an effect are
-  // isolated there, clause 4, VERSION 5). Without this the scratch above,
+  // A commit unwound: a backed source's fault met as a view read it
+  // (BACKING.md section 4), or a throw from data's own commit work in
+  // commitOnce (a source's settle, or a node's ingest; a view's own throw
+  // and an effect are isolated there, clause 4, VERSION 5). Without this
+  // the scratch above,
   // the nodes' inputs and the dirty list kept the commit that threw, and
   // every later commit, of any source, met it again and threw too. Clear
   // what the commit left, so the next commit starts clean; flush() keeps
@@ -454,9 +460,10 @@ export class Runtime {
 
     // A commit that unwinds leaves nothing behind: flush() catches it and
     // dropCommit() clears this scratch, the dirty list and the nodes' inputs.
-    // Views and effects are isolated below (clause 4, VERSION 5), so only
-    // data's own commit work can still unwind it: a source's settle, or a
-    // node's ingest of its parent's batch.
+    // Views and effects are isolated below (clause 4, VERSION 5), so only a
+    // backed source's fault met as a view reads it (BACKING.md section 4),
+    // or data's own commit work, can still unwind it: a source's settle, or
+    // a node's ingest of its parent's batch (no in-tree one throws).
 
     // Settle sources first (height 0), seeding the agenda with children.
     // (settledSeq doubles as the enqueued-marker: enqueue sets it to -seq.)
@@ -517,6 +524,12 @@ export class Runtime {
         // called dispose()). Every other node still settles, every effect
         // still runs, and the failure joins the flush's AggregateError. A
         // view made in the batch is isolated the same way, its rebirth too.
+        // A backed source's fault met as the view read it (BACKING.md
+        // section 4) is the backing's, not the view's: the source broke
+        // where it met it, and the fault unwinds this commit, which flush()
+        // drops (the view is not stopped). The views of a broken source
+        // could no longer be kept right, and none of them is told the take.
+        if (isBackingFault(e)) throw e
         n.clearInputs()
         this.stopView(n, e, errors)
         continue

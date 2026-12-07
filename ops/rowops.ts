@@ -5,7 +5,7 @@
 // shift/hole bookkeeping (those concepts no longer exist).
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, isBackingFault } from '../kernel/node.ts'
 import { textKeyed } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { defineOperator } from './registry.ts'
@@ -32,12 +32,16 @@ export class FilterNode<T> extends DataNode<T> {
   snapshot(): Map<RowKey, T> {
     if (this.runtime.midBatch) {
       // A row the predicate throws on is left out here too, as settle leaves
-      // it out — and settle is what reports it, when the batch commits.
+      // it out — and settle is what reports it, when the batch commits. A
+      // backed source's fault met inside it (BACKING.md section 4) is not
+      // the predicate's: it goes on.
       const m = new Map<RowKey, T>()
       this.parents[0].each((k, row) => {
         try {
           if (this.pred(row as T, k)) m.set(k, row as T)
-        } catch {}
+        } catch (e) {
+          if (isBackingFault(e)) throw e
+        }
       })
       return m
     }
@@ -219,12 +223,15 @@ export class MapNode<T, Out> extends DataNode<Out> {
 
   snapshot(): Map<RowKey, Out> {
     if (this.runtime.midBatch) {
-      // A row fn throws on is left out, as settle leaves it out (and reports it).
+      // A row fn throws on is left out, as settle leaves it out (and reports
+      // it); a backed source's fault met inside fn goes on (as above).
       const m = new Map<RowKey, Out>()
       this.parents[0].each((k, row) => {
         try {
           m.set(k, this.fn(row as T, k))
-        } catch {}
+        } catch (e) {
+          if (isBackingFault(e)) throw e
+        }
       })
       return m
     }

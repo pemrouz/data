@@ -38,6 +38,7 @@
 
 import type { CommitBatch, OrderDelta, RowDelta, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, RowDomain, SubscriptionHandle } from './node.ts'
+import { isBackingFault } from './node.ts'
 import type { Runtime } from './runtime.ts'
 
 // What a subscription reads its first state from and connects through: a
@@ -99,16 +100,29 @@ class Translator<T> {
   readonly node: DataNode<T>
   readonly dom: RowDomain | null // null: a view whose keys are its own
   users = 0
-  private readonly done = new WeakMap<CommitBatch<T>, CommitBatch<T>>()
+  // each batch translated, or null: its translation met a backed source's
+  // fault (BACKING.md section 4), thrown once, from the first subscription
+  // it was handed to; the node's other subscriptions are told nothing of
+  // that batch, which none of them can be told whole
+  private readonly done = new WeakMap<CommitBatch<T>, CommitBatch<T> | null>()
 
   constructor(node: DataNode<T>) {
     this.node = node
     this.dom = node.domain
   }
 
-  translate(input: CommitBatch<T>): CommitBatch<T> {
+  translate(input: CommitBatch<T>): CommitBatch<T> | null {
     const hit = this.done.get(input)
     if (hit !== undefined) return hit
+    try {
+      return this.made(input)
+    } catch (e) {
+      if (isBackingFault(e)) this.done.set(input, null)
+      throw e
+    }
+  }
+
+  private made(input: CommitBatch<T>): CommitBatch<T> {
     const dom = this.dom
     const rows = input.rows as readonly RowDelta<T>[]
     const out: RowDelta<T>[] = new Array(rows.length)
@@ -170,7 +184,10 @@ function connectTranslated<T>(n: DataNode<T>, entry: EffectEntry<T>): Subscripti
   const wrapped: EffectEntry<T> = {
     wantsOrder: entry.wantsOrder,
     origin: entry.origin,
-    apply: (b) => entry.apply(tr.translate(b)),
+    apply: (b) => {
+      const out = tr.translate(b)
+      if (out !== null) entry.apply(out)
+    },
   }
   let handle: SubscriptionHandle
   try {
