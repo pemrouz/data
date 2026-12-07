@@ -611,6 +611,42 @@ test('numbered: both reduce forms fold an ordered view in its order, as over a p
   }
 })
 
+test('numbered: a read of a disposed view over a backed source, or of one whose parent was, throws, saying so', () => {
+  // a place freed and given to another key: a cut-off view's row numbers
+  // would show the old row under the new key
+  const { b, h } = setup({ a: { n: 1, g: 'x' }, b: { n: 2, g: 'y' } }, { reuse: true })
+  const f = h.filter(() => true)
+  const z = f.az('n')
+  const g = h.group((r: any) => r.g)
+  const k = g.keys()
+  f.dispose()
+  g.dispose()
+  b.remove('a')
+  b.take()
+  b.set('zz', { n: 99, g: 'z' })
+  b.take()
+  assert.strictEqual(b.numOf('zz'), 0) // a's place
+  const disposed = /a read of a view over a backed source that was disposed \(the view itself\)/
+  const cut = /a read of a view over a backed source that was disposed \(the (filter|group) view it reads from\)/
+  for (const [name, v, re] of [['filter', f, disposed], ['az over it', z, cut], ['group', g, disposed], ['keys over it', k, cut]] as const) {
+    assert.throws(() => v[value], re, `${name} [value]`)
+    assert.throws(() => v.snapshot(), re, `${name} snapshot()`)
+    assert.throws(() => v.each(() => {}), re, `${name} each()`)
+    assert.throws(() => v.first(), re, `${name} first()`)
+    assert.throws(() => v.last(), re, `${name} last()`)
+    assert.throws(() => v.get('zz')[value], re, `${name} get()`)
+    assert.throws(() => v.zz[value], re, `${name} child read`)
+  }
+  // the source and a view made now read as they should
+  assert.deepStrictEqual(h.filter(() => true)[value], { b: { n: 2, g: 'y' }, zz: { n: 99, g: 'z' } })
+  // a plain source's disposed view keeps its last state (data 4)
+  const P = $({ a: { n: 1 }, b: { n: 2 } }) as any
+  const pf = P.filter(() => true)
+  pf.dispose()
+  P.get('a').remove()
+  assert.deepStrictEqual(pf[value], { a: { n: 1 }, b: { n: 2 } })
+})
+
 test('numbered: text order is UTF-16 code units, exactly (not code points, not locale, not numbers)', () => {
   // astral (two code units from 0xD83D) against fullwidth (one, 0xFF5E);
   // é as one code point (NFC) and as e and a combining mark (NFD); digits

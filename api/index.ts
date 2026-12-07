@@ -30,7 +30,7 @@ import { installReactive } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
-import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, type Outward } from '../kernel/textkeys.ts'
+import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable, type Outward } from '../kernel/textkeys.ts'
 import type { RowBacking } from '../seam/backing.ts'
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
@@ -145,6 +145,7 @@ function childRead(state: HandleState): unknown {
   if (state.source !== null) return readAt(state)
   // operator-view child: read through the materialized snapshot
   const n = state.node
+  if (n.noArrival) readable(n) // a broken source's view, or a disposed one, is not read
   if (n.domain !== null) {
     // a numbered view: the text key becomes a row number (numOf), then one
     // row read; no snapshot, no listener
