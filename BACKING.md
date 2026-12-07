@@ -357,10 +357,13 @@ node behind a reactive argument (a threshold, a window size, a column,
    every other output in its keys' text order (UTF-16 code units), also
    where `data` 4 gives no order. That covers `each()`; the key order of
    `snapshot()` and `[value]`, and so their JSON; a sink's first state;
-   the rows of one commit, as every subscription is given them
-   (`wireSink` keeps its application order of verb groups: removes, moves,
-   adds at a position, the other adds, updates; text-key order inside each
-   group, an add at a position at its place); `group`'s buckets; the keys
+   the rows of one commit, as every subscription is given them, an ordered
+   view's too, whose order deltas keep their own sequence and say where
+   each row goes (`wireSink` keeps its application order of verb groups:
+   removes, moves, adds at a position, the other adds, updates; text-key
+   order inside each group, an add at a position at its place)
+   *(added 2026-12-07, after step 2's review: what the code does)*;
+   `group`'s buckets; the keys
    of the object `to()` gets; and `keys()`'s rows. A JavaScript object
    lists its integer-like keys first, in numeric order, whatever order
    they were set in, so an object's keys (`[value]`, `snapshot()`, `to()`'s
@@ -561,8 +564,11 @@ planted in a scratch copy (a reviewer shows it).
   outputs add views over `group` and `distinct` (`limit`, `reverse`,
   `first()` and `last()`, `az` with ties, both `reduce` forms) and a union
   of a plain `group` view and a backed `group` view on one runtime, the
-  plain one first. A against P stays as above: sets, ties left out.
-  Plants added: each read inside a batch giving row numbers or their order
+  plain one first. A against P stays as above: sets, ties left out. B's
+  reference backing tells each take's rows in their numbers' order and A's
+  in the order they changed, so the rows of one commit reach `data` in two
+  orders too *(added 2026-12-07, as C4 was changed: the reference backing
+  has the option, `tell`)*. Plants added: each read inside a batch giving row numbers or their order
   (an ordered view's tie, `distinct`'s pick, both `reduce` recomputes,
   `group`'s member names, `to()`, `keys()`); `connect(obj, prop)` reading
   keys by number; a set operator taking its arrival order from its first

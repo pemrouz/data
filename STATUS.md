@@ -390,24 +390,37 @@ backing has no arrival order either (after C4's first run found it).
   again (`filter`'s dep, a reactive argument, `between`'s bounds) does not
   count.
 - **The key cache.** An array by row number on each backed source. A
-  key is read from the backing at most once per number (`keyOf`, or the
-  key a `pass` or a read by number fills); a notice that brings a row that
-  was not there drops the number's entry first, so a reused place never
-  shows an old key. A number with no key breaks the source (B6).
-- **The `TextKeys` edge** (`kernel/textkeys.ts`). Every subscription on a
-  numbered node (a sink, `connect`'s record forms, `connectRecords`,
-  `connectPath`, `wireSink`, a DOM list, `tap`'s records) attaches to the
-  node's edge: one per node, made on first use outside any scope, dropped
-  with its last consumer. It turns keys and order into text keys and makes
-  the rows it passes out, so a public consumer never meets a change
-  record; its first state is the node's with text keys (clause 7).
-  `wireSink`'s `keyDomain` is `'string'`. `connect(obj, prop)` and the
-  DOM's text and attribute bindings give out no key and listen to the node
-  itself. On a node with no domain every one of these is the data 4 path.
+  key is read from the backing at most once per add of a row at that
+  number (`keyOf`, or the key a `pass` or a read-again item's read fills),
+  and only for a row a take makes a delta for (at the take's end, before
+  the commit) or a read needs: never for a row that comes and goes in one
+  take. A notice that brings a row that was not there drops the number's
+  entry first, so a reused place never shows an old key. A number with no
+  key breaks the source when its key is read (B6), and the take is
+  dropped whole.
+- **The translator** (`kernel/textkeys.ts`; it replaced step 2's
+  `TextKeys` edge after the review, below). Every subscription on a node
+  with no arrival order (a sink, `connect`'s record forms,
+  `connectRecords`, `connectPath`, `wireSink`, a DOM list, `tap`'s
+  records) attaches to the node itself, as on a plain node, so clause 4's
+  order of effects is a plain source's. The node's translator, made with
+  its first such subscription and dropped with its last, turns each
+  commit's batch into text keys, made rows and text-key order once and
+  hands it to all of them; it is no node, so nothing shows in the node's
+  children or the runtime's registry. A subscription's first state is the
+  node's with text keys (clause 7). `wireSink`'s `keyDomain` is
+  `'string'`. `connect(obj, prop)` and the DOM's text and attribute
+  bindings give out no key and listen to the node itself. On a data 4
+  node every one of these is the data 4 path, after one field check.
 - **Reads** (`[value]`, `snapshot`, `each`, `first`, `last`, child reads,
   devtools' `inspect`, a reactive argument's value) turn keys into text as
   they read and make no listener. A text key coming in is one `find` (the
-  source) or one `numOf` (a view).
+  source) or one `numOf` (a view). After a fault, a read of a view made
+  before it that needs the source's rows or keys throws, naming the
+  fault; a read served wholly from the view's own state (a `sum`, an
+  `avg`, a `group` view's buckets, a row count) gives its last state; no
+  read asks the backing. A read of a disposed view over a backed source,
+  or of one a disposed view feeds, throws, saying so.
 - **User functions get text keys** (`filter`, with a dep too, `map`,
   `group`, `length(fn)`, both `reduce` forms, a list's row function), and
   keys as values are text (`keys()`'s rows, `group`'s member names, the
@@ -418,29 +431,56 @@ backing has no arrival order either (after C4's first run found it).
   by text key (UTF-16 code units, JavaScript's `<`); `limit(n)` keeps the
   n smallest text keys and `reverse()` gives them largest first; `first()`
   and `last()` of an unordered one give the smallest and largest key;
-  `distinct` shows the holder with the smallest text key; the two-argument
-  `reduce` folds in text-key order, the three-argument one its first state.
-  A mirror moved between such a view and one with an arrival order throws.
+  `distinct` shows the holder with the smallest text key. Both `reduce`
+  forms fold an ordered parent in its order, as data 4 does, and an
+  unordered one in text-key order (the three-argument one its first state
+  and each commit's rows). A mirror moved between such a view and one with
+  an arrival order throws.
+- **One order for every output** (BACKING.md section 5 item 6, after the
+  review). Over such a node every output comes in one order: an ordered
+  view's in its order, every other in its keys' text order, also where
+  data 4 gives none: `each()`, the key order of `snapshot()` and
+  `[value]` (and so their JSON), a subscription's first state, the rows of
+  each commit (sorted once by the translator; `wireSink` keeps its verb
+  groups), `group`'s buckets, `to()`'s object (kept in order in place)
+  and `keys()`. A DOM list over an unordered view with no arrival order is
+  refused when made, with a message to order the view first. The cost, at
+  10^5 rows of C4's shape, a filter view over a backed source (69,437 rows
+  in it), median of 9: `[value]` 21 to 28 ms at d77cabb, 64 to 72 ms now;
+  `each()` 1.7 to 2.0 ms then, 41 to 44 ms now, nearly all of it the sort;
+  the same reads over a plain source did not move (34 to 53 ms and 1.3 to
+  1.8 ms, both trees) *(measured, provisional: a shared box)*.
 - **C4** (`conformance/numbering.test.ts`): 8 seeded runs of 12 takes. Two
   reference backings with two numberings (half the runs with places
-  reused, half with Node Buffers) and a plain source get the same writes;
-  every registry operator (the test fails if one is not built), reactive
-  arguments, set operators, chains and a mirror that moves, each with
-  every read and every subscription. After the first state and every take:
-  A and B byte-equal (sets where nothing is ordered), each consumer holds
-  what its view reads, A and the plain source agree as sets (ties, ends of
-  unordered views and non-commuting folds left out), every key given out
-  is text, and every output (and its edge) runs under `conform()`.
-- **C5** (`conformance/public-types.test.ts`): `RowNumber` is named in the
-  shipped types only in `RowRead`, `RowBacking` and `Teller`; the type
-  programs stay four; `check.public.ts` keeps `backed()`, `RowBacking`,
-  `versionOf` on a backed handle and the negatives.
-- **By hand** (`seam/numbered.test.ts`, 13 tests): domains, the two-domain
+  reused, half with Node Buffers; B's takes tell their rows in number
+  order, A's in the order they changed) and a plain source get the same
+  writes; every registry operator (the test fails if one is not built),
+  reactive arguments, set operators, chains, a mirror that moves, views
+  over `group` and `distinct`, and a union of a plain and a backed `group`
+  view, each with every read and every subscription (`connect(obj, prop)`
+  and a DOM text binding among them). After the first state and every
+  take, inside an open batch and from inside each take: A and B
+  byte-equal, every output exactly; each consumer holds what its view
+  reads; A and the plain source agree as sets (ties, ends of unordered
+  views, non-commuting folds and `distinct`'s pick left out); every key
+  given out is text; a DOM list over an unordered view is refused on A
+  and B; every output (and what its subscriptions are given) runs under
+  `conform()`. It takes about 15 s (about 4 s before the review).
+- **C5** (`conformance/public-types.test.ts`): walks each shipped `.d.ts`
+  with the TypeScript compiler: `RowNumber` is named only in `RowRead`,
+  `RowBacking` and `Teller`, which are used only as a declared function's
+  parameter (`backed(backing: RowBacking)`); comments do not count; the
+  type programs stay four; `check.public.ts` keeps `backed()`,
+  `RowBacking`, `versionOf` on a backed handle and the negatives.
+- **By hand** (`seam/numbered.test.ts`, 22 tests): domains, the two-domain
   and mirror refusals, the key cache counted (`keyOf`, `find`, `numOf`,
-  `read`) and a reused place, the edge's life, a mid-batch attach, user
-  functions, reads and the wire, ties, `distinct`, and bucket views.
-- **Tests:** 460 after the merge with step 1's second fix round, all
-  pass *(counted)*. C2's hand test "a change record's row read after end()
+  `read`) and a reused place, the translator's life (100,000 cycles
+  counted), clause 7 and scopes, user functions, reads and the wire, each
+  output's order, UTF-16 order exactly, ties, both `reduce` forms,
+  `distinct`, bucket views, disposed views, a reactive view argument and
+  `connectRecords`.
+- **Tests:** 460 after the merge with step 1's second fix round, 471
+  after the review's fixes, all pass *(counted)*. C2's hand test "a change record's row read after end()
   throws" read change records through a public sink. Section 9 had said
   that would last only until step 2 brought the edge, and sections 4 and 5
   say a public consumer never meets a change record. It now reads them
@@ -453,8 +493,35 @@ backing has no arrival order either (after C4's first run found it).
   number; `first()` by row number); C5 for an exported function returning
   a `RowNumber`. The new hand tests for ties, `distinct` and bucket views
   fail on the code before their fixes.
-- **Perf:** the four gates pass, no ceiling widened; three runs of each,
-  turn about, against 409d84a: m1 bare 0.879 to 1.187 µs there, 0.654 to
+
+**Step 2's review, fixed** (2026-12-07; BACKING.md changed first, each
+change stricter): sinks on a backed source ran after its views, against
+clause 4, and each attach left an entry in the runtime's registry (the
+translator above replaced the edge node); C4 read nothing inside a batch
+or a take, built no `connect(obj, prop)`, no view over a bucket view and
+no union with a later backed operand; the UTF-16 order was not pinned (a
+hand test now is, with astral, fullwidth, NFC and NFD keys); C2's hand
+test kept no add or remove past the take; C5's line-based scan had holes;
+outputs with no order followed the row numbers (now one order for every
+output); the three-argument `reduce` folded an ordered view in text order;
+a disposed view showed an old row under a reused place's new key; a key
+was read for rows that made no delta; reads after a fault were partly
+served from the key cache; four lesser plants are now caught or their
+code removed (`rowAt`'s cache fill and `wireSink`'s domain line, both
+shown to change nothing); the two-argument `reduce` takes its numbered fold
+in a method of its own. Each fix ships a test that fails on the code
+before it; each planted mistake the reviews named, and one or more per
+fix, turns the suite red *(checked, in a scratch copy)*.
+- **Perf after the review:** the four gates pass, no ceiling widened;
+  three runs of each, turn about, against d77cabb (there, then here): m1
+  bare 0.764 to 1.221 µs, 0.835 to 1.151; chain 1.609 to 1.795, 1.280 to
+  1.572; ratio 1.594 to 2.182, 1.365 to 1.616; m2 brush 0.213 to 0.281
+  ms, 0.225 to 0.279; batch 0.038 to 0.040, 0.039 to 0.050; m3 frame-16
+  best 0.507 to 0.650 µs, 0.515 to 0.566; m4 B3 best 1.122 to 1.190, 0.918
+  to 1.520; B4 best 0.721 to 0.750, 0.602 to 0.766; B5 best 0.322 to
+  0.556, 0.522 to 0.608. The ranges overlap *(measured, on a shared box)*.
+- **Perf at step 2:** the four gates pass, no ceiling widened; three runs
+  of each, turn about, against 409d84a: m1 bare 0.879 to 1.187 µs there, 0.654 to
   0.953 here; chain 1.404 to 1.577 and 1.341 to 1.697; m2 brush 0.207 to
   0.231 ms and 0.200 to 0.217; m3 frame-16 best 0.525 to 0.628 µs and
   0.526 to 0.679, and in five more m3 runs 0.417 to 0.749 and 0.505 to
@@ -469,14 +536,25 @@ backing has no arrival order either (after C4's first run found it).
   list): C4's rows hold whole numbers, so it does not meet it.
 - Set operators across two backings (section 12), and across a backed
   view and a plain one: refused when made.
-- The edge shows in `graph()` as a node named `textKeys`.
 - A numbered view's `rowAt` and `hasRow` are one backing read each when
   they reach the source; `between`, `limit`, `top` and the set operators
   call them per row.
-- The three-argument `reduce` over a backing folds each commit's rows in
-  the order the commit gives them, which is not promised; `to()`'s object
-  and an unordered view's `[value]` have no promised key order (BACKING.md
-  item 6).
+- Step 3: a read-again item after a lean window that gave a freed place
+  to another key (the key cache holds the old key; a review point left for
+  the step that makes listening exact).
+- Step 4's bench records `reduce` over a plain and a backed source (the
+  two-argument form's time over a plain source moved between processes
+  in the review's runs and in ours).
+- An unordered view's read over a backing sorts its rows each time (the
+  cost above); a sorted order kept per commit would make repeated reads
+  cheap.
+- A write to a plain source that feeds a view of a broken backed source
+  (a reactive argument, a `filter`'s dep) throws the fault, and that
+  commit is dropped for every node, as for any settle that throws (seen
+  at d77cabb too).
+- A mirror over views with no arrival order may move from an ordered view
+  to an unordered one; a DOM list made over it while ordered is not
+  refused, and then shows the rows of each commit as they come.
 - Steps 3 and 4.
 
 ### Next
@@ -696,4 +774,18 @@ million rows read at fero's batch line or over it.
   and orders by text key, C4 and C5. BACKING.md settled two choices first.
   C2's hand test now reads change records through the node, as section 9
   planned. Suite 460/460 after the merge with step 1's second fix round,
+  the four type programs clean, the four perf gates green.
+- 2026-12-07 — STEP 2'S REVIEW FIXED (see "data 5" above). BACKING.md
+  changed first; then, each in its own commit: subscriptions attach to a
+  numbered node itself through a translator (no edge node: clause 4's
+  order and the registry as on a plain source), C4 reads inside a batch
+  and a take and gains `connect(obj, prop)`, a text binding, views over
+  bucket views and a mixed union, the UTF-16 order pinned by hand, C2's
+  hand test keeps an add and a remove, C5 walks the types with the
+  TypeScript compiler, every output over a backing in one order (C4
+  compares A and B exactly, B's takes in number order), the
+  three-argument `reduce` folds an ordered view in its order, reads after
+  a fault and of a disposed view throw, a key read only for a row that
+  makes a delta, two dead lines removed and two paths pinned, and the
+  two-argument `reduce`'s numbered fold in its own method. Suite 471/471,
   the four type programs clean, the four perf gates green.
