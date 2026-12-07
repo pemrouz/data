@@ -124,8 +124,12 @@ export class BetweenNode    extends DataNode    {
       a = b
       b = t
     }
+    // Bounds equal to the stored ones write nothing, unless an earlier
+    // bounds write still waits in the queue (setBounds from an effect,
+    // clause 5): the stored value is not the last word then, and this
+    // write must land after the waiting one.
     const cur = this.boundsSrc.get(BKEY)
-    if (cur !== undefined && Object.is(cur[0], a) && Object.is(cur[1], b)) return
+    if (cur !== undefined && Object.is(cur[0], a) && Object.is(cur[1], b) && this.boundsSrc.queued === 0) return
     this.boundsSrc.write(BKEY, [], [a, b])
   }
 

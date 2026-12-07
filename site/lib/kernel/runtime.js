@@ -302,6 +302,12 @@ export class Runtime {
           if (onDrop !== null) onDrop(this.seq, e)
         }
       }
+      // No commit is left to come in this flush, so no birth can wait for
+      // one: a batch queued by an effect that wrote nothing, before a queued
+      // write that changed nothing, leaves its views' births (and a copy of
+      // a parent's rows) here. Not in the finally: after the cap's throw,
+      // queued writes still wait.
+      this.dropBorn()
       // A write-free queued batch can leave deferred attaches with nothing
       // left to commit — run them against the settled end-of-flush state.
       if (this.attaches !== null) this.drainAttaches(errors)
