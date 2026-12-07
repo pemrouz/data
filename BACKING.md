@@ -135,7 +135,7 @@ reference backing, section 10, holds them all):
   broken (section 4) *(added 2026-12-07, after the recheck of the merge's
   fixes)*.
   A view that throws while the commit settles does not stop the commit
-  either (SCHEDULE clause 4, `SCHEDULE_VERSION` 5): a `filter`, `map` or
+  either (SCHEDULE clause 4, since `SCHEDULE_VERSION` 5): a `filter`, `map` or
   compare filter leaves the row its function threw on out of its view, as
   if the row did not match, and asks again when a notice or a read-again
   item next names that row; any other operator that throws is stopped
@@ -460,10 +460,13 @@ node behind a reactive argument (a threshold, a window size, a column,
    child handle's reads turn keys into text keys as they read, and make no
    listener. A text key coming in (`get(key)`, a property name) is turned
    into a row number through the backing (`numOf`, `find`). A read of a
-   view over a backed source that was disposed, or whose parent was,
-   throws, saying so: its row numbers would be turned into text through
-   the live key cache, and a place given to another key since then would
-   show the old row under the new key *(changed 2026-12-07, after step
+   view over a backed source that was disposed, or any view it reads from
+   was (a view cut off below a disposed one, section 6, and a mirror
+   pointed at one until it is moved), throws, saying so *(widened
+   2026-12-07, after the review of data 4's faults left open: this said
+   "or whose parent was")*: its row numbers would be turned into text
+   through the live key cache, and a place given to another key since then
+   would show the old row under the new key *(changed 2026-12-07, after step
    2's review)*. *(Added 2026-12-07, after step 3's review.)* Operator
    dedup shares one view between two scopes that ask for the same
    operator over the same input; when the scope that made it ends, the
@@ -670,9 +673,13 @@ counts.)*
   the leave, and the fields it listens to are the others' again.
   *(Added 2026-12-07, with `data` 4's faults left open.)* A view whose
   rows come from a view that is disposed (by hand, by a scope's end, or
-  stopped as above) is cut off, through views too, though no handle
+  stopped as above) is cut off, through views too (a union with any
+  operand, an intersect or an except with its first), though no handle
   disposed it: it leaves every parent, so the source hears it leave as a
-  disposed one, and it is told nothing more. A mirror is not cut off.
+  disposed one, and it is told nothing more; its rows and keys throw when
+  read (section 5 item 2), where over a plain source they give its last
+  state. A view made over such a view is cut off as it is made, and the
+  source never hears it come. A mirror is not cut off.
 - **Which forms declare a field.** The field is given as text:
   `sum('price')`, `max('price')`, `some('active')`, `median('price')`,
   `percentile('price', 90)`. A field given as a handle (a reactive column
@@ -700,9 +707,11 @@ counts.)*
 
 - `data` 4's sources, the `Store`, the lane, `ingest` and their costs.
 - The SCHEDULE: no numbered clause changes for the backing.
-  `SCHEDULE_VERSION` is 5, from `data` 4's work merged into data 5
-  (clauses 4 and 5) *(changed 2026-12-07, at the merge: it said the
-  version stays 4)*.
+  `SCHEDULE_VERSION` is 6: 5 from `data` 4's work merged into data 5
+  (clauses 4 and 5), and 6 for the cut-off of the views whose rows come
+  from a disposed one (clauses 2b, 4 and 7), neither for the backing
+  *(changed 2026-12-07, at the merge: it said the version stays 4; and
+  after the review of data 4's faults left open: it said 5)*.
   A backed source keeps clauses 1 to 8 as a source does: one commit a take,
   reads as of the last commit, effects after operators, clause 7's attach,
   clause 8's legal batches (section 10, C3 runs the conformance checks over

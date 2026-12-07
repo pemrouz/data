@@ -54,7 +54,7 @@ Inside the repo nothing goes through `dist/`: fero imports
 ## The contract
 
 Everything runs under an **executable timing contract** —
-[contract/SCHEDULE.md](contract/SCHEDULE.md) (`SCHEDULE_VERSION 5`): batch
+[contract/SCHEDULE.md](contract/SCHEDULE.md) (`SCHEDULE_VERSION 6`): batch
 commit semantics, read-your-writes, effect and operator isolation, origin-token echo
 suppression, snapshot-then-deltas subscriptions, emission legality, the
 deep-path law, and the value-domain portability table, each pinned by
@@ -83,18 +83,29 @@ names commits and queued writes, counted together), a queued write
 that throws no longer leaves the writes after it waiting, a write
 queued by an attach that runs at the end of a flush runs in that flush,
 and when the cap fires, the attaches that a queued batch asked for just
-before it run first. A view whose rows come from a disposed view (disposed
-by hand, by its scope's end, or stopped by clause 4) is cut off: it
-keeps its last state, is told nothing more, and its functions are not
-called again (a mirror is not cut off: it can be moved). A mirror over
-a mirror turns ordered or unordered with it, and a row or a field keyed
-`__proto__` is an own field of every object data builds.
+before it run first. A view whose rows come from a disposed view or
+source (disposed by hand, by its scope's end, or stopped by clause 4),
+through views too, is cut off: it keeps its last state, is told nothing
+more, and its functions are not called again. A union is cut off when
+any of its operands is; an intersect or an except only when its first
+is, its other operands read at their last state, as a dependency is. A
+mirror is not cut off: it can be moved. The disposed view, with the
+views below it, reads its last state inside a batch too (data 4
+recomputed it there), and a sink attached to one gets that state first.
+Over a backed source a cut view's rows and keys throw when read. A
+cut-off view gives no signal: its sinks go quiet, and nothing on the
+handle says so. These change clauses 2b, 4 and 7: `SCHEDULE_VERSION` 6
+(STATUS.md, "data 4's faults left open, fixed" and "The review of data
+4's faults left open, fixed"). A mirror over a mirror turns ordered or
+unordered with it, and a row or a field keyed `__proto__` is an own
+field of every object data builds.
 A batch with no write whose attach fails throws an AggregateError (`data:
 1 attach(es) failed when the batch closed`), not the attach's own error;
 and when `batch(fn)`'s function throws and closing the batch throws too,
 both come in one AggregateError, the function's first (STATUS.md, "The
-review of the merge, fixed", and the round after it). data 5's own work
-changed no clause.
+review of the merge, fixed", and the round after it). Apart from the
+cut-off above (`SCHEDULE_VERSION` 6), data 5's own work changed no
+clause.
 On npm, `latest` stays on data 4; a pre-release is installed by its exact
 version (`npm i data@5.0.0-pre.0`) once it is published.
 

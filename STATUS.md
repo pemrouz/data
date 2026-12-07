@@ -1133,10 +1133,11 @@ the second and third out):
 - `data` 4's own: a write made by an attach that runs at the end of a
   flush (a sink made in a write-free batch an effect queued, whose first
   call writes) waits in the queue until some later write on the runtime;
-  waits on the throw-path work.
+  waits on the throw-path work. *(Fixed in 1960271, below.)*
 - `data` 4's own: a queued write that throws ends the flush, so the rest
   of the queue waits for a later write and the errors collected earlier
-  in that flush are never thrown; waits on the throw-path work.
+  in that flush are never thrown; waits on the throw-path work. *(Fixed
+  in 1960271, below.)*
 - A chain of views made in a batch after a write costs about twice what
   it did before births (above).
 
@@ -1986,8 +1987,10 @@ Left open after this round:
 ### data 4's faults left open, fixed
 
 The faults of `data` 4 that the lists above left open are fixed here
-(2026-12-07), each in its own commit, no clause changed, no public name
-or type changed. What to do with each was decided before any code. Each
+(2026-12-07), each in its own commit, no clause changed *(the round below
+found that the cut-off changed what clauses 2b, 4 and 7 promise, and
+moved the contract to `SCHEDULE_VERSION` 6)*, no public name or type
+changed. What to do with each was decided before any code. Each
 fix's test fails on 46610e4's code, and each fix's parts, put back one
 at a time, turn a test red *(checked, in a scratch copy)*.
 
@@ -2162,7 +2165,248 @@ Left open after this round:
   state from before the commit *(reasoned)*.
 - **Over a backed source, a read of a view cut off below a disposed one
   throws** (BACKING.md section 5, item 2), where over a plain source it
-  gives the last state.
+  gives the last state. *(Decided in the round below: this is the rule. A
+  cut view keeps row numbers, and turning them into text through the live
+  key cache could show a row under another key; BACKING.md sections 5 and
+  6 now say it.)*
+
+### The review of data 4's faults left open, fixed
+
+Two reviews of the round above found faults in it, and one of `data`
+4's own that it left; each is fixed here (2026-12-07), in its own
+commit, and `data`'s contract moves to `SCHEDULE_VERSION` 6 to promise
+the cut-off. No public name or type changed. What to do with each, and
+the bar of each timed fix, was decided before any code and not changed
+after a run. Each fix's test fails on 468f1a4's code (the round above),
+and a fix of `data` 4's own fails on 46610e4's too; each fix's parts, put
+back one at a time, turn a test red *(checked, in a scratch copy)*.
+
+- **A mirror moved onto a mirror that turns in the same commit keeps its
+  order until its own move** (9623187). The round above made a mirror
+  moved between two views with no rows, one ordered and one not, turn
+  the mirrors whose order is its own at once, since no batch reaches
+  them. That walk took each such mirror to hold no rows. One moved onto
+  it in the same commit still holds its old view's rows until its own
+  move settles: its order was emptied under them, its batch then removed
+  them with no order step (a replay kept the old order and the mirror
+  read `[]`) or inserted a key its order held. The walk now leaves a
+  mirror that holds rows, and those below it, to their own settle, which
+  always comes in that commit: such a mirror was moved there (its
+  control source waits on the commit) or made in the batch with a birth
+  that holds those rows, and either way it gives a batch. Test: the outer
+  mirror moved onto the inner (and onto a tap of it) in one batch, and
+  from inside a take over a backed source, both ways, each batch replayed,
+  each sink's order checked against its rows. A seeded probe of mirrors
+  three deep moved in batches gave 0 failures in 3,300 seeds, and over a
+  backed source, moved from inside takes, 0 in 1,000; before, 10 in 300
+  each.
+- **A reactive view cut off as it is made links to nothing** (a251e20).
+  A view made over a cut-off view is cut off in DataNode's constructor,
+  but a view with a reactive argument linked itself again after it: it
+  joined its hidden param source's children and subscribed to its
+  argument. At the argument's next change it settled and told its sinks,
+  while its reads in a batch gave its making state, and the argument kept
+  it alive (gt, lt, gte, lte; az, za, top and limit with a reactive size;
+  sum, avg, max and min with a reactive column; between with reactive
+  bounds). Now neither link is made when the view is held; those are the
+  only two places a view links itself after its constructor. Tests: such
+  views keep their making state as their arguments move, in a batch and
+  after, tell their sinks nothing and are no one's child; and views cut
+  off, these among them, are collected once no handle holds them (under
+  a forced collection).
+- **A view made in a batch below a mirror whose target is disposed later
+  in that batch ends as one made after the batch** (228437e; `data` 4's
+  own). At the commit such a view takes each parent's change since its
+  making (`rebirth`), but it skipped a parent whose state came through a
+  node disposed since, and kept rows the mirror no longer held: an order
+  read a row as `null`, a filter was told to add a row it held when the
+  mirror moved, and its later batches were illegal. That skip was there
+  for views whose rows come from a disposed node, which are now cut off
+  and not settled at all; so every other parent now gives its change
+  from the birth to its state now (a mirror over a disposed node keeps
+  its last commit's state), and the view ends as one made after the
+  batch. Tests: an order, a between, a filter, an order over a filter and
+  over a view below the mirror, and a union with the mirror, each made in
+  a batch and compared with a twin made after it, through writes and the
+  mirror moving on; and a filter whose dependency is disposed later in
+  the batch.
+- **The copy a view cut off keeps costs in proportion to its rows**
+  (79cd95e). Distinct and keys read one row by making a whole snapshot,
+  so the copy of a union over one of them read its rows squared: 22 to
+  23 s at 10^4 rows when a filter of it was disposed. Each such parent is
+  now read from one snapshot per copy. The bar, fixed before: at most 20
+  ms at 10^4 rows for each of distinct, keys and a filter; three runs at
+  79cd95e: 6.1 to 6.9 ms, 6.3 to 9.2 and 9.0 to 9.5; three at the tip:
+  7.0 to 9.0, 6.5 to 8.3 and 4.8 to 6.4 *(measured, under the box's perf
+  lock)*. The test counts the rows the snapshots give while one copy
+  is made: one snapshot's worth at most, where it was two per row.
+- **Disposing a big graph costs about what it did** (d3ea819, 0504398).
+  A scope's end disposes its nodes parents first, so each read-through
+  view with a view below it copied its rows and cut off views the same
+  scope disposed next; and a cut took each view out of each parent's
+  children one search and splice at a time. Now a view its own scope is
+  disposing is left alone by the cut, a disposed view copies only when a
+  view below it stays, and a cut takes the views out of each parent's
+  children in one pass. Then the copy itself was made to read each row
+  in fewer steps (one check a copy for a batch to undo, a filter's row in
+  one lookup, no closure made per row). The bars, fixed before, at 10^4
+  views, three runs turn about with 46610e4, medians: no owner dispose
+  above 10 ms, and every scope's end within 1.5 times its time at
+  46610e4. Met, at the tip *(measured, under the box's perf lock)*: owner
+  disposes of a fan, a fan with a shared dependency and a chain take 0.9
+  to 1.0, 1.7 to 2.7 and 2.0 to 2.9 ms; a scope's end over a fan with a
+  dependency 105 to 132 ms (middle run 120; 46610e4: 100 to 122, middle
+  102), over unions with the live source 110 to 141 (134; 46610e4: 123
+  to 136, 127), over orders with a filter below each 2.1 to 3.1 (2.75;
+  46610e4: 2.5 to 3.0, 2.67), over betweens with a tap below each 1.9 to
+  2.4 (1.95; 46610e4: 1.3 to 1.9, 1.70): 1.17, 1.05, 1.03 and 1.15
+  times. The last moves with the box at 1 to 2 ms: a set of runs at
+  0504398 gave it 1.9 times, six more 1.3, and the two side by side in
+  one process 1.1 to 1.3. **Not met: an owner's dispose of a filter with
+  2,500 unions of it with a live source (and 7,500 other read-through
+  views) below it takes 35 to 44 ms** (29 to 35 in the runs at 0504398;
+  80 to 104 at 468f1a4, 38 to 46 after the first fix): every union cut
+  off over a live operand must keep a copy of its 100 rows to stay
+  frozen, and making those 2,500 maps alone takes about 11 to 17 ms
+  here; the rest is the walk that finds them and the reads that fill the
+  copies (a copy made only when first read is on the open list below).
+  The test counts the work: a scope's end copies nothing and cuts nothing
+  off before its own dispose, and a cut searches and splices a shared
+  dependency's children once.
+- **A disposed source's views keep their rows when it is written**
+  (dc0bdb4; `data` 4's own). A source disposed by its owner still takes
+  writes, as in `data` 4 (a `data` 4 program may write one), and its
+  reads give them. The views below it were cut off with no copy (a held
+  source was taken as one that cannot change), so an order, a between, a
+  tap and values read its new rows, and a row it removed read as `null`.
+  A source now counts as one that can change, disposed or not, so they
+  keep a copy. Test: each of them, and a filter and a length, unchanged
+  through writes to the disposed source, in a batch and after.
+- **A view cut off is not handed back when asked for again** (919501f).
+  The dedup cache dropped a disposed view but handed back a cut-off one,
+  made with its arguments as they were before the cut. It drops a held
+  view too now. Test: a gt with a reactive argument and a za, asked for
+  again after the cut and the argument's move.
+- **A mirror over a disposed read-through view reads its last state in
+  a batch** (37e0ced, a test only): values that gave its live parent's
+  rows there passed the suite before.
+- **The devtools panel shows a row keyed `__proto__`** among the first 20
+  rows of a value it shows (b1c5404), building them with `setOwn`.
+- **An except or an intersect is cut off only with its first operand**
+  (d80fb4d, 1d2c056). The cut used the reach that cuts off a broken
+  backed source's views, every operand of a set operator, so `a.except(b)`
+  and `a.intersect(b)` stopped following `a` when `b` was disposed, where
+  `data` 4 went on: their rows are `a`'s, and `b` only decides which, as a
+  filter's dependency does. The dispose cut has its own rule now
+  (`cutWith`): a union is cut off with any operand, an intersect or an
+  except with its first only; their other operands are read at their last
+  state (a read-through one keeps a copy for them). A broken backed
+  source's cut keeps its reach. A union made after its operand's dispose
+  is cut off as it is made too (the rule read a field set after the
+  constructor asks it). Tests: `data` 4's except and intersect shapes
+  (red at 468f1a4, as at 46610e4 after), a disposed order kept for an
+  except, ones made after the dispose; the round above's test's
+  intersect now stays live.
+- **A view cut off as it is made never listens to a backed source**
+  (03caef0). Its constructor told a backed source a listener came, then
+  cut it off and told it the listener left: `listen(true)` and
+  `listen(false)` at once. It decides the cut first now; the listening
+  suite counts no call for such a view.
+- **`SCHEDULE_VERSION` 6** (0039ffd). Since a dispose cuts off the views
+  whose rows come from the disposed view, three clauses no longer said
+  what the code does: clause 4 said every other node settles and every
+  effect runs when a view is stopped, clause 2b that a read in a batch
+  reflects every write so far, and clause 7 that an attach in a batch
+  gets the batch's writes in its first state. Clause 4 now says the
+  cut-off (a union's any operand, an intersect's or an except's first,
+  through views too; not a mirror): the view keeps its last state,
+  settles in no later commit nor in the one in flight, calls no function
+  and tells its effects nothing more, whether its parent was stopped or
+  disposed by its owner or a scope's end. Clause 2b says a disposed or
+  cut-off view gives its last state, in a batch too; clause 7 that an
+  attach on one gets that state first and nothing after. The version is
+  6 in contract/index.ts, SCHEDULE.md's header and the suite's assert;
+  three tests, one a sentence, each red at 46610e4. The stop message
+  names the views cut off after its dash; its start, which fero matches,
+  is as it was.
+- **The born run follows the narrowed cut** (c13a499, a test only). Its
+  model of a dispose still cut off an except or an intersect when its
+  other operand went, and compared it against a state it no longer
+  keeps. The suite's thirty seeds never met that shape; the seeded run
+  below met it in about one seed in 250, each time a fault of the model.
+  Now one left live over an operand that went is compared against the
+  same chain made after it, with the source's rows whose ids that
+  operand held at its last state standing in for it, and a dispose most
+  often picks such an operand when there is one: the thirty seeds meet
+  the shape ten times. On the commit before d80fb4d the run fails at
+  seed 6.
+- **A mirror three or four levels below a mirror that turns turns with
+  it** (64a807e, a test only). The walk that turns the mirrors below one
+  that moves between two views with no rows was checked two levels down
+  only: stopped there, it passed the suite. The test makes chains of
+  three and four levels of mirrors and taps and checks the last against
+  one made then, rows and order, through an add, another and a remove;
+  with the walk stopped two levels down it fails in 12 of 16 cases.
+- **The seeded runs**, at the tip, 0 failures in each *(checked)*: views
+  made at random points in batches against the same views made after
+  them, mirrors over mirrors moved and views kept below a dispose, made
+  inside batches and outside them, over plain and reactive bases: 40
+  steps, seeds 4501 to 6500, four sets of about 191,000 views and 4.1 to
+  4.2 million compares each; 80 steps, seeds 1 to 1000, four sets of
+  about 191,000 views and 7.1 to 7.3 million compares each. The born
+  run, seeds 10001 to 14000: 357,000 views, 5.9 million compares, 15,224
+  views cut off and 1,867 excepts and intersects left live over an
+  operand that went (19,154 compares of them). Mirrors three deep moved
+  in batches, 3,300 seeds; over a backed source, moved from inside
+  takes, 1,000 seeds.
+- **Tests:** 706 at 468f1a4, then 707, 709, 710, 711, 712, 713, 714, 715,
+  716, 718, 718, 719, 719, 722, 722 and 723, all passing; the four type
+  programs clean at every commit *(checked)*. Plants: 22 red, among them each
+  fix's code put back, the two links of a reactive view cut off, the
+  scope's skip, the per-child splice, the copy's memo dropped and kept
+  across copies, the narrowed rule widened in the set operator and in the
+  constructor, and for the version's tests a dispose that cuts nothing
+  off and a held view that pulls in a batch. Two stayed green, each
+  harmless: a backed source told of a view cut off as it is made after
+  the cut (no output shows it), and the set operator's read of a row
+  without its membership test (the copy asks only for members)
+  *(checked)*. The 47 plants of the round above and of its review, rerun
+  at the tip: 46 red. The other, a view cut off that keeps its birth, is
+  harmless now: since 228437e a held view's rebirth gives nothing either,
+  so each guard alone keeps it from settling; the two put back together
+  turn the suite red *(checked)*.
+- **Pages.** SCHEDULE.md (above); README's compatibility sentence says
+  the narrowed reach, a disposed source, the reads in a batch, the throw
+  over a backed source and the missing signal; BACKING.md's sections 5
+  and 6 say a cut view's reads throw over a backed source; CLAUDE.md's
+  kernel row, gotchas and fero coupling.
+
+Left open after this round:
+
+- **A view `data` stops mid-settle may hold part of that commit's
+  change**, as above *(reasoned; a probe of distinct and group stopped
+  mid-settle found no view below them changed in 900 runs)*.
+- **An owner's dispose of thousands of read-through views over a live
+  operand** costs the copies they keep (above: the bar not met). If a
+  dispose of that size comes to matter, a copy made only when the
+  operand first changes after the cut would meet it; the copy must stay
+  eager until then.
+- **A sink connected to a mirror before it moves from an ordered view to
+  an unordered one keeps an order**: a native sink that asks for order
+  keeps an empty order once the move's order removes arrive, and hides
+  every row added later; a v2-record subscription gets no record for the
+  move, then an insert at -1 against the array it was given. The mirror's
+  own reads are right; `data` 4 behaves the same. Shape: `M1 = A.mirror()`
+  over an ordered `A`, `M2 = M1.mirror()`, a sink on `M2`, then
+  `M1.set(B)` with `B` unordered and rows added after. No delta says that
+  an order went away and `contract/delta.ts` is closed, so the fix is the
+  owner's: a stricter replay (fail when it holds an order the node has
+  not), a whole-value root record for the v2 profile, a delta rule, or
+  refusing that move while such a sink is attached.
+- **A cut-off view gives no signal**: its sinks go quiet, and nothing on
+  the handle says so (`held` is internal). A DOM list over one freezes
+  with no error, as a single parent's child of a disposed view did in
+  `data` 4.
 
 ### Next
 
