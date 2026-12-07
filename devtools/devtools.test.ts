@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert'
 import { $, value, node, batch, runtime } from '../api/index.ts'
 import { inspect, graph, trace, profile, cascades, resolveNode } from './index.ts'
+import { fmtValue } from './panel/inspector.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -279,4 +280,25 @@ test('kernel measures only while a hook is live (trace-scoped, not ambient)', ()
   same(t2.length, 1)
   ok(t2[0].seq > t1[0].seq + 1) // the untraced commit consumed a seq
   same(x.d.a.val[value], 402)
+})
+
+// The panel shows a value of more than 20 rows as its first 20, copied into
+// a plain object. A row keyed __proto__ among them set that object's
+// prototype, and the display left it out.
+test('the panel shows a row keyed __proto__ among the first 20 rows of a bigger value', () => {
+  const rows: Record<string, unknown> = {}
+  for (let i = 0; i < 25; i++) rows['k' + i] = i
+  const v = JSON.parse(JSON.stringify(rows).replace('{', '{"__proto__":{"n":7},')) // an own field
+  assert.ok(Object.hasOwn(v, '__proto__'))
+  const shown = fmtValue(v)
+  assert.ok(shown.startsWith('{ 26 keys } — first 20'), shown.split('\n')[0])
+  const head = JSON.parse(shown.slice(shown.indexOf('\n') + 1))
+  assert.ok(Object.hasOwn(head, '__proto__'), 'shown as a field')
+  assert.deepStrictEqual(head['__proto__'], { n: 7 })
+  assert.strictEqual(Object.keys(head).length, 20)
+  // a row keyed __proto__ past the first 20 is not shown, as no row there is
+  const late = JSON.parse(JSON.stringify(rows).replace(/}$/, ',"__proto__":1}'))
+  const shownLate = JSON.parse(fmtValue(late).split('\n').slice(1).join('\n'))
+  assert.strictEqual(Object.hasOwn(shownLate, '__proto__'), false)
+  assert.strictEqual(Object.keys(shownLate).length, 20)
 })
