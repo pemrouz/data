@@ -64,6 +64,55 @@ export function backedOf(n: DataNode<any>): RowDomain | null {
 
 let nextNodeId = 1
 
+const NO_UPS: readonly DataNode<any>[] = Object.freeze([])
+
+// The views with no arrival order a node over these parents reads from
+// (DataNode.ups): each such parent, then the ones it reads from, each once.
+// A parent with an arrival order adds nothing, nor do the views above it.
+function upsOf(parents: readonly DataNode<any>[]): readonly DataNode<any>[] {
+  let out: DataNode<any>[] | null = null
+  let seen: Set<DataNode<any>> | null = null
+  for (let i = 0; i < parents.length; i++) {
+    const p = parents[i]
+    if (!p.noArrival) continue
+    if (out === null) {
+      out = [p, ...p.ups] // p's own list holds each once, and never p
+      continue
+    }
+    if (seen === null) seen = new Set(out)
+    if (!seen.has(p)) {
+      seen.add(p)
+      out.push(p)
+    }
+    for (const u of p.ups)
+      if (!seen.has(u)) {
+        seen.add(u)
+        out.push(u)
+      }
+  }
+  return out ?? NO_UPS
+}
+
+// A mirror moved (render/index.ts MirrorNode.set): its list, and the list
+// of every view below it, made again from their parents, parents first
+// (by height; reheight has run). Each view is visited once.
+export function reup(n: DataNode<any>): void {
+  const below: DataNode<any>[] = []
+  const seen = new Set<DataNode<any>>([n])
+  const stack: DataNode<any>[] = [n]
+  while (stack.length > 0) {
+    const x = stack.pop() as DataNode<any>
+    below.push(x)
+    for (const c of x.children)
+      if (!seen.has(c)) {
+        seen.add(c)
+        stack.push(c)
+      }
+  }
+  below.sort((a, b) => a.height - b.height)
+  for (const x of below) x.ups = upsOf(x.parents)
+}
+
 export abstract class DataNode<Out> {
   readonly id: number
   readonly kind: 'source' | 'operator' | 'scalar'
@@ -87,6 +136,13 @@ export abstract class DataNode<Out> {
   // the views over it). Where data 4 uses arrival, such a node uses its
   // keys' order as text (BACKING.md section 5 item 5). Set once, when made.
   noArrival = false
+  // data 5: every view this node reads from (its parents, theirs, and so
+  // on) that has no arrival order, each once, reached through such views
+  // only. A read of a node with no arrival order checks that neither it nor
+  // any of these was disposed (BACKING.md section 5 item 2): one check
+  // each, no walk of the graph. Made once, when the node is made (and again
+  // when a mirror moves); empty, and shared, for every data 4 node.
+  ups: readonly DataNode<any>[] = NO_UPS
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -133,6 +189,7 @@ export abstract class DataNode<Out> {
       p.children.push(this)
     }
     this.height = h
+    this.ups = upsOf(parents)
     this.scope = currentScope()
     this.scope?.add(this)
     runtime.register(this)

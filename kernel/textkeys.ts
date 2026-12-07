@@ -221,19 +221,22 @@ function textOrder(dom: RowDomain, o: readonly RowKey[]): RowKey[] {
 // broken (it throws, naming the fault: BACKING.md section 4), nor if it, or
 // a view it reads from, was disposed (section 5 item 2: its row numbers
 // would be turned into text through the live key cache, and a place given
-// to another key since would show the old row under the new key).
+// to another key since would show the old row under the new key). The
+// views it reads from are listed once, when it is made (DataNode.ups): a
+// read checks each, and walks nothing.
 export function readable(n: DataNode<any>): void {
   if (n.domain !== null) n.domain.assertUsable()
-  const stack: DataNode<any>[] = [n]
-  while (stack.length > 0) {
-    const x = stack.pop() as DataNode<any>
-    if (!x.noArrival) continue
-    if (x.disposed)
-      throw new Error(
-        `data: a read of a view over a backed source that was disposed (${x === n ? 'the view itself' : `the ${x.opName} view it reads from`}): a backing may have given its row numbers to other keys since; make the view again`,
-      )
-    for (const p of x.parents) stack.push(p)
-  }
+  if (!n.noArrival) return
+  if (n.disposed) throw disposedRead('the view itself')
+  const ups = n.ups
+  for (let i = 0; i < ups.length; i++)
+    if (ups[i].disposed) throw disposedRead(`the ${ups[i].opName} view it reads from`)
+}
+
+function disposedRead(which: string): Error {
+  return new Error(
+    `data: a read of a view over a backed source that was disposed (${which}): a backing may have given its row numbers to other keys since; make the view again`,
+  )
 }
 
 // A key of n as it goes out.

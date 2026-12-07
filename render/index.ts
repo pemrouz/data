@@ -83,7 +83,7 @@
 import type {
   CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey,
 } from '../contract/delta.ts'
-import { DataNode, SourceNode, backedOf, reheight } from '../kernel/node.ts'
+import { DataNode, SourceNode, backedOf, reheight, reup } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
@@ -1147,6 +1147,9 @@ export class MirrorNode<T> extends DataNode<T> {
     // its stale materialized view (the library-v3 PROBE A staleness; STATUS
     // gap 5, now closed).
     reheight(this)
+    // data 5: the views with no arrival order it and the views below it
+    // read from (a data 4 mirror has none, before or after)
+    if (this.noArrival) reup(this)
     this.ctl.write(MKEY, [], ++this.gen)
   }
 

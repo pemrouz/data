@@ -733,6 +733,79 @@ test('numbered: a read of a disposed view over a backed source, or of one whose 
   assert.deepStrictEqual(pf[value], { a: { n: 1 }, b: { n: 2 } })
 })
 
+test('numbered: a read checks the views it reads from once each: a stack of 24 diamonds reads in a bounded number of steps (counted)', () => {
+  const b = new RefBacking({ rows: { b: { n: 2 }, a: { n: 1 }, c: { n: 3 } } })
+  const h = backed(b)
+  // each level is a view joined with a view of itself: 2^24 paths to the source
+  let v = h.filter(() => true)
+  const levels: any[] = [v]
+  for (let i = 0; i < 24; i++) {
+    v = v.union(v.filter(() => true))
+    levels.push(v)
+  }
+  b.take()
+  // every node of the graph, each once; a read of a view checks whether a
+  // view was disposed: count those checks
+  const nodes = new Set<any>()
+  const stack = [v[node]]
+  while (stack.length > 0) {
+    const x = stack.pop()
+    if (nodes.has(x)) continue
+    nodes.add(x)
+    stack.push(...x.parents)
+  }
+  assert.strictEqual(nodes.size, 50)
+  const CAP = 100_000
+  let steps = 0
+  for (const x of nodes) {
+    let d = x.disposed
+    Object.defineProperty(x, 'disposed', {
+      configurable: true,
+      get() {
+        if (++steps > CAP) throw new Error('the read walked the graph: more than 100,000 checks')
+        return d
+      },
+      set(next) {
+        d = next
+      },
+    })
+  }
+  const reads: [string, () => unknown][] = [
+    ['[value]', () => v[value]],
+    ['snapshot()', () => v.snapshot()],
+    ['each()', () => v.each(() => {})],
+    ['first()', () => v.first()[value]],
+    ['last()', () => v.last()[value]],
+    ['a child read', () => v.b[value]],
+    ['a sink\'s first state', () => v.sink({ init: () => {}, apply: () => {} }).dispose()],
+  ]
+  const counts: Record<string, number> = {}
+  for (const [name, read] of reads) {
+    steps = 0
+    read()
+    counts[name] = steps
+  }
+  for (const [name, n] of Object.entries(counts)) assert.ok(n <= 4 * nodes.size, `${name}: ${n} checks for ${nodes.size} nodes`)
+  assert.deepStrictEqual(v[value], { a: { n: 1 }, b: { n: 2 }, c: { n: 3 } })
+  // a view disposed in the middle of the stack: every view over it refuses
+  // its reads, in as few steps
+  levels[12][node].parents[1].dispose() // the filter of level 12's diamond
+  steps = 0
+  assert.throws(() => v[value], /disposed \(the filter view it reads from\)/)
+  assert.ok(steps <= 4 * nodes.size, `${steps} checks`)
+  assert.deepStrictEqual(levels[11][value], { a: { n: 1 }, b: { n: 2 }, c: { n: 3 } })
+  // a mirror moved off a disposed view reads again, and so do the views below it
+  const f = h.filter((r: any) => r.n > 1)
+  const m = f.mirror()
+  const below = m.filter(() => true).union(m.az('n'))
+  f.dispose()
+  assert.throws(() => m[value], /disposed \(the filter view it reads from\)/)
+  assert.throws(() => below[value], /disposed \(the filter view it reads from\)/)
+  m.set(h.filter((r: any) => r.n < 3))
+  assert.deepStrictEqual(m[value], { a: { n: 1 }, b: { n: 2 } })
+  assert.deepStrictEqual(below[value], { a: { n: 1 }, b: { n: 2 } })
+})
+
 test('numbered: text order is UTF-16 code units, exactly (not code points, not locale, not numbers)', () => {
   // astral (two code units from 0xD83D) against fullwidth (one, 0xFF5E);
   // é as one code point (NFC) and as e and a combining mark (NFD); digits
