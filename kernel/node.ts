@@ -837,15 +837,43 @@ function rowsLive(n: DataNode<any>): boolean {
 // settles, a node that settled in it holds the new state (its batch is
 // undone: Runtime.batchHere), unless n gave a batch in it too.
 function keptThen(n: DataNode<any>): Kept {
-  return n.runtime.lastReads(n, () => {
-    const order = orderThen(n)
-    const rows = new Map<RowKey, unknown>()
-    for (const k of order ?? keysThen(n)) {
-      const r = rowThen(n, k)
-      rows.set(k, r === NONE ? undefined : r)
-    }
-    return { rows, order }
-  })
+  const had = thenRows
+  thenRows = null
+  try {
+    return n.runtime.lastReads(n, () => {
+      const order = orderThen(n)
+      const rows = new Map<RowKey, unknown>()
+      for (const k of order ?? keysThen(n)) {
+        const r = rowThen(n, k)
+        rows.set(k, r === NONE ? undefined : r)
+      }
+      return { rows, order }
+    })
+  } finally {
+    thenRows = had
+  }
+}
+
+// While a copy is made (keptThen): the rows of each node read whose read
+// of one key makes a snapshot of all of them (a node that keeps the base
+// hasRow and lastRow: distinct, keys), taken once for the copy, so the
+// copy costs in proportion to the rows read, not to their square. Every
+// other node reads one key at once. null between copies.
+let thenRows: Map<DataNode<any>, Map<RowKey, unknown>> | null = null
+
+const baseHasRow = DataNode.prototype.hasRow
+const baseLastRow = DataNode.prototype.lastRow
+const baseLastKeys = DataNode.prototype.lastKeys
+
+// n's rows as it holds them now (no node pulls inside lastReads), one
+// snapshot for the copy, for a node whose read of one key makes one
+// (null: it reads one key at once, or keeps its own lastRow)
+function rowsOnce(n: DataNode<any>): Map<RowKey, unknown> | null {
+  if (n.hasRow !== baseHasRow || n.lastRow !== baseLastRow) return null
+  const memo = (thenRows ??= new Map())
+  let rows = memo.get(n)
+  if (rows === undefined) memo.set(n, (rows = n.snapshot() as Map<RowKey, unknown>))
+  return rows
 }
 
 // each delta of a batch by its key, made once per batch
@@ -868,12 +896,15 @@ function rowThen(n: DataNode<any>, key: RowKey): unknown {
   if (n.kept !== null) return n.kept.rows.has(key) ? n.kept.rows.get(key) : NONE
   const d = deltaHere(n, key)
   if (d !== undefined) return d.op === 'add' ? NONE : d.prev
+  const rows = rowsOnce(n)
+  if (rows !== null) return rows.has(key) ? rows.get(key) : NONE
   return n.lastRow(key)
 }
 
 function keysThen(n: DataNode<any>): Iterable<RowKey> {
   if (n.kept !== null) return n.kept.rows.keys()
-  const keys = n.lastKeys()
+  const once = n.lastKeys === baseLastKeys ? rowsOnce(n) : null
+  const keys = once !== null ? once.keys() : n.lastKeys()
   const b = n.runtime.batchHere(n)
   if (b === null || b.rows.length === 0) return keys
   const out = new Set(keys)

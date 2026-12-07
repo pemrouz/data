@@ -3353,6 +3353,56 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
   same(fails, [])
 })
 
+// The copy a view cut off keeps is made from what each parent it reads gave
+// at the last commit. A parent with no read of one key of its own (distinct,
+// keys) made a whole snapshot for each key read: a union of such a view
+// with a filter of it, the filter disposed, read its rows squared (seconds
+// at 10^4 rows). Now the copy takes one snapshot of such a parent. Counted
+// as the rows the parent's snapshots give while the copy is made.
+test('the copy a view cut off keeps reads each parent it reads from once: a union of a view with a disposed filter of it reads the view in one snapshot at most (distinct, keys, filter, map; rows read counted)', () => {
+  const N = 400
+  const start: Record<string, { n: number }> = {}
+  for (let i = 0; i < N; i++) start['k' + i] = { n: i }
+  for (const kind of ['distinct', 'keys', 'filter', 'map'] as const) {
+    const rt = new Runtime()
+    const S = $(structuredClone(start), { runtime: rt })
+    const L: any =
+      kind === 'distinct' ? S.distinct((r: any) => r.n) : kind === 'keys' ? S.keys() : kind === 'filter' ? S.filter(() => true) : S.map((r: any) => r)
+    const F = L.filter(() => true)
+    const U = L.union(F)
+    const want = JSON.stringify(U[value])
+    const n = L[node]
+    const proto = Object.getPrototypeOf(n)
+    const own = Object.prototype.hasOwnProperty.call(proto, 'snapshot')
+    const snapshot = proto.snapshot
+    let read = 0
+    proto.snapshot = function (this: any, ...a: unknown[]) {
+      const m = snapshot.apply(this, a)
+      if (this === n) read += m.size
+      return m
+    }
+    try {
+      F.dispose()
+    } finally {
+      if (own) proto.snapshot = snapshot
+      else delete proto.snapshot
+    }
+    same(U[node].held, true)
+    same(U[node].kept.rows.size, N)
+    S.set('k0', { n: -1 })
+    same(JSON.stringify(U[value]), want, `${kind}: the copy holds the rows`)
+    assert.ok(read <= N, `${kind}: the copy read ${read} rows from its parent's snapshots for ${N} rows`)
+    // a second copy, after the parent changed, reads it as it is then
+    S.set('added', { n: N })
+    const F2 = L.filter(() => false) // the union's rows are all the view's
+    const U2 = L.union(F2)
+    const want2 = JSON.stringify(U2[value])
+    F2.dispose()
+    same(JSON.stringify(U2[value]), want2, `${kind}: a later copy holds the rows of then`)
+    same(U2[node].kept.rows.size, L[node].rowCount())
+  }
+})
+
 test("a mirror moved in a batch to a view disposed in that batch reads its last state at the commit; a view made in a batch and cut off in it keeps the rows it was made with; one made over a disposed view and a live one keeps its first state; an order data stops (clause 4) leaves a view below it its last state", () => {
   const fails: string[] = []
   const part = (name: string, f: () => void) => {
