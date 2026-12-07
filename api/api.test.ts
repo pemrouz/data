@@ -2511,6 +2511,35 @@ test('data 5: rowOf over a filter view, and over every collection view, gives wh
   }
 })
 
+test('data 5: rowOf reads a view with no per-key read of its own (distinct, keys, values, tap) from one snapshot a read, as get(k)[value] does, and a view with its own (a filter) from none', () => {
+  // Their rowAt and hasRow are DataNode's, which copy a snapshot a call:
+  // read through them, a key of an array-born source (a number, made text,
+  // missed as text) took three copies a read, rowAt, hasRow and rowAt again.
+  const arr = $([{ v: 1, g: 'x' }, { v: 2, g: 'y' }, { v: 3, g: 'x' }])
+  const obj = $({ a: { v: 1, g: 'x' }, b: { v: 2, g: 'y' } })
+  for (const [label, s, k] of [['array-born', arr, 1], ['object-born', obj, 'b']] as const) {
+    for (const [name, h] of [['distinct', s.distinct()], ['keys', s.keys()], ['values', s.values()], ['tap', s.tap(() => {})], ['filter', s.filter(() => true)]] as const) {
+      const n = h[node] as any
+      const snapshot = n.snapshot
+      let copies = 0
+      n.snapshot = function (this: unknown) {
+        copies++
+        return snapshot.call(this)
+      }
+      for (const key of [k, String(k), 'nope']) {
+        copies = 0
+        const got = rowOf(h, key as any)
+        const mine = copies
+        copies = 0
+        assert.strictEqual(got, h.get(key as any)[value], `${label} ${name}, key ${String(key)}`)
+        assert.strictEqual(mine, name === 'filter' ? 0 : copies, `${label} ${name}, key ${String(key)}: rowOf copies as many snapshots as get(k)[value]`)
+        if (name !== 'filter') assert.strictEqual(mine, 1, `${label} ${name}, key ${String(key)}: one snapshot`)
+      }
+      n.snapshot = snapshot
+    }
+  }
+})
+
 test('data 5: rowOf over a backed source and a view of it: text keys, a new frozen value, one backing call a read; nothing listens', () => {
   const b = new RefBacking({ rows: { a: { v: 1, list: [1, { y: 2 }] }, b: { v: 2 }, c: { v: 3 } } })
   const bk = backed(b)

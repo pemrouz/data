@@ -595,8 +595,11 @@ export abstract class DataNode<Out> {
   // after batchDepth returns to 0). hasRow is distinct from rowAt because a
   // row's VALUE may legitimately be undefined (v3 has no sparse holes —
   // undefined rows are first-class). These base fallbacks materialize a
-  // snapshot per call (O(N), correct for any node, midBatch-safe); every
-  // in-tree collection node overrides them with O(1) materialized reads.
+  // snapshot per call (O(N), correct for any node, midBatch-safe). The
+  // sources and most in-tree collection views (filter, map, the ordered
+  // views, between, the bucket views, the set operators, a mirror) override
+  // them with O(1) materialized reads; distinct, keys, values and tap keep
+  // these (rowOf reads such a view from one snapshot: api/index.ts viewRow).
   hasRow(key: RowKey): boolean {
     return this.snapshot().has(key)
   }

@@ -828,15 +828,21 @@ function sourceKey(src: SourceNode<any>, k: RowKey): RowKey {
 // numbered view turns the text key into a row number and reads that row;
 // any other view reads the row at the key, or else at the key as a number
 // (a minted int key given as text). Inside a batch it reads the snapshot
-// childRead reads; outside one, the view's per-key reads, which give the
-// same rows without copying a materialized view.
+// childRead reads. Outside one, a view with per-key reads of its own (a
+// filter, a map, an ordered or bucket view, a set operator, a mirror) is
+// read through them, which give the same rows without copying a
+// materialized view; a view with none (distinct, keys, values, tap: its
+// rowAt is DataNode's, a snapshot a call) is read from one snapshot, as
+// childRead reads it, not from the up to three a rowAt, hasRow and number
+// fallback would copy.
+const BASE_ROW_AT = DataNode.prototype.rowAt
 function viewRow(n: DataNode<any>, k: string): unknown {
   if (n.noArrival) readable(n)
   if (n.domain !== null) {
     const num = keyIn(n, k)
     return num === -1 ? undefined : n.rowAt(num)
   }
-  if (n.runtime.midBatch) {
+  if (n.runtime.midBatch || n.rowAt === BASE_ROW_AT) {
     const snap = n.snapshot()
     return snap.has(k) ? snap.get(k) : snap.get(Number(k))
   }
