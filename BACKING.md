@@ -149,6 +149,21 @@ reference backing, section 10, holds them all):
   between them, or have no row before for them *(reasoned: the kernel as
   built at fero's step B8 hands that window out lean and switches after)*.
   This is fero's to build; section 13 asks for it.
+  *(Added 2026-12-07, before step 3's code.)* What `data` asked before a
+  take's `begin` decides what it expects of that take, since the backing
+  switches at the next take (call 7): a `listen` call made inside a take
+  counts from the take after it. A take that begins while `data` listens
+  is told in full, even if every listener leaves inside it. In such a
+  take a read-again item may name any row, beside notices for other rows:
+  fero's ROWSTORE part 5 hands them out also when a window's notices pass
+  a set size, and one take takes several regions' windows. For each item
+  `data` reads the row as it is now (`read`) and makes, against the row
+  before the item gives: an add (no row before, a row now), an update (a
+  row before and a row now; nothing when the two are one primitive, by
+  `Object.is`, as section 4 says), a remove (a row before, none now), or
+  nothing (neither). The take that turns listening on may also come as
+  notices, from a backing whose window was still empty when `listen`
+  came: no part of it was made while nothing listened.
 - **B6. A number keeps its key** while `data` may hold it. In fero's slice
   1 a place never goes to another key. Once places are freed (fero's slice
   3), a place goes to another key only after the take that told `data` of
@@ -160,6 +175,16 @@ reference backing, section 10, holds them all):
   the stricter rule, and `data`'s batch keyed by number needs it.)*
 - **B7. While nothing listens** the backing need not tell `data` anything
   per row (lean notices). It may still call `begin` and `end`.
+  *(Added 2026-12-07, before step 3's code.)* Until `data` first calls
+  `listen`, nothing listens: `data` makes no call at `bind`. A take that
+  begins while `data` does not listen is lean to `data`: it checks each
+  notice's and read-again item's flags and offsets (B3; bit 4 is refused
+  there too) and otherwise skips it, makes no row and reads nothing from
+  the backing, and the take commits no change of the source. At its end
+  `data` drops its key cache (section 5): a lean window need not name a
+  row, so a place freed in it may go to another key before `data` hears
+  of the remove. So, for B6, a lean take has told `data` of every remove
+  in its window, named or not.
 
 `data` calls the reads and `listen` whenever it needs them, inside a take
 too: a view that settles inside a take reads rows, B5's read-again reads
@@ -397,6 +422,15 @@ text said "at most once", though a key is read again at each add at its
 number; and a key was read at every notice, so a backing that answers no
 key for a number `data` never held broke the source over a row that made
 no delta)*.
+*(Added 2026-12-07, before step 3's code.)* At the end of every take that
+began while `data` did not listen (B7), before that take's commit, `data`
+drops the whole cache: while nothing listens it holds no view keyed by row
+numbers, and the backing need not tell it of a remove, so a place may have
+gone to another key unseen (in a reference backing that frees places, a
+lean notice brings no row before, so the entry would not drop). The next
+listener's first state, when it comes from a `pass`, fills the cache
+again; any key it does not fill is read from the backing (`keyOf`, or the
+`read` of a read-again item) when a take makes a delta for its row.
 
 **Types.** `RowNumber` is a branded number in the shipped types. It appears
 only in `RowBacking`, `RowRead` and `Teller`. No other public type of
@@ -429,6 +463,45 @@ only in `RowBacking`, `RowRead` and `Teller`. No other public type of
 - **Reads are whole.** `get`, `[value]`, `each` and `snapshot` make whole
   rows. A view's first state is built from a `pass`, with whole rows.
 
+*(Added 2026-12-07, before step 3's code: what the bullets above leave to
+the code, settled here because each bends what a listener gets or what C6
+counts.)*
+
+- **Coming and going.** A source's listeners are its child nodes and its
+  effects. A node comes when it is made on the source, or when a mirror is
+  moved to the source; it goes when it is disposed (by hand, or by the
+  scope it was made in), or when a mirror is moved away. An effect comes
+  when it connects to the source itself (a sink, `connect`'s three forms,
+  a path subscription on a row, `wireSink`, a DOM binding: each attaches
+  to the node, section 5 item 1) and goes when it is disposed. A dedup
+  cache hit makes no node, so no call. A node made in a scope that has
+  already ended is disposed as it is made, so it makes no call either.
+  When the source itself is disposed while it listens, `data` tells
+  `listen(false, null)`. A broken source (section 4) makes no call to the
+  backing at all after its fault, `listen` included.
+- **Which forms declare a field.** The field is given as text:
+  `sum('price')`, `max('price')`, `some('active')`, `median('price')`,
+  `percentile('price', 90)`. A field given as a handle (a reactive column
+  of `sum`, `avg`, `max` or `min`) can change, so that listener reads the
+  whole row; so does every form with no field (`sum()` reads the row
+  itself). `length()` declares no field: an empty list.
+- **The list.** `data` calls `listen(true, fields)` with the union as a
+  list, each field once, in UTF-16 code unit order, and calls it again
+  only when that set changes: a second `sum('price')`, or a `length()`
+  beside it, makes no call; `listen(true, [])` with only `length()`.
+- **How a row is cut.** Only a row that is an object (SHAPES 4 tag 8) is
+  cut: it is made with those of its own fields that are in the list, in
+  their order in the bytes, frozen; with none of them it is an empty
+  object, and a field it lacks reads as on the whole row (an inherited
+  name too: both are plain objects). Any other row (null, a boolean, a
+  number, a text, an array, bytes) is made whole: a field read of it reads
+  what the whole value holds (a text's `length`, an array's items), so a
+  cut would change what the listener reads. Whether a change record's
+  rows are cut is decided when the record is first read, by the source's
+  fields then: the fields can change inside a take, as a listener comes or
+  goes there. A cut skips the bytes of the fields it leaves out, refusing
+  what the whole decode refuses (section 4).
+
 ## 7. What does not change
 
 - `data` 4's sources, the `Store`, the lane, `ingest` and their costs.
@@ -439,6 +512,18 @@ only in `RowBacking`, `RowRead` and `Teller`. No other public type of
   it).
 - The delta algebra (`contract/delta.ts`): a backed source emits the same
   add, update and remove, keyed by text key once outward.
+- **`$()` on a runtime the caller passes** *(added 2026-12-07, at step 3,
+  for fero's server design)*. `$(value, { runtime?, name? })` makes a
+  plain source that commits on that `Runtime`, as `backed()` does, with
+  that name in the graph; anything given as the runtime that is not a
+  `Runtime` is refused, as `backed()` refuses it. So fero's simulator can
+  hold three servers and their clients in one process, each client's
+  `lane()` store on a runtime of its own; `lane()` and `ingest()` on such a
+  source commit on its runtime, and a view over a source on one runtime
+  and a source on another throws when it is made (section 2). The module's
+  `batch()` and `runtime()` stay on the module's default runtime; a batch
+  on another runtime is that runtime's own `batch(fn)`. With no second
+  argument, `$()` is `data` 4's, path and cost.
 
 ## 8. Writes
 
@@ -594,6 +679,37 @@ planted in a scratch copy (a reviewer shows it).
   reads nothing from the backing; with only a `sum('price')` listening, no
   whole row is made. Plants: no `listen(false)` at the last leave; a
   projected row given to a sink; B5's read-again ignored.
+  *How C6 runs (added 2026-12-07, before step 3's code; each part
+  stricter than the text above).* **Counted calls.** The reference backing
+  logs every `listen` call, and each test states the whole list it must
+  see, through each way of section 6's coming and going: a view, a sink,
+  `connect`'s record forms, `connect(obj, prop)`, a path subscription, a
+  mid-batch attach inside a `batch()` and inside a take, a dispose by
+  hand, a scope's end, a dedup cache hit, a mirror's move, a field
+  aggregate beside a whole-row listener and each change of the list, and
+  the source disposed. **The seeded run**, as C4 runs: two reference
+  backings with two numberings (places freed and given again in half the
+  runs) and a plain source get the same writes in the same takes. At
+  random, between takes, views of several kinds (field aggregates among
+  them, so the fields go from a list to the whole row and back) and
+  subscriptions on the source and on views are made and disposed; inside
+  takes, sinks and connects attach (clause 7 defers them to the take's
+  commit) and views and subscriptions are disposed. So listening goes off
+  and on, and B5's read-again takes come with rows. After every take: A
+  and B byte-equal, every live output exactly (its reads, and each
+  subscription's stream from its first state on), and A against the plain
+  source as sets, by C4's rule. A view is never made inside a take there:
+  a view made inside an open batch applies that batch twice, over a plain
+  source as over a backed one (`data` 4's own; STATUS, left open after
+  step 1). **Counted rows.** A hook in the decoder counts each row it
+  makes by its number of fields, and the backing counts every call: a take
+  while nothing listens makes no row and no backing call; a take while
+  only `sum('price')` and `length()` listen, over rows of three fields or
+  more, makes no row of more than one field. Plants added: fields not
+  widened when a whole-row listener joins; the key cache kept across a
+  lean take (rows taken out and their places given to new keys over lean
+  takes, then a path subscription on a new key, then a take that takes
+  that row out: the subscription must be told of it).
 
 ## 11. The pins
 
