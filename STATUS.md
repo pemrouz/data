@@ -557,6 +557,128 @@ fix, turns the suite red *(checked, in a scratch copy)*.
   refused, and then shows the rows of each commit as they come.
 - Steps 3 and 4.
 
+### What landed: the backing, step 3 (fero v5's data-backing.3 and .4)
+
+BACKING.md section 6, built on 2026-12-07: data listens exactly while
+something listens, to the fields it reads. What the page left to the code
+was written into it first, in two commits before any code: B5 and B7 on
+data's side (what data asked before a take's begin decides the take; a
+lean take is checked, then skipped; read-again items may name any row),
+the key cache across lean takes (section 5), how listeners come and go,
+which forms declare a field, the list's form, how a row is cut (section
+6), `$()` on a caller's runtime (section 7), and how C6 runs (section 10).
+
+- **Listening at once.** A backed source listens while it has a child
+  node or an effect. The kernel tells it when a node is made on it or
+  disposed, a mirror moves to it or away, and an effect connects to it or
+  is disposed (a scope's end included), through three calls on
+  `RowDomain`, found by `backedOf(n)`: one field check per node made or
+  disposed and per effect, nothing per delta. It calls `listen(true,
+  fields)` at the first, `listen(false, null)` at the last and
+  `listen(true, fields)` when the fields change, at once; a mid-batch
+  attach is told at its commit (clause 7). A dedup cache hit, and a node
+  or an effect made in a scope that has ended, make no call. Disposing the
+  source while it listens says `listen(false, null)`; a broken source
+  calls nothing. Nothing listens at bind.
+- **Fields.** A field aggregate given its field as text (`sum`, `avg`,
+  `max`, `min`, `some`, `every`, `median`, `percentile`, `quantile`)
+  declares it; `length()` declares none. Any other child, any effect and a
+  reactive column read the whole row. The list is the union, each field
+  once, in UTF-16 order, and a call comes only when the set changes.
+- **Rows cut to the fields.** While the fields are a list, a change
+  record's row and row before are made with only those fields
+  (`decodeFields`: an object row's own fields in the list, in their order
+  in the bytes, frozen; any other row whole), decided when the record is
+  first read. A skipped field is checked as the whole decode checks it, so
+  a cut refuses what the whole decode refuses. Reads and first states stay
+  whole. Only aggregates that declared the fields read such rows: a sink
+  or a view beside them makes the whole row.
+- **B5 and B7 on data's side.** A take that began listening must be told
+  in full; its read-again items (the switch, or a window that overflowed)
+  make an add, update, remove or nothing against the row before each
+  gives. A take that began while nothing listened is lean: each notice and
+  item is checked (B3) and skipped, no row made, no backing call. Flag bit
+  4 is refused unless data asked for a list.
+- **The key cache across lean takes** (left open after step 2, closed):
+  dropped whole at the end of every lean take, before its commit, so a
+  place given to another key unseen never shows the old key. Its test
+  fails on the code before.
+- **`$(value, { runtime, name })`** (section 7): a plain source on the
+  caller's `Runtime`, with that name in the graph; anything else given as
+  the runtime is refused, null included. `lane()` and `ingest()` on it
+  commit on its runtime; a view over sources on two runtimes throws when
+  made. `batch()` and `runtime()` stay on the module's default. With no
+  second argument, data 4's path. The shipped types gain `SourceOpts`
+  and the second argument, with the twin and fixtures (positives, and
+  negatives that bite). `backed(backing, { runtime: null })` was taken as
+  the default; it is refused now, with a test that fails on the code
+  before.
+- **Checks.** C6 (`conformance/listening.test.ts`, 17 tests): every
+  `listen()` call counted, with the whole list, through each way a
+  listener comes and goes; a seeded run of 40 runs of 30 takes, two
+  numberings (places given again in half) and a plain source, 17 kinds of
+  listener made and disposed between takes, effects attached (at the
+  commit) and listeners disposed inside takes, A and B exactly, A and the
+  plain source as sets, every consumer holding what its view reads, the
+  calls exactly what the live listeners call for; rows counted through a
+  hook in the decoder (`countMade`): a lean take makes no row and no call,
+  with only `sum('price')` and `length()` no row of more than one field;
+  section 11's pin, a read by key makes one row and one backing call,
+  whole. C3's and C4's setup now makes its empty first take after the
+  first listener (it turned listening on at bind before; nothing they
+  check changed, and both pass with that order on the code before). C2
+  and C5 are unchanged. Planted in scratch copies, each turns C6 red: no
+  `listen(false)` at the last leave; a cut row given to a sink; B5's
+  read-again ignored; the fields not widened when a whole-row listener
+  joins; the key cache kept across a lean take *(checked)*.
+- **Tests:** 471 before, 496 after, all passing; the four type programs
+  pass *(checked)*.
+- **Perf at step 3:** the four gates pass, no ceiling widened; three runs
+  of each, turn about, against 0e87b92 (there, then here): m1 bare 0.879
+  to 1.007 µs, 0.661 to 1.050; chain 1.374 to 1.449, 1.358 to 1.607;
+  ratio 1.480 to 1.917, 1.665 to 2.305 (the higher ratios here come with
+  the lower bare times); m2 brush 0.194 to 0.215 ms, 0.190 to 0.206;
+  batch 0.041 to 0.059, 0.038 to 0.047; m3 frame-16 best 0.510 to 0.780
+  µs, 0.517 to 0.655; m4 B3 best 1.200 to 1.540, 0.669 to 1.157; B4 best
+  0.203 to 0.753, 0.680 to 0.786; B5 best 0.508 to 0.627, 0.504 to 0.592.
+  An earlier set showed m2 brush at 0.29 to 0.31 ms here; eight more m2
+  runs, turn about, gave 0.203 to 0.269 there and 0.192 to 0.282 here.
+  The ranges overlap *(measured, on a shared box)*.
+
+**Choices made in the code** (none bends a result the page fixes):
+
+- A child node the source was not told of counts as reading the whole row.
+- A node's fields are the fifth argument of DataNode's constructor
+  (`reads`); `ScalarNode`, `ProjectionAggregate` and the tracked scalars
+  pass theirs on; `fieldOf(col)` gives `[col]` for a text field.
+- The list is sorted with JavaScript's default string order (UTF-16 code
+  units) and frozen.
+- When the source stops listening its fields read null again.
+- A take keeps what data asked at its begin (`listened`, `cut`); bit 4 is
+  judged by that, the cut by the fields when a record is first read.
+- A lean take checks B3 only: a notice there needs no bytes (B4 is not
+  asked).
+- A mirror's move tells the old parent it left only if it was among that
+  parent's children.
+- `countMade` is a module hook in `seam/value.ts`, null by default (one
+  null check per decode), not exported from the api.
+- A cut keeps an own `__proto__` field as the whole decode does.
+
+**Left open after step 3:**
+
+- fero's suite was not run against this branch (its v2 checkout is not on
+  this box).
+- A view made inside an open batch applies the batch twice, over a plain
+  source as over a backed one (data 4's own, left open after step 1); C6
+  makes no view inside a take.
+- The kernel's own cut (flag bit 4) is not built (section 12); data cuts
+  from whole bytes.
+- A view's first state reads whole rows, a `sum('price')` too (section
+  12).
+- C6's seeded run does not meet the key cache plant (its hand tests do).
+- Step 4: the pins' bench (section 11), STATUS, README, the version,
+  `npm run pack:check`.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -564,7 +686,7 @@ fix, turns the suite red *(checked, in a scratch copy)*.
 code: the backing's calls, rows made from bytes and frozen at each read,
 row numbers inside and text keys outward, listeners and their fields, the
 checks (C1 to C6, each with the mistakes it must catch), the pins and the
-build's four steps. Step 1 is built (above); steps 2 to 4 are next.
+build's four steps. Steps 1 to 3 are built (above); step 4 is next.
 
 fero v5's decision V5-42 (2026-11-29) changes what data 5 builds first. On
 fero's servers, Rust now holds a resource's rows as key, version and value
