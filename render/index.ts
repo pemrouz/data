@@ -1052,6 +1052,24 @@ export function render(host: any, ast: VNode | readonly VNode[], _runtime?: Runt
 
 // ── mirror() — the re-pointable view slot (the v2 $(view)-swap, done right) ──
 
+// Whether a live DOM list shows n's rows, or the rows of a view whose order
+// is n's (DataNode.keepsOrderOf: a tap of it, a mirror of it, and so on).
+function listedUnder(n: DataNode<any>): boolean {
+  if (liveLists.size === 0) return false
+  const same = new Set<DataNode<any>>([n])
+  const stack: DataNode<any>[] = [n]
+  while (stack.length > 0) {
+    const x = stack.pop() as DataNode<any>
+    for (const c of x.children)
+      if (!same.has(c) && c.keepsOrderOf(x)) {
+        same.add(c)
+        stack.push(c)
+      }
+  }
+  for (const l of liveLists) if (same.has(l.view)) return true
+  return false
+}
+
 const MKEY = 'g'
 
 export class MirrorNode<T> extends DataNode<T> {
@@ -1103,6 +1121,10 @@ export class MirrorNode<T> extends DataNode<T> {
     return this.parents[0] as DataNode<T>
   }
 
+  keepsOrderOf(p: DataNode<any>): boolean {
+    return this.parents[0] === p
+  }
+
   // Re-point at another view. The swap re-parents this node (children/height
   // bookkeeping) and then writes the hidden control source, so the diff is
   // emitted as a REAL commit: it consolidates with data writes in the same
@@ -1129,6 +1151,15 @@ export class MirrorNode<T> extends DataNode<T> {
     if (nextNode.noArrival !== this.noArrival)
       throw new Error(
         'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
+      )
+    // A DOM list over this mirror (or over a view whose order is the
+    // mirror's: a tap of it, a mirror of it) would show its rows in the
+    // order they came once the mirror points at an unordered view with no
+    // arrival order: refused, as making the list over that view is
+    // (BACKING.md section 5 item 6).
+    if (this.noArrival && nextNode.currentOrder() === null && listedUnder(this))
+      throw new Error(
+        "data: mirror.set() to an unordered view whose rows came from a backed source, under a DOM list — the list would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
       )
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).

@@ -728,6 +728,10 @@ export class TapNode<T> extends DataNode<T> {
     return this.parents[0].currentOrder()
   }
 
+  keepsOrderOf(p: DataNode<any>): boolean {
+    return this.parents[0] === p
+  }
+
   settle(): CommitBatch<T> | null {
     return this.in0 as CommitBatch<T> | null // pure passthrough
   }

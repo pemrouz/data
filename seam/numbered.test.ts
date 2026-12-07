@@ -707,6 +707,46 @@ test('numbered: the rows of one commit of an ordered view come in text-key order
     }
 })
 
+test('numbered: a mirror under a DOM list does not move to an unordered view with no arrival order, as the list over that view would be refused', () => {
+  const b = new RefBacking({ rows: { m: { n: 1 }, b: { n: 2 }, z: { n: 3 } } })
+  const h = backed(b)
+  const doc = installMockDom().document
+  const host = doc.createElement('ul')
+  const host2 = doc.createElement('ul')
+  const shown = (el0: any): string[] => el0.children.filter((c: any) => c.tag === 'li').map((c: any) => c.text)
+  const z = h.az('n')
+  const f = h.filter((r: any) => r.n > 0)
+  const m = z.mirror()
+  const t = m.tap(() => {}) // its order is the mirror's
+  const one = render(host, list(m, (_r: unknown, k: string) => el('li', null, k)))
+  b.take() // listening is on from here
+  assert.deepStrictEqual(shown(host), ['m', 'b', 'z'])
+  const refused = /mirror\.set\(\) to an unordered view whose rows came from a backed source, under a DOM list .* order the view last \(az or za after any filter\)/
+  assert.throws(() => m.set(f), refused)
+  assert.throws(() => m.set(h), refused)
+  assert.strictEqual(m[node].current(), z[node], 'the mirror kept its view')
+  assert.deepStrictEqual(m[value], [{ n: 1 }, { n: 2 }, { n: 3 }])
+  // to another ordered view it moves, and the list follows its order
+  m.set(h.za('n'))
+  assert.deepStrictEqual(shown(host), ['z', 'b', 'm'])
+  // a list over a view whose order is the mirror's (a tap of it): refused too
+  one.dispose()
+  const two = render(host2, list(t, (_r: unknown, k: string) => el('li', null, k)))
+  assert.deepStrictEqual(shown(host2), ['z', 'b', 'm'])
+  assert.throws(() => m.set(f), refused)
+  // with no list under it, it moves, as before
+  two.dispose()
+  m.set(f)
+  assert.deepStrictEqual(Object.keys(m[value]), ['b', 'm', 'z'])
+  // a plain source's mirror under a list moves to an unordered view, as in data 4
+  const P = $({ q: { n: 2 }, a: { n: 1 } }) as any
+  const pm = P.az('n').mirror()
+  const host3 = doc.createElement('ul')
+  render(host3, list(pm, (_r: unknown, k: string) => el('li', null, k)))
+  assert.doesNotThrow(() => pm.set(P.filter(() => true)))
+  assert.deepStrictEqual(shown(host3).slice().sort(), ['a', 'q'])
+})
+
 test('numbered: both reduce forms fold an ordered view in its order, as over a plain source; text order only where it has none', () => {
   const rows = { a: { n: 3 }, b: { n: 1 }, c: { n: 2 } }
   const add = (acc: string, _r: unknown, k: string): string => acc + k

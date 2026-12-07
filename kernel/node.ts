@@ -310,6 +310,12 @@ export abstract class DataNode<Out> {
     return this.parents[0] === p
   }
 
+  // Whether this node's order is parent p's own (a mirror of p, a tap of
+  // p), so that p's order moving moves this node's too. Most nodes: no.
+  keepsOrderOf(_p: DataNode<any>): boolean {
+    return false
+  }
+
   // A node that can no longer be kept right throws here, so no view (in the
   // constructor above, for each parent) and no subscription (connect) is
   // made on it. Only a broken backed source does (data 5, BACKING.md
