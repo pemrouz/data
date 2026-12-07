@@ -184,17 +184,26 @@ test('backed: a change record makes its row once, shared by the commit\'s listen
   const { b, h } = setup({ a: { v: 1 } })
   const one = record(h)
   const two = record(h)
+  // the change records themselves, as an operator inside data meets them
+  const inner: any[] = []
+  h[node].connect({ wantsOrder: false, origin: null, apply: (bt: any) => inner.push(bt) })
   b.write('a', ['v'], 2)
   b.take()
   const [d1] = one.raw[0].rows
   const [d2] = two.raw[0].rows
   assert.strictEqual(d1, d2)
   assert.strictEqual(one.batches[0][0].row, two.batches[0][0].row) // one value, made once
-  assert.throws(() => d1.row, /read for its row after its take ended/)
-  assert.throws(() => d1.prev, /read for its prev after its take ended/)
+  assert.strictEqual(inner[0].rows[0].key, h[node].backing.numOf('a')) // inside: the row number
+  assert.throws(() => inner[0].rows[0].row, /read for its row after its take ended/)
+  assert.throws(() => inner[0].rows[0].prev, /read for its prev after its take ended/)
+  // a public consumer never meets a change record (BACKING.md section 4):
+  // the edge made the rows it passed out, with text keys, and they stay
+  assert.strictEqual(d1.key, 'a')
+  assert.deepStrictEqual([d1.row, d1.prev], [{ v: 2 }, { v: 1 }])
+  assert.ok(deeplyFrozen(d1.row) && deeplyFrozen(d1.prev))
   // a record nobody read during the commit throws too
   const lazy: any[] = []
-  h.sink({ apply: (bt: any) => lazy.push(bt) })
+  h[node].connect({ wantsOrder: false, origin: null, apply: (bt: any) => lazy.push(bt) })
   b.write('a', ['v'], 3)
   b.take()
   assert.throws(() => lazy[0].rows[0].row, /after its take ended/)

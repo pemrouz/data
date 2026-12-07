@@ -53,6 +53,7 @@
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
 import { DataNode, SourceNode } from '../kernel/node.ts'
+import { materializeOut } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { registry } from './registry.ts'
 import type { OpDef } from './registry.ts'
@@ -82,6 +83,7 @@ export interface ReactiveArg {
 }
 
 function materializeNode(n: DataNode<any>): unknown {
+  if (n.domain !== null) return materializeOut(n) // a numbered view: text keys
   const snap = n.snapshot()
   const order = n.currentOrder()
   if (order !== null) return order.map((k) => snap.get(k))

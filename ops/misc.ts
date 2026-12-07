@@ -18,7 +18,8 @@
 // stable, membership changes are honest add/remove, order is its own channel.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, type SubscriptionHandle } from '../kernel/node.ts'
+import { keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { ScalarNode } from './aggregate.ts'
 import { defineOperator } from './registry.ts'
@@ -623,13 +624,21 @@ export function tapHasParam(fn: any): boolean {
 //   genuinely parameterless fn → called ONCE per batch, no allocation
 //     (and once at construction, matching v2 TapBareValue's XU0).
 export class TapNode<T> extends DataNode<T> {
+  declare edgeSub: SubscriptionHandle | null // records on a numbered view: its TextKeys edge's
+
   constructor(runtime: Runtime, parent: DataNode<T>, fn: (change?: any) => void) {
     super(runtime, 'operator', 'tap', [parent])
+    this.edgeSub = null
     if (typeof fn !== 'function') throw new Error('data: tap(fn) requires a function')
     if (tapHasParam(fn)) {
       // V2RecordSink's constructor emits the initial whole-value update
       // record ({type:'update', key:[], value: snapshot}) exactly like v2.
-      this.connect(new V2RecordSink<T>(this, (r) => fn(r)))
+      // A numbered view's records ride its TextKeys edge (text keys).
+      if (this.domain === null) this.connect(new V2RecordSink<T>(this, (r) => fn(r)))
+      else {
+        const e = outward<T>(this)
+        this.edgeSub = e.connect(new V2RecordSink<T>(e, (r) => fn(r)))
+      }
     } else {
       fn() // v2 TapBareValue fired on the construction XU0
       this.connect({ wantsOrder: false, origin: null, apply: () => fn() })
@@ -646,6 +655,11 @@ export class TapNode<T> extends DataNode<T> {
 
   settle(): CommitBatch<T> | null {
     return this.in0 as CommitBatch<T> | null // pure passthrough
+  }
+
+  dispose(): void {
+    super.dispose()
+    if (this.edgeSub !== null) this.edgeSub.dispose()
   }
 }
 
@@ -673,20 +687,22 @@ export class TapNode<T> extends DataNode<T> {
 export class ToValueNode<In> extends ScalarNode<In> {
   declare fn: (plain: any, prev?: unknown) => unknown
   declare mirror: Record<string, unknown>
+  declare str: (k: RowKey) => string // the mirror's names: String(key), or a numbered parent's text keys
 
   constructor(runtime: Runtime, parent: DataNode<In>, fn: (plain: any, prev?: unknown) => unknown) {
     super(runtime, parent, 'to')
     this.fn = fn
+    const str = (this.str = keyText(parent))
     const m: Record<string, unknown> = {}
-    parent.each((k, v) => { m[String(k)] = v })
+    parent.each((k, v) => { m[str(k)] = v })
     this.mirror = m
     const order = parent.currentOrder()
     this.cur = fn(order === null ? m : materialize(parent.snapshot(), order), undefined)
   }
 
   protected applyDelta(d: RowDelta<In>): void {
-    if (d.op === 'remove') delete this.mirror[String(d.key)]
-    else this.mirror[String(d.key)] = d.row
+    if (d.op === 'remove') delete this.mirror[this.str(d.key)]
+    else this.mirror[this.str(d.key)] = d.row
   }
 
   protected read(): unknown {
@@ -698,7 +714,7 @@ export class ToValueNode<In> extends ScalarNode<In> {
 
   protected recompute(snap: Map<RowKey, unknown>): unknown {
     // midBatch flush-on-read — pure from the parent, never touches the mirror
-    return this.fn(materialize(snap, this.parents[0].currentOrder()), this.cur)
+    return this.fn(plainOf(this.parents[0], snap, this.parents[0].currentOrder()), this.cur)
   }
 }
 
@@ -708,17 +724,19 @@ export class ToValueNode<In> extends ScalarNode<In> {
 // can't change a key, so update deltas are inert (no phantom emissions).
 export class KeysNode<T> extends DataNode<string> {
   declare view: Map<RowKey, string>
+  declare str: (k: RowKey) => string // String(key), or a numbered parent's text key
 
   constructor(runtime: Runtime, parent: DataNode<T>) {
     super(runtime, 'operator', 'keys', [parent])
     this.view = new Map()
-    parent.each((k) => this.view.set(k, String(k)))
+    const str = (this.str = keyText(parent))
+    parent.each((k) => this.view.set(k, str(k)))
   }
 
   snapshot(): Map<RowKey, string> {
     if (this.runtime.midBatch) {
       const m = new Map<RowKey, string>()
-      for (const k of this.parents[0].snapshot().keys()) m.set(k, String(k))
+      for (const k of this.parents[0].snapshot().keys()) m.set(k, this.str(k))
       return m
     }
     return new Map(this.view)
@@ -730,7 +748,7 @@ export class KeysNode<T> extends DataNode<string> {
     const out: RowDelta<string>[] = []
     for (const d of input.rows as readonly RowDelta<T>[]) {
       if (d.op === 'add') {
-        const s = String(d.key)
+        const s = this.str(d.key)
         this.view.set(d.key, s)
         out.push({ op: 'add', key: d.key, row: s })
       } else if (d.op === 'remove') {
@@ -801,9 +819,10 @@ export function reduce<T>(
   removeOrInit: any,
   init?: any,
 ): ScalarNode<T> {
+  // text keys to the user's fns (BACKING.md section 5)
   return typeof removeOrInit === 'function' && !(removeOrInit instanceof DataNode)
-    ? new ReduceIncrementalNode(src.runtime, src, fnOrAdd, removeOrInit, init)
-    : new ReduceNode(src.runtime, src, fnOrAdd, removeOrInit)
+    ? new ReduceIncrementalNode(src.runtime, src, textKeyed3(src, fnOrAdd), textKeyed3(src, removeOrInit), init)
+    : new ReduceNode(src.runtime, src, textKeyed3(src, fnOrAdd), removeOrInit)
 }
 export function distinct<T>(src: DataNode<T>, fn?: (row: T) => unknown): DistinctNode<T> {
   return new DistinctNode(src.runtime, src, fn)

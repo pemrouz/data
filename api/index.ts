@@ -21,7 +21,7 @@ import '../ops/quantile.ts'
 import { registry } from '../ops/registry.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { DataNode, SourceNode, attachSettled, leafAt } from '../kernel/node.ts'
-import type { SubscriptionHandle } from '../kernel/node.ts'
+import type { EffectEntry, SubscriptionHandle } from '../kernel/node.ts'
 import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
 import type { Path, RowKey } from '../contract/delta.ts'
 import { V2RecordSink, materialize, type V2SinkOpts } from '../compat/v2-records.ts'
@@ -30,6 +30,7 @@ import { installReactive } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
+import { outward, release, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut } from '../kernel/textkeys.ts'
 import type { RowBacking } from '../seam/backing.ts'
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
@@ -102,9 +103,11 @@ function readAt(state: HandleState): unknown {
   if (state.path.length === 0) {
     const n = state.node
     if (n.kind === 'scalar') return (n as any).value()
-    const v = materialize(n.snapshot(), n.currentOrder())
-    // a backed source's read is a new frozen value (BACKING.md section 4):
-    // its rows come frozen from their bytes, and so does the container
+    if (n.domain === null) return materialize(n.snapshot(), n.currentOrder())
+    // a numbered node's read has text keys (BACKING.md section 5); a backed
+    // source's read is a new frozen value (section 4): its rows come frozen
+    // from their bytes, and so does the container
+    const v = materializeOut(n)
     return n instanceof BackedSource ? Object.freeze(v) : v
   }
   const src = state.source!
@@ -140,7 +143,15 @@ function childState(parent: HandleState, name: string): HandleState {
 function childRead(state: HandleState): unknown {
   if (state.source !== null) return readAt(state)
   // operator-view child: read through the materialized snapshot
-  const snap = state.node.snapshot()
+  const n = state.node
+  if (n.domain !== null) {
+    // a numbered view: the text key becomes a row number (numOf), then one
+    // row read; no snapshot, no listener
+    const num = keyIn(n, String(state.path[0]))
+    const row = num === -1 ? undefined : n.rowAt(num)
+    return state.path.length === 1 ? row : leafAt(row, state.path.slice(1))
+  }
+  const snap = n.snapshot()
   const key = state.path[0] as RowKey
   const row = snap.has(key) ? snap.get(key) : snap.get(String(key)) ?? snap.get(Number(key))
   return state.path.length === 1 ? row : leafAt(row, state.path.slice(1))
@@ -195,7 +206,7 @@ function connectPath(
   // batch's commit (clause 7 — no half-applied snapshot, no redelivery).
   return attachSettled(src.runtime, () => {
   if (opts.initial !== false) out({ type: 'update', key: [], value: clone(readAt(state)) })
-  return src.connect({
+  return outward(src).connect({ // a backed source's: its TextKeys edge (text keys, rows made)
     wantsOrder: false,
     origin: opts.origin ?? null,
     apply(batch) {
@@ -375,17 +386,20 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         // seed reads the snapshot, so a mid-batch attach defers the whole
         // thing to the batch's commit (clause 7 — no overlap, no gap).
         n.assertUsable() // a broken backed source throws now, not at a deferred attach
+        // A numbered view's records ride its TextKeys edge (text keys).
         if (Array.isArray(a) && (b === undefined || (typeof b === 'object' && b !== null))) {
           return attachSettled(n.runtime, () =>
-            n.connect(new V2RecordSink(n, (r: ChangeRecordV2) => (a as ChangeRecordV2[]).push(r), (b as V2SinkOpts) ?? {})),
+            connectOut(n, (e) => new V2RecordSink(e, (r: ChangeRecordV2) => (a as ChangeRecordV2[]).push(r), (b as V2SinkOpts) ?? {})),
           )
         }
         if (typeof a === 'object' && a !== null && typeof b === 'function') {
           return attachSettled(n.runtime, () =>
-            n.connect(new V2RecordSink(n, b as (r: ChangeRecordV2) => void, (c as V2SinkOpts) ?? {})),
+            connectOut(n, (e) => new V2RecordSink(e, b as (r: ChangeRecordV2) => void, (c as V2SinkOpts) ?? {})),
           )
         }
         if (typeof a === 'object' && a !== null && typeof b === 'string') {
+          // reads the whole value per commit (readAt: text keys); no key of
+          // the batch leaves, so it listens to the view itself
           const obj = a as Record<string, unknown>
           return attachSettled(n.runtime, () => {
             obj[b] = readAt(state)
@@ -417,6 +431,8 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         const n = state.node
         if (n instanceof BackedSource) return childHandle(state, n.edgeKey(true) ?? '0') // the smallest text key
         const order = n.currentOrder()
+        // a numbered view: the first of its order, or its smallest text key
+        if (n.domain !== null) return childHandle(state, (order ? (order.length > 0 ? String(keyOut(n, order[0])) : undefined) : edgeKeyOut(n, true)) ?? '0')
         const k = order ? order[0] : n.snapshot().keys().next().value
         return childHandle(state, String(k ?? 0))
       }
@@ -426,6 +442,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         const n = state.node
         if (n instanceof BackedSource) return childHandle(state, n.edgeKey(false) ?? '0') // the largest text key
         const order = n.currentOrder()
+        if (n.domain !== null) return childHandle(state, (order ? (order.length > 0 ? String(keyOut(n, order[order.length - 1])) : undefined) : edgeKeyOut(n, false)) ?? '0')
         let k: RowKey | undefined
         if (order) k = order[order.length - 1]
         else for (k of n.snapshot().keys());
@@ -445,7 +462,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
       return (fn: (key: RowKey, row: unknown) => void) => {
         if (state.path.length > 0) throw new Error('data: each() applies to a view, not a child path')
         if (state.node.kind === 'scalar') throw new Error('data: each() applies to collection views — read a scalar via [value]')
-        state.node.each(fn)
+        eachOut(state.node, fn) // text keys on a numbered view
       }
     case 'rowCount':
       // W9: live row count without a snapshot — O(1) on stores/materialized views.
@@ -483,20 +500,39 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         // attachSettled: a mid-batch sink() defers init+connect to the
         // batch's commit (clause 7 — init is the settled state, the batch's
         // own deltas are not redelivered).
-        return attachSettled(n.runtime, () => {
-          if (s.init) s.init(n.snapshot(), n.currentOrder() ?? undefined)
-          // Wrap rather than hand the user object to the kernel: the effect
-          // loop reads entry.origin/wantsOrder per commit (keep them plain
-          // data fields), and the runtime stamps bornSeq/dead on the entry.
-          return n.connect({
-            wantsOrder: s.wantsOrder === true,
-            origin: s.origin ?? null,
-            apply: (b) => s.apply(b),
-          })
-        })
+        // A numbered view's sink rides its TextKeys edge: text keys in init
+        // and in every batch, and rows made (never a backing's bytes).
+        return attachSettled(n.runtime, () =>
+          connectOut(n, (e) => {
+            if (s.init) s.init(e.snapshot(), e.currentOrder() ?? undefined)
+            // Wrap rather than hand the user object to the kernel: the effect
+            // loop reads entry.origin/wantsOrder per commit (keep them plain
+            // data fields), and the runtime stamps bornSeq/dead on the entry.
+            return {
+              wantsOrder: s.wantsOrder === true,
+              origin: s.origin ?? null,
+              apply: (b: any) => s.apply(b),
+            }
+          }),
+        )
       }
   }
   throw new Error(`data: makeMethod(${name}) — not a builtin`) // unreachable: gated by BUILTIN
+}
+
+// A subscription on n: on its TextKeys edge when n is numbered (n itself
+// otherwise). make builds the entry from the node it reads (its first state
+// included); if it throws, an edge made for it is dropped again.
+function connectOut<T>(n: DataNode<T>, make: (e: DataNode<T>) => EffectEntry<T>): SubscriptionHandle {
+  const e = outward(n)
+  let entry: EffectEntry<T>
+  try {
+    entry = make(e)
+  } catch (err) {
+    release(e)
+    throw err
+  }
+  return e.connect(entry)
 }
 
 // ── the proxy ────────────────────────────────────────────────────────────────

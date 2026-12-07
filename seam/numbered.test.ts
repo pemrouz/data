@@ -5,7 +5,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, backed, node, value } from '../api/index.ts'
+import { $, backed, node, value, wireSink } from '../api/index.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 
 // A backing bound to data, listening, with rows already taken.
@@ -108,4 +108,226 @@ test('numbered: a mirror moved to a view of another key domain throws, and keeps
   assert.deepStrictEqual(m[value], {})
   m.set(A)
   assert.deepStrictEqual(m[value], { a: { n: 1 } })
+})
+
+// ── the key cache ────────────────────────────────────────────────────────────
+
+// keyOf calls by row number, on top of the backing's own counts.
+function countKeyOf(b: RefBacking): Map<number, number> {
+  const per = new Map<number, number>()
+  const keyOf = b.keyOf.bind(b)
+  b.keyOf = (num: any) => {
+    per.set(num, (per.get(num) ?? 0) + 1)
+    return keyOf(num)
+  }
+  return per
+}
+
+test('numbered: the key cache reads a row number\'s key from the backing at most once', () => {
+  const { b, h } = setup({ a: { n: 1 }, b: { n: 2 }, c: { n: 3 } }, { seed: 11 })
+  const per = countKeyOf(b)
+  const seen: string[] = []
+  h.sink({ apply: (bt: any) => { for (const d of bt.rows) seen.push(`${d.op} ${d.key}`) } })
+  const views = [h.filter((r: any) => r.n > 1), h.az('n'), h.keys(), h.group((r: any) => String(r.n % 2)), h.to((o: any) => o)]
+  // the first state passed over every row: each pass filled the cache, no keyOf
+  assert.strictEqual(b.calls.keyOf, 0)
+  for (let i = 0; i < 5; i++) {
+    b.write('a', ['n'], 10 + i)
+    b.write('c', ['n'], 20 + i)
+    b.take()
+    void h[value], h.snapshot(), h.first(), h.last()
+    for (const v of views) void v[value]
+  }
+  assert.strictEqual(b.calls.keyOf, 0, 'rows the cache holds are never read again')
+  // a new row: one keyOf, at its notice (a row that was not there drops its
+  // number's entry first); then none however often it is read or changed
+  b.set('d', { n: 4 })
+  b.take()
+  const d = b.numOf('d')
+  assert.strictEqual(per.get(d), 1)
+  for (let i = 0; i < 5; i++) {
+    b.write('d', ['n'], 30 + i)
+    b.take()
+    for (const v of views) void v[value]
+    void h.d[value], h.get('d')[value]
+  }
+  assert.strictEqual(per.get(d), 1)
+  assert.deepStrictEqual([...per.keys()], [d])
+  // a read by text key is one find(); a numbered view's child read is one
+  // numOf(), then the view's own row (a filter holds its rows)
+  const f0 = b.calls.find
+  void h.d[value]
+  assert.strictEqual(b.calls.find, f0 + 1)
+  const n0 = b.calls.numOf
+  const r0 = b.calls.read
+  void views[0].d[value]
+  assert.deepStrictEqual([b.calls.numOf - n0, b.calls.read - r0], [1, 0])
+  assert.ok(seen.every((s) => /^(add|update|remove) [a-d]$/.test(s)), seen.join())
+})
+
+test('numbered: a place given to another key never shows the old key', () => {
+  const { b, h } = setup({ a: { n: 1 }, b: { n: 2 } }, { reuse: true })
+  const per = countKeyOf(b)
+  const told: string[] = []
+  h.sink({ apply: (bt: any) => { for (const d of bt.rows) told.push(`${d.op} ${d.key}`) } })
+  const keyed: string[] = []
+  const f = h.filter((_r: any, k: string) => (keyed.push(k), true))
+  const ks = h.keys()
+  const g = h.group(() => 'all')
+  const z = h.az('n')
+  const recs: any[] = []
+  h.connect(recs)
+  const placeA = b.numOf('a')
+  b.remove('a')
+  b.take()
+  b.set('z', { n: 0 }) // takes a's place: its remove was told in the take before (B6)
+  b.take()
+  assert.strictEqual(b.numOf('z'), placeA, 'the backing gave z the place a had')
+  assert.strictEqual(per.get(placeA), 1, 'the add read its key again (its entry was dropped first)')
+  assert.deepStrictEqual(told, ['remove a', 'add z'])
+  assert.deepStrictEqual(h[value], { b: { n: 2 }, z: { n: 0 } })
+  assert.deepStrictEqual(Object.keys(f[value]).sort(), ['b', 'z'])
+  assert.ok(keyed.includes('z') && keyed.every((k) => k === 'a' || k === 'b' || k === 'z'))
+  assert.deepStrictEqual(Object.values(ks[value]).sort(), ['b', 'z'])
+  assert.deepStrictEqual(Object.keys(g[value].all), ['b', 'z'])
+  assert.deepStrictEqual(z[value], [{ n: 0 }, { n: 2 }])
+  assert.deepStrictEqual(h.first()[value], { n: 2 }) // the smallest text key, 'b'; 'a' is gone
+  assert.strictEqual(h.a[value], undefined)
+  assert.deepStrictEqual(recs.slice(1), [
+    { type: 'remove', key: ['a'], value: { n: 1 } },
+    { type: 'insert', key: [], value: { n: 0 }, at: 'z' },
+  ])
+})
+
+// ── the TextKeys edge ────────────────────────────────────────────────────────
+
+const edgesOf = (x: any): any[] => x[node].children.filter((c: any) => c.opName === 'textKeys')
+
+test('numbered: subscriptions share one TextKeys edge, made on first use and dropped with the last', () => {
+  const { b, h } = setup({ a: { n: 1 } })
+  const f = h.filter(() => true)
+  assert.deepStrictEqual(edgesOf(h), [])
+  // reads make no listener
+  void h[value], h.snapshot(), h.first(), h.last(), h.a[value], f[value], f.a[value], f.first()[value]
+  h.each(() => {})
+  assert.deepStrictEqual(edgesOf(h), [])
+  assert.deepStrictEqual(edgesOf(f), [])
+  assert.strictEqual(h[node].effects.length, 0)
+  const s1 = h.sink({ apply: () => {} })
+  const s2 = h.connect([])
+  const s3 = h.connect({}, () => {})
+  assert.strictEqual(edgesOf(h).length, 1)
+  const e = edgesOf(h)[0]
+  assert.strictEqual(e.effects.length, 3)
+  assert.strictEqual(e.domain, null)
+  s1.dispose()
+  s2.dispose()
+  assert.strictEqual(edgesOf(h).length, 1)
+  s3.dispose()
+  assert.deepStrictEqual(edgesOf(h), [], 'the last consumer took the edge with it')
+  assert.ok(e.disposed)
+  // a new subscription makes a new edge
+  const out: any[] = []
+  const s4 = h.sink({ apply: (bt: any) => out.push(bt.rows.map((d: any) => d.key)) })
+  assert.strictEqual(edgesOf(h).length, 1)
+  b.write('a', ['n'], 2)
+  b.take()
+  assert.deepStrictEqual(out, [['a']])
+  s4.dispose()
+  assert.deepStrictEqual(edgesOf(h), [])
+  // a plain source never has one
+  const P = $({ a: 1 }) as any
+  const sp = P.sink({ apply: () => {} })
+  assert.deepStrictEqual(edgesOf(P), [])
+  assert.strictEqual(P[node].effects.length, 1)
+  sp.dispose()
+})
+
+test('numbered: a subscription made inside a batch makes its edge at the commit, with text keys (clause 7)', () => {
+  const { b, h } = setup({ a: { n: 1 } }, { seed: 3 })
+  const P = $({ x: 1 }) as any
+  const inits: any[] = []
+  const got: any[] = []
+  P[node].runtime.batch(() => {
+    P.set('x', 2)
+    h.sink({ init: (snap: Map<string, unknown>) => inits.push([...snap.keys()]), apply: (bt: any) => got.push(bt.rows.map((d: any) => d.key)) })
+    assert.deepStrictEqual(edgesOf(h), [], 'the attach waits for the commit')
+  })
+  assert.deepStrictEqual(inits, [['a']])
+  assert.strictEqual(edgesOf(h).length, 1)
+  b.set('b', { n: 2 })
+  b.take()
+  assert.deepStrictEqual(got, [['b']])
+})
+
+test('numbered: every user function gets text keys, and keys as values are text', () => {
+  const { b, h } = setup({ a: { n: 1 }, b: { n: 2 } }, { seed: 7 })
+  const P = $({ t: 0 }) as any
+  const keys: unknown[] = []
+  const k = (x: unknown) => (keys.push(x), x)
+  const views = [
+    h.filter((_r: any, key: string) => (k(key), true)),
+    h.filter((_r: any, key: string) => (k(key), true), P),
+    h.map((r: any, key: string) => (k(key), r)),
+    h.group((_r: any, key: string) => (k(key), 'g')),
+    h.length((_r: any, key: string) => (k(key), 'g')),
+    h.reduce((acc: number, _r: any, key: string) => (k(key), acc + 1), 0),
+    h.reduce((acc: number, _r: any, key: string) => (k(key), acc + 1), (acc: number, _r: any, key: string) => (k(key), acc - 1), 0),
+  ]
+  b.set('c', { n: 3 })
+  b.write('a', ['n'], 5)
+  b.remove('b')
+  b.take()
+  P.set('t', 1)
+  for (const v of views) void v[value]
+  assert.ok(keys.length > 0)
+  assert.deepStrictEqual([...new Set(keys)].sort(), ['a', 'b', 'c'])
+  // keys as values
+  assert.deepStrictEqual(Object.values(h.keys()[value]).sort(), ['a', 'c'])
+  assert.deepStrictEqual(Object.keys(views[3][value].g), ['a', 'c'])
+  assert.deepStrictEqual(Object.keys(h.to((o: any) => ({ ...o }))[value]).sort(), ['a', 'c'])
+  assert.deepStrictEqual(
+    h.reduce((acc: any, r: any, key: string) => ({ ...acc, [key]: r.n }), {})[value],
+    { a: 5, c: 3 },
+  )
+  const tapped: any[] = []
+  h.tap((c: any) => tapped.push(c))
+  b.set('d', { n: 4 })
+  b.take()
+  assert.deepStrictEqual(tapped, [
+    { type: 'update', key: [], value: { a: { n: 5 }, c: { n: 3 } } },
+    { type: 'insert', key: [], value: { n: 4 }, at: 'd' },
+  ])
+})
+
+test('numbered: reads and the wire give text keys; wireSink\'s keyDomain is string', () => {
+  const { b, h } = setup({ b: { n: 2 }, a: { n: 1 }, c: { n: 3 } }, { seed: 5 })
+  const f = h.filter((r: any) => r.n > 0)
+  const z = h.az('n')
+  const each: unknown[] = []
+  f.each((key: unknown) => each.push(key))
+  assert.deepStrictEqual(each.sort(), ['a', 'b', 'c'])
+  assert.deepStrictEqual(Object.keys(f.snapshot()).sort(), ['a', 'b', 'c'])
+  assert.deepStrictEqual(f.first()[value], { n: 1 }) // smallest text key, 'a'
+  assert.deepStrictEqual(f.last()[value], { n: 3 }) // largest, 'c'
+  assert.deepStrictEqual([z.first()[value], z.last()[value]], [{ n: 1 }, { n: 3 }]) // the ends of its order
+  assert.deepStrictEqual(z[value], [{ n: 1 }, { n: 2 }, { n: 3 }])
+  assert.strictEqual(f.zz[value], undefined)
+  const wires: any[] = []
+  wireSink(z, (w: any) => wires.push(w))
+  b.write('c', ['n'], 0)
+  b.take()
+  assert.deepStrictEqual(wires[0], {
+    keyDomain: 'string', seq: 0,
+    records: [{ t: 'add', k: 'a', v: { n: 1 }, at: 0 }, { t: 'add', k: 'b', v: { n: 2 }, at: 1 }, { t: 'add', k: 'c', v: { n: 3 }, at: 2 }],
+  })
+  assert.strictEqual(wires[1].keyDomain, 'string')
+  assert.deepStrictEqual(wires[1].records.map((r: any) => [r.t, r.k]), [['move', 'c'], ['update', 'c']])
+  // connectPath on a backed row
+  const recs: any[] = []
+  h.c.connect(recs)
+  b.write('c', ['n'], 9)
+  b.take()
+  assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { n: 0 } }, { type: 'update', key: [], value: { n: 9 } }])
+  assert.deepStrictEqual(wires[2].records.map((r: any) => [r.t, r.k]), [['move', 'c'], ['update', 'c']])
 })

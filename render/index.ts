@@ -87,6 +87,7 @@ import { DataNode, SourceNode, reheight } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
+import { outward, release } from '../kernel/textkeys.ts'
 // Benign module cycle: builders.ts imports el/text from here — both sides
 // only use the other's exports at CALL time (function declarations, hoisted).
 import { normChildren } from './builders.ts'
@@ -781,7 +782,8 @@ class ListBinding {
   declare doc: any
   declare ns: string | null // inherited element namespace for row builds
   declare anchor: any // marker before which every row element is placed
-  declare view: DataNode<any>
+  declare view: DataNode<any> // the user's view (domLinks, liveLists)
+  declare src: DataNode<any> // what the list reads: the view, or its TextKeys edge when numbered
   declare rowFn: (row: any, key: RowKey) => VNode
   declare recs: Map<RowKey, RowRec>
   declare order: RowKey[] | null // mirror of the view's order channel
@@ -795,6 +797,7 @@ class ListBinding {
     this.ns = ctx.ns
     this.rowFn = vnode.rowFn
     this.view = nodeOf(vnode.view)
+    this.src = outward(this.view) // a numbered view's rows come with text keys
     this.recs = new Map()
     this.boundary = ctx.boundary
     this.disposed = false
@@ -803,8 +806,16 @@ class ListBinding {
 
     // snapshot-then-deltas (SCHEDULE clause 7): init from the settled state
     // (+ currentOrder when the view is ordered), then apply every commit.
-    const snap = this.view.snapshot()
-    const ord = this.view.currentOrder()
+    let snap: Map<RowKey, any>
+    let ord: readonly RowKey[] | null
+    try {
+      snap = this.src.snapshot()
+      ord = this.src.currentOrder()
+    } catch (e) {
+      release(this.src)
+      this.anchor.remove()
+      throw e
+    }
     this.order = ord === null ? null : ord.slice()
     const keys = ord ?? [...snap.keys()]
     try {
@@ -825,10 +836,11 @@ class ListBinding {
       }
       this.recs.clear()
       this.anchor.remove()
+      release(this.src)
       throw e
     }
     const b = this.boundary
-    this.sub = this.view.connect({
+    this.sub = this.src.connect({
       wantsOrder: true,
       origin: null,
       apply:

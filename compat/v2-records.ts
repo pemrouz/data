@@ -16,6 +16,7 @@ import type { ChangeRecordV2 } from '../contract/index.ts'
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
 import { attachSettled, leafAt } from '../kernel/node.ts'
 import type { DataNode, SubscriptionHandle } from '../kernel/node.ts'
+import { outward } from '../kernel/textkeys.ts'
 
 const sclone = (v: unknown) => (v === undefined ? v : structuredClone(v))
 const ident = (v: unknown) => v
@@ -149,5 +150,9 @@ export function connectRecords<T>(node: DataNode<T>, arr: ChangeRecordV2[], opts
   // attachSettled: the sink CONSTRUCTOR emits the initial whole-value record,
   // so a mid-batch attach defers construction+connect together (clause 7).
   node.assertUsable() // a broken backed source throws now, not at a deferred attach
-  return attachSettled(node.runtime, () => node.connect(new V2RecordSink(node, (r) => arr.push(r), opts)))
+  // a numbered node's records ride its TextKeys edge (text keys, rows made)
+  return attachSettled(node.runtime, () => {
+    const e = outward(node)
+    return e.connect(new V2RecordSink(e, (r) => arr.push(r), opts))
+  })
 }

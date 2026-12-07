@@ -1,0 +1,252 @@
+// kernel/textkeys.ts — where a numbered node's keys become text keys (data 5,
+// BACKING.md section 5).
+//
+// A backed source keys its rows by its backing's row numbers inside, and so
+// does every view that keeps its keys (the node's `domain`). A row number
+// differs from server to server, so it never leaves data: every key that
+// goes out is the row's text key.
+//
+// - Subscriptions (sink, connect, records, connectPath, wireSink, a DOM list,
+//   tap's records) on a numbered node attach to its TextKeys edge: a node
+//   made for it on first use and dropped with its last consumer. The edge
+//   turns each batch's keys and order into text keys and makes the rows it
+//   passes out (a backed source's change record makes its row from the
+//   take's bytes when read; the edge reads it while the commit runs, so a
+//   consumer that keeps a delta never meets bytes the backing reused). Its
+//   first state (clause 7) is the node's, with text keys.
+// - Reads (the helpers below) turn keys into text keys as they read and make
+//   no listener. A text key coming in goes through the domain's numOfText.
+//
+// On a node with no domain (every data 4 node) outward() is the node itself
+// and the helpers are the plain reads: one branch per subscription or read,
+// nothing per delta.
+
+import type { CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
+import { DataNode, type EffectEntry, type RowDomain, type SubscriptionHandle } from './node.ts'
+import { runInScope } from './scope.ts'
+
+const edges = new WeakMap<DataNode<any>, TextKeys<any>>()
+
+export class TextKeys<T> extends DataNode<T> {
+  declare readonly dom: RowDomain
+
+  constructor(parent: DataNode<T>) {
+    super(parent.runtime, 'operator', 'textKeys', [parent])
+    ;(this as { dom: RowDomain }).dom = parent.domain as RowDomain
+    this.domain = null // its keys are text keys
+  }
+
+  // ── reads: the parent's, with text keys (midBatch-correct as the parent's) ──
+
+  each(fn: (key: RowKey, row: T) => void): void {
+    const dom = this.dom
+    this.parents[0].each((k, row) => fn(dom.textOf(k), row as T))
+  }
+
+  snapshot(): Map<RowKey, T> {
+    const m = new Map<RowKey, T>()
+    this.each((k, row) => m.set(k, row))
+    return m
+  }
+
+  currentOrder(): readonly RowKey[] | null {
+    const o = this.parents[0].currentOrder()
+    return o === null ? null : textOrder(this.dom, o)
+  }
+
+  rowCount(): number {
+    return this.parents[0].rowCount()
+  }
+
+  hasRow(key: RowKey): boolean {
+    const n = typeof key === 'string' ? this.dom.numOfText(key) : -1
+    return n !== -1 && this.parents[0].hasRow(n)
+  }
+
+  rowAt(key: RowKey): T | undefined {
+    const n = typeof key === 'string' ? this.dom.numOfText(key) : -1
+    return n === -1 ? undefined : (this.parents[0].rowAt(n) as T | undefined)
+  }
+
+  // ── the batch, with text keys and made rows ───────────────────────────────
+
+  settle(seq: number, origin: OriginToken): CommitBatch<T> | null {
+    const input = this.in0
+    if (input === null) return null
+    if (this.effects.length === 0 && this.children.length === 0) return null // idle: nothing reads it
+    const dom = this.dom
+    const rows = input.rows as readonly RowDelta<T>[]
+    const out: RowDelta<T>[] = new Array(rows.length)
+    for (let i = 0; i < rows.length; i++) {
+      const d = rows[i]
+      const key = dom.textOf(d.key)
+      out[i] =
+        d.op === 'add'
+          ? { op: 'add', key, row: d.row }
+          : d.op === 'remove'
+            ? { op: 'remove', key, prev: d.prev }
+            : d.deleted === true
+              ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true }
+              : { op: 'update', key, row: d.row, prev: d.prev, path: d.path }
+    }
+    let order: OrderDelta[] | undefined
+    if (input.order !== undefined) {
+      order = new Array(input.order.length)
+      for (let i = 0; i < input.order.length; i++) {
+        const o = input.order[i]
+        const key = dom.textOf(o.key)
+        order[i] = o.from === undefined ? { op: o.op, key, index: o.index } : { op: o.op, key, index: o.index, from: o.from }
+      }
+    }
+    if (out.length === 0 && order === undefined) return null
+    return { seq, origin, rows: out, order, scalar: undefined }
+  }
+
+  // Dropped with its last consumer: a subscription's dispose (by hand or by
+  // its scope) drops the edge once nothing listens to it.
+  connect(entry: EffectEntry<T>): SubscriptionHandle {
+    const handle = super.connect(entry)
+    const inner = handle.dispose
+    const self = this
+    handle.dispose = function () {
+      inner.call(handle)
+      self.dropIfIdle()
+    }
+    if (entry.dead === true) this.dropIfIdle() // made in a scope already ended: disposed at once
+    return handle
+  }
+
+  dropIfIdle(): void {
+    if (this.disposed || this.effects.length > 0 || this.children.length > 0) return
+    const p = this.parents[0]
+    if (edges.get(p) === this) edges.delete(p)
+    this.dispose()
+  }
+}
+
+function textOrder(dom: RowDomain, o: readonly RowKey[]): RowKey[] {
+  const out = new Array<RowKey>(o.length)
+  for (let i = 0; i < o.length; i++) out[i] = dom.textOf(o[i])
+  return out
+}
+
+// The node a subscription attaches to: the node itself when its keys are
+// its own, else its TextKeys edge (made on first use, outside any scope:
+// the edge belongs to its consumers, not to the scope that happened to make
+// it). A consumer that made the edge and then failed before connecting
+// calls release().
+export function outward<T>(n: DataNode<T>): DataNode<T> {
+  if (n.domain === null) return n
+  let e = edges.get(n)
+  if (e === undefined || e.disposed) {
+    e = runInScope(null, () => new TextKeys<T>(n))
+    edges.set(n, e)
+  }
+  return e
+}
+
+export function release(n: DataNode<any>): void {
+  if (n instanceof TextKeys) n.dropIfIdle()
+}
+
+// ── reads with text keys ────────────────────────────────────────────────────
+
+// A key of n as it goes out.
+export function keyOut(n: DataNode<any>, k: RowKey): RowKey {
+  const d = n.domain
+  return d === null ? k : d.textOf(k)
+}
+
+// A key coming in to n: a text key becomes a row number (or -1: no row).
+export function keyIn(n: DataNode<any>, k: RowKey): RowKey | -1 {
+  const d = n.domain
+  if (d === null) return k
+  return typeof k === 'string' ? d.numOfText(k) : -1
+}
+
+export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T) => void): void {
+  const d = n.domain
+  if (d === null) n.each(fn)
+  else n.each((k, row) => fn(d.textOf(k), row))
+}
+
+export function orderOut(n: DataNode<any>): readonly RowKey[] | null {
+  const o = n.currentOrder()
+  const d = n.domain
+  return o === null || d === null ? o : textOrder(d, o)
+}
+
+// The plain value of a collection node (compat's materialize, with text
+// keys): an ordered node's rows in order (no keys show), an unordered
+// node's rows as an object by key.
+export function materializeOut(n: DataNode<any>): unknown {
+  const order = n.currentOrder()
+  if (order !== null) {
+    const snap = n.snapshot()
+    return order.map((k) => snap.get(k))
+  }
+  const o: Record<string, unknown> = {}
+  eachOut(n, (k, v) => {
+    o[String(k)] = v
+  })
+  return o
+}
+
+// The smallest (first) or largest text key of an unordered numbered node,
+// compared in UTF-16 code units as JavaScript's < does (BACKING.md section 5
+// item 5): a numbered node has no arrival order to give.
+export function edgeKeyOut(n: DataNode<any>, first: boolean): string | undefined {
+  const d = n.domain as RowDomain
+  let best: string | undefined
+  n.each((k) => {
+    const t = d.textOf(k)
+    if (best === undefined || (first ? t < best : t > best)) best = t
+  })
+  return best
+}
+
+// ── user functions and keys-as-values ───────────────────────────────────────
+
+// Every user function is given text keys: on a numbered node, fn wrapped to
+// turn its key argument into text (made once, when the view is made); on any
+// other node, fn itself.
+export function textKeyed<R, F extends (a: any, k: RowKey) => R>(n: DataNode<any>, fn: F): F {
+  const d = n.domain
+  if (d === null || typeof fn !== 'function') return fn
+  return ((a: any, k: RowKey) => fn(a, d.textOf(k))) as F
+}
+
+export function textKeyed3<F extends (acc: any, row: any, k: RowKey) => any>(n: DataNode<any>, fn: F): F {
+  const d = n.domain
+  if (d === null || typeof fn !== 'function') return fn
+  return ((acc: any, row: any, k: RowKey) => fn(acc, row, d.textOf(k))) as F
+}
+
+// A key as a value (keys(), to()'s object, a group bucket's member names):
+// String(k) on a node with no domain, the text key on a numbered one.
+export function keyText(n: DataNode<any>): (k: RowKey) => string {
+  const d = n.domain
+  return d === null ? String : (k) => d.textOf(k)
+}
+
+// Rows of a numbered node in text-key order (UTF-16 code units, JavaScript's
+// <): the order a numbered node has instead of arrival (BACKING.md section 5
+// item 5). Keys stay row numbers.
+export function inTextOrder<T>(d: RowDomain, rows: Iterable<readonly [RowKey, T]>): [RowKey, T][] {
+  const xs: { t: string; k: RowKey; r: T }[] = []
+  for (const [k, r] of rows) xs.push({ t: d.textOf(k), k, r })
+  xs.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
+  const out = new Array<[RowKey, T]>(xs.length)
+  for (let i = 0; i < xs.length; i++) out[i] = [xs[i].k, xs[i].r]
+  return out
+}
+
+// compat's materialize, with text keys for a numbered node's snapshot: an
+// ordered snapshot's rows in order, else an object by (text) key.
+export function plainOf(n: DataNode<any>, snap: Map<RowKey, unknown>, order: readonly RowKey[] | null): unknown {
+  if (order) return order.map((k) => snap.get(k))
+  const str = keyText(n)
+  const o: Record<string, unknown> = {}
+  for (const [k, v] of snap) o[str(k)] = v
+  return o
+}

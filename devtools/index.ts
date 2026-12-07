@@ -20,6 +20,7 @@ import { Runtime } from '../kernel/runtime.ts'
 import type { CommitInfo, GraphNodeInfo } from '../kernel/runtime.ts'
 import { DataNode } from '../kernel/node.ts'
 import { materialize } from '../compat/v2-records.ts'
+import { materializeOut } from '../kernel/textkeys.ts'
 import { runtime as defaultRuntime } from '../api/index.ts'
 
 // The public handle exposes its node under this registry symbol (api/index.ts
@@ -106,6 +107,7 @@ export function inspect(handleOrNode: unknown): InspectInfo {
 
 function nodeValue(n: DataNode<any>): unknown {
   if (n.kind === 'scalar') return (n as any).value()
+  if (n.domain !== null) return materializeOut(n) // a numbered view: text keys
   return materialize(n.snapshot(), n.currentOrder())
 }
 

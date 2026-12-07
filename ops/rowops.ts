@@ -6,6 +6,7 @@
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
 import { DataNode } from '../kernel/node.ts'
+import { textKeyed } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { defineOperator } from './registry.ts'
 
@@ -179,7 +180,7 @@ export function rescopeFilter<T>(
 ): RescopeFilterNode<T> {
   if (!(dep instanceof DataNode))
     throw new Error('data: filter(fn, dep) — dep must be a view/scalar node or root handle (the explicit re-scope subscription)')
-  return new RescopeFilterNode(src.runtime, src, pred, dep)
+  return new RescopeFilterNode(src.runtime, src, textKeyed(src, pred), dep) // text keys to the user's fn
 }
 
 // ── map ──────────────────────────────────────────────────────────────────────
@@ -266,12 +267,12 @@ export function filter<T>(src: DataNode<T>, pred: (row: T, key: RowKey) => boole
     throw new Error(
       "data: filter() takes a predicate fn — v2's filter('key', value) / filter({key: value}) forms are gone: filter(r => r.key === value)",
     )
-  return new FilterNode(src.runtime, src, pred)
+  return new FilterNode(src.runtime, src, textKeyed(src, pred)) // text keys to the user's fn
 }
 
 export function map<T, Out>(src: DataNode<T>, fn: (row: T, key: RowKey) => Out): MapNode<T, Out> {
   if (typeof fn !== 'function') throw new Error('data: map() takes a fn (row, key) => value')
-  return new MapNode(src.runtime, src, fn)
+  return new MapNode(src.runtime, src, textKeyed(src, fn)) // text keys to the user's fn
 }
 
 type CmpOp = 'gt' | 'lt' | 'gte' | 'lte'
