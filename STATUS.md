@@ -1562,10 +1562,13 @@ fix's test fails on fbfc1df's code, the merge's last docs commit
   committing, and no sink told any of the take. The error for rows a
   view left out, when the backing fails to give one of their keys as it
   names them, says the source broke there (7dd0c69).
-- **The cascade cap keeps the errors before it** (e3b0205). With errors
-  collected earlier in its flush, it throws one AggregateError of them
-  and its own error, whose message starts the AggregateError's; with
-  none, its own error alone, as before. Its message says what it counts:
+- **The cascade cap keeps the errors before it** (e3b0205; its shape
+  changed at the next commit, below). Its error is thrown alone, never
+  inside an AggregateError, since fero's main tells a cut write loop by
+  that shape; the errors collected earlier in its flush ride on it as its
+  `cause`, one AggregateError of them (e3b0205 first threw them all in
+  one AggregateError, which cost fero's main one test). With none, it
+  has no `cause`, as before. Its message says what it counts:
   "exceeded 1000 commits and queued writes, counted together — cycle?";
   it fires where it did. Test: a stopped sort and a left-out row before
   the cap, both kept.
@@ -1639,14 +1642,16 @@ fix's test fails on fbfc1df's code, the merge's last docs commit
   cap's error thrown alone, never inside data's AggregateError (its
   comments say data drops the errors it collected), so its "data cut a
   write loop" line is not printed; the sub still fails, as the test
-  asks. fero has to look for the cap's error among the AggregateError's
-  errors too.
+  asks. So the cap's error is thrown alone again, the earlier errors as
+  its `cause` (above), and that test passes: against 70bf778 fero's
+  suite gives 1,190 pass, 21 fail, 5 cancelled, the same 26 names as at
+  the merge, each bound to this box (IPv6, Node's assert, child
+  processes, seeded leave sweeps) *(checked)*.
 
 Left open after this round:
 
 - **An attach asked for in a write-free queued batch just before the
   cap** waits for a later write, as on data 4.
-- **fero's handling of the cap's error** (above): fero's to change.
 - **`sameContent` and the owner's `deepEq` stay apart** (above).
 
 ### Next
