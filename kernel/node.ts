@@ -182,17 +182,24 @@ function birthOf(p: DataNode<any>, shared: Map<DataNode<any>, unknown>): Birth {
 // inside a batch, a backed source, whose every read makes a row from bytes)
 // gives a row of the same content where nothing changed; any change a write
 // can make (a leaf not Object.is the one before, a field added or taken
-// out) gives one of other content.
-function sameContent(a: unknown, b: unknown): boolean {
+// out) gives one of other content. A row may hold any value (clause 11): a
+// cycle, or nesting thousands deep. So the walk goes at most SAME_DEPTH
+// arrays and objects down; two values that differ by Object.is below that
+// count as changed, which gives an update (legal, and what a node made in a
+// batch was given before this compare came). It never overflows the stack.
+const SAME_DEPTH = 64
+
+function sameContent(a: unknown, b: unknown, depth = 0): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (depth === SAME_DEPTH) return false
   const pa = Object.getPrototypeOf(a)
   if (pa !== Object.getPrototypeOf(b)) return false
   if (pa === Array.prototype) {
     const x = a as unknown[]
     const y = b as unknown[]
     if (x.length !== y.length) return false
-    for (let i = 0; i < x.length; i++) if (!sameContent(x[i], y[i])) return false
+    for (let i = 0; i < x.length; i++) if (!sameContent(x[i], y[i], depth + 1)) return false
     return true
   }
   if (ArrayBuffer.isView(a)) {
@@ -209,7 +216,7 @@ function sameContent(a: unknown, b: unknown): boolean {
   if (ka.length !== kb.length) return false
   for (let i = 0; i < ka.length; i++) {
     const k = ka[i]
-    if (k !== kb[i] || !sameContent((a as any)[k], (b as any)[k])) return false
+    if (k !== kb[i] || !sameContent((a as any)[k], (b as any)[k], depth + 1)) return false
   }
   return true
 }

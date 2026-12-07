@@ -1020,6 +1020,64 @@ test('a view made inside a batch over a map is given no update for a row whose c
   assert.deepStrictEqual(recs.slice(1), [{ type: 'update', key: ['k2'], value: { n: 20 } }])
 })
 
+// A row may hold any value (clause 11): a cycle, or nesting thousands
+// deep. The commit's compare of such a row with the one a view made in the
+// batch was given goes a bounded depth down and then counts the row as
+// changed: the commit completes, and every other view is told it.
+test('a view made inside a batch over rows that hold a cycle or nest 5,000 deep: the commit completes, and a view made before is told', () => {
+  const cyclic = (n: number) => {
+    const o: any = { n, kids: [] }
+    o.kids.push({ parent: o })
+    return o
+  }
+  const deep = (d: number) => {
+    let l: any = null
+    for (let i = 0; i < d; i++) l = { i, next: l }
+    return l
+  }
+  const cases: [string, (s: any) => any][] = [
+    ['a map that makes cyclic rows', (s) => s.map((r: KRow) => cyclic(r.n))],
+    ['a map that makes rows 5,000 deep', (s) => s.map((r: KRow) => ({ n: r.n, l: deep(5000) }))],
+    ['a filter whose second parent is a to() that holds a cycle', (s) => s.filter(() => true, s.to((o: object) => cyclic(Object.keys(o).length)))],
+  ]
+  const bad: string[] = []
+  for (const [name, make] of cases) {
+    const rt = new Runtime()
+    const s = $({ k: { n: 1 }, z: { n: 0 } }, { runtime: rt })
+    const before = s.filter(() => true)
+    let told = 0
+    before.sink({ apply() { told++ } })
+    let v: any
+    try {
+      rt.batch(() => {
+        s.get('z').set('n', 1) // a write above: the view made next keeps a birth
+        v = make(s).filter(() => true)
+        s.get('k').set('n', 2) // and one after its making
+      })
+    } catch (e: any) {
+      bad.push(`${name}: ${(e.errors?.[0] ?? e).message}`)
+      continue
+    }
+    if (told !== 1) bad.push(`${name}: the view made before was told ${told} commits`)
+    if (v.rowCount() !== 2) bad.push(`${name}: the view made in the batch holds ${v.rowCount()} rows`)
+  }
+  assert.deepStrictEqual(bad, [])
+  // a plain source, its row written whole after the making with a fresh
+  // object of the same cyclic shape
+  const rt = new Runtime()
+  const s = $({ k: cyclic(1), z: { n: 0 } }, { runtime: rt })
+  let told = 0
+  s.filter(() => true).sink({ apply() { told++ } })
+  const recs: any[] = []
+  rt.batch(() => {
+    s.get('z').set('n', 1)
+    s.filter(() => true).tap((r: any) => recs.push(r.key))
+    s.set('k', cyclic(1))
+  })
+  assert.strictEqual(told, 1)
+  assert.deepStrictEqual(recs.slice(1), [['k']]) // counted as changed: an update
+})
+
 test('data 5: a view made between two notices of a take is given no update for a row whose content did not change since its making; what it reads of the backing, counted', () => {
   const rows: Record<string, { v: number }> = {}
   for (let i = 0; i < 100; i++) rows['k' + i] = { v: i }
