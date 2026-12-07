@@ -9,7 +9,7 @@ import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor,
 import { RefBacking } from '../conformance/backing-ref.ts'
 import { conform, conformScalar } from '../conformance/harness.ts'
 import { deeplyFrozen } from '../conformance/value-kit.ts'
-import { encodeValue } from './value.ts'
+import { encodeValue, countMade } from './value.ts'
 import { BackedSource } from './backed.ts'
 import type { RowBacking, RowNumber, RowRead, Teller } from './backing.ts'
 import { BEFORE, SAME, OUT, FIELDS, TYPE_MASK } from './backing.ts'
@@ -647,6 +647,86 @@ test('backed: a place given to another key over takes while nothing listened sho
       assert.deepStrictEqual(h[value], { b: { v: 2 } }, why)
     }
   }
+})
+
+// A backing over a reference backing's rows whose takes the test tells by
+// hand: the reference backing is never bound (its take() tells no one and
+// only moves its rows), and data's Teller is kept.
+function byHand(ref: RefBacking): { backing: RowBacking; teller: () => Teller } {
+  let teller: Teller | null = null
+  const backing: RowBacking = {
+    bind: (t) => void (teller = t),
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  return { backing, teller: () => teller as Teller }
+}
+
+// Bytes for a hand-told take: each value at its offset (offset 0 holds
+// nothing).
+function takeBytes(values: unknown[]): { bytes: Uint8Array; at: [number, number][] } {
+  const parts = values.map((v) => encodeValue(v))
+  const bytes = new Uint8Array(parts.reduce((s, p) => s + p.length, 1))
+  const at: [number, number][] = []
+  let o = 1
+  for (const p of parts) {
+    bytes.set(p, o)
+    at.push([o, p.length])
+    o += p.length
+  }
+  return { bytes, at }
+}
+
+test('backed: a take made while nothing listens reads nothing, its read-again items included (B7)', () => {
+  // A backing may tell some rows of a lean take as read-again items (fero's
+  // ROWSTORE part 5 overflows while nothing listens too). data holds no view
+  // to give them to: it checks each item's offsets (B3) and reads nothing.
+  const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  const { backing, teller } = byHand(ref)
+  const h = backed(backing)
+  ref.set('a', { v: 10 })
+  ref.remove('b')
+  ref.set('c', { v: 3 })
+  ref.take() // the rows move; the test tells data
+  const { bytes, at } = takeBytes([{ v: 1 }, { v: 2 }])
+  const aNum = ref.numOf('a') as RowNumber
+  const cNum = ref.numOf('c') as RowNumber
+  const calls = { ...ref.calls }
+  const made: number[] = []
+  let commits = 0
+  const hook = runtime().onCommit(() => void commits++)
+  countMade((n) => void made.push(n))
+  try {
+    teller().begin(bytes)
+    teller().again(aNum, at[0][0], at[0][1])
+    teller().notice(2 | OUT, 1 as RowNumber, 9, -1, 0, -1, 0) // b's remove, lean
+    teller().again(cNum, at[1][0] + at[1][1], 0) // c: no row before
+    teller().end()
+  } finally {
+    countMade(null)
+    hook.dispose()
+  }
+  assert.deepStrictEqual(ref.calls, calls, 'no backing call')
+  assert.deepStrictEqual(made, [], 'no row made')
+  assert.strictEqual(commits, 0, 'no change committed')
+  assert.strictEqual(h[node].broken, false)
+  // a listener now reads the rows as they are
+  const seen = record(h)
+  assert.deepStrictEqual(h[value], { a: { v: 10 }, c: { v: 3 } })
+  assert.deepStrictEqual(seen.batches, [])
+  // the items are checked all the same (B3): one whose row before is past
+  // the take's bytes breaks the source, read again or not
+  const ref2 = new RefBacking({ rows: { a: { v: 1 } } })
+  const two = byHand(ref2)
+  const h2 = backed(two.backing)
+  two.teller().begin(bytes)
+  assert.throws(() => two.teller().again(0 as RowNumber, bytes.length, 4), /broke B3.*read-again item's row before/)
+  assert.throws(() => h2[value], /is broken, since: .*B3/)
 })
 
 // A backing that answers keyOf only for a number that held a row in a take
