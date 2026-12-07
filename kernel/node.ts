@@ -525,12 +525,11 @@ export abstract class DataNode<Out> {
   // the batch and so holds the writes the node's first state already has.
   // A parent that changed nothing since gives nothing; false when none did.
   rebirth(seq: number, origin: OriginToken): boolean {
+    // (Called only while it has a birth: a node cut off or disposed since it
+    // was made has none, so it is not settled; hold and dispose drop it.)
     const birth = this.birth as Birth[]
     this.birth = null
     this.clearInputs()
-    // cut off since it was made (cutBelow): it keeps what it was made with,
-    // and is told nothing (it has no birth left then, so it is not settled)
-    if (this.held) return false
     let changed = false
     for (let i = 0; i < birth.length; i++) {
       const b = birth[i]
