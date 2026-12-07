@@ -643,7 +643,10 @@ counts.)*
 ## 7. What does not change
 
 - `data` 4's sources, the `Store`, the lane, `ingest` and their costs.
-- The SCHEDULE: no numbered clause changes, so `SCHEDULE_VERSION` stays 4.
+- The SCHEDULE: no numbered clause changes for the backing.
+  `SCHEDULE_VERSION` is 5, from `data` 4's work merged into data 5
+  (clauses 4 and 5) *(changed 2026-12-07, at the merge: it said the
+  version stays 4)*.
   A backed source keeps clauses 1 to 8 as a source does: one commit a take,
   reads as of the last commit, effects after operators, clause 7's attach,
   clause 8's legal batches (section 10, C3 runs the conformance checks over

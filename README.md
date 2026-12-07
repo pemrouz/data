@@ -69,7 +69,10 @@ consolidated batch envelope. Every operator consumes and emits exactly this.
 ## data 5 (a pre-release)
 
 data 5 (`5.0.0-pre.0`, on the `data-5` branch) adds what fero v5's servers
-need. A data 4 program runs as before, and `SCHEDULE_VERSION` is still 4.
+need. A data 4 program runs as before, except when a function inside a
+view throws: data 5 carries data 4's `SCHEDULE_VERSION` 5 work, merged,
+under which that view leaves the row out or is stopped and the commit
+completes (clause 4). data 5's own work changed no clause.
 On npm, `latest` stays on data 4; a pre-release is installed by its exact
 version (`npm i data@5.0.0-pre.0`) once it is published.
 

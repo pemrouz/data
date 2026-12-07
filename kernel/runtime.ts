@@ -365,8 +365,11 @@ export class Runtime {
   // with it what the cascade left for a commit that will not come: each
   // dropped write's count on its source (SourceNode.queued, which makes a
   // view made in a batch over it keep a birth), and the births of the views
-  // made in a queued batch that ran before a write the cap dropped. Nothing
-  // waits after the cap: a later write, on any source, starts clean.
+  // made in a queued batch that ran before a write the cap dropped. No
+  // queued write and no birth waits after the cap. (Left open, as on data
+  // 4: an attach asked for in a write-free queued batch just before the cap
+  // waits for a later commit, and the cap's throw loses the errors the
+  // flush collected before it.)
   private dropQueue(): void {
     const q = this.queue
     this.queue = []
