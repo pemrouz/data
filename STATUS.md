@@ -439,13 +439,14 @@ backing has no arrival order either (after C4's first run found it).
   and mirror refusals, the key cache counted (`keyOf`, `find`, `numOf`,
   `read`) and a reused place, the edge's life, a mid-batch attach, user
   functions, reads and the wire, ties, `distinct`, and bucket views.
-- **Tests:** 453, up 16 from 437; 452 pass *(counted)*. The one that fails
-  is C2's hand test "a change record's row read after end() throws": it
-  reads change records through a public sink, and BACKING.md sections 4
-  and 5 say a public consumer never meets one (the edge makes the rows).
-  It is left unchanged for the lead to decide; seam/backed.test.ts now
-  checks the same law through the node itself (an operator's view of the
-  records, which still throw after end) and that the public row is kept.
+- **Tests:** 460 after the merge with step 1's second fix round, all
+  pass *(counted)*. C2's hand test "a change record's row read after end()
+  throws" read change records through a public sink. Section 9 had said
+  that would last only until step 2 brought the edge, and sections 4 and 5
+  say a public consumer never meets a change record. It now reads them
+  through the node itself, where they still throw after `end()`, and also
+  checks that a public sink's rows stay readable and frozen after the take
+  (stricter than before). seam/backed.test.ts checks the same.
 - **Planted mistakes**, in a scratch copy *(checked)*: C4 turned red for
   each of the page's four (a tie broken by row number, a batch key given
   out by number, caught by the edge's `conform()`; a user function given a
@@ -462,7 +463,6 @@ backing has no arrival order either (after C4's first run found it).
 
 **Left open after step 2:**
 
-- C2's hand test above, until the lead decides.
 - fero's suite was not run against this branch (its v2 checkout is not on
   this box).
 - `az(fn)` and `top(n, fn)` over rows holding -0 and 0 (from step 1's
@@ -694,5 +694,6 @@ million rows read at fero's batch line or over it.
 - 2026-12-07 — THE BACKING, STEP 2 (see "data 5" above): rows keyed by
   row number inside, text keys outward through the `TextKeys` edge, ties
   and orders by text key, C4 and C5. BACKING.md settled two choices first.
-  Suite 452/453 (C2's hand test on public change records left for the
-  lead), the four type programs clean, the four perf gates green.
+  C2's hand test now reads change records through the node, as section 9
+  planned. Suite 460/460 after the merge with step 1's second fix round,
+  the four type programs clean, the four perf gates green.

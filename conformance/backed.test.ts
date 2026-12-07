@@ -606,17 +606,25 @@ test('C2 by hand: a read after a take shows the take; a read between takes does 
   B.dispose()
 })
 
-test('C2 by hand: a change record\'s row read after end() throws', () => {
+test('C2 by hand: a change record\'s row read after end() throws; a public sink keeps the rows made for it', () => {
+  // Inside, a node's consumers get the change records themselves, made on
+  // read and dead once their take ends. A public sink attaches to the
+  // TextKeys edge (BACKING.md section 5, item 1), which makes the rows as it
+  // passes them out: they stay readable, and frozen, after the take.
   const b = new RefBacking({ rows: { a: { v: 1 } } })
   const B = backed(b)
   b.take()
+  const inner: any[] = []
+  B[node].connect({ wantsOrder: false, origin: null, apply: (bt: any) => inner.push(...bt.rows) })
   const kept: any[] = []
   B.sink({ apply: (bt: any) => kept.push(...bt.rows) })
   b.write('a', ['v'], 2)
   b.take()
-  assert.strictEqual(kept.length, 1)
-  assert.throws(() => kept[0].row, /after its take ended/)
-  assert.throws(() => kept[0].prev, /after its take ended/)
+  assert.strictEqual(inner.length, 1)
+  assert.throws(() => inner[0].row, /after its take ended/)
+  assert.throws(() => inner[0].prev, /after its take ended/)
+  assert.deepStrictEqual(kept, [{ op: 'update', key: 'a', row: { v: 2 }, prev: { v: 1 }, path: [] }])
+  assert.ok(Object.isFrozen(kept[0].row) && Object.isFrozen(kept[0].prev))
   B.dispose()
 })
 
