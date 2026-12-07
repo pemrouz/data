@@ -56,7 +56,7 @@
 import type {
   CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey,
 } from '../contract/delta.ts'
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, NONE, parentRowThen } from '../kernel/node.ts'
 import { keyOrderOf } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { defineOperator } from './registry.ts'
@@ -216,6 +216,21 @@ export class OrderedView<T> extends DataNode<T> {
     this.overlay = null // construction done — steady-state reads delegate
     this.window = this.index.keys.slice(0, this.winLen(this.index.keys.length))
     this.winSet = new Set(this.window)
+    this.keepMade()
+  }
+
+  // Its rows are its parent's (DataNode.readsThrough): cut off while they
+  // can change, it keeps a copy (DataNode.kept). Its order is its own.
+  readsThrough(): boolean {
+    return true
+  }
+
+  lastKeys(): Iterable<RowKey> {
+    return this.window
+  }
+
+  lastRow(key: RowKey): unknown {
+    return this.winSet.has(key) ? parentRowThen(this, 0, key) : NONE
   }
 
   private rowOf(k: RowKey): T | undefined {
@@ -243,6 +258,7 @@ export class OrderedView<T> extends DataNode<T> {
       for (const k of keys) m.set(k, rows.get(k) as T)
       return m
     }
+    if (this.kept !== null) return new Map(this.kept.rows) as Map<RowKey, T>
     const m = new Map<RowKey, T>()
     const p = this.parents[0] as DataNode<T>
     for (const k of this.window) m.set(k, p.rowAt(k) as T)
@@ -251,6 +267,10 @@ export class OrderedView<T> extends DataNode<T> {
 
   each(fn: (key: RowKey, row: T) => void): void {
     if (this.pulls) return super.each(fn)
+    if (this.kept !== null) {
+      for (const [k, row] of this.kept.rows) fn(k, row as T)
+      return
+    }
     const p = this.parents[0] as DataNode<T>
     for (const k of this.window) fn(k, p.rowAt(k) as T)
   }
@@ -267,6 +287,7 @@ export class OrderedView<T> extends DataNode<T> {
 
   rowAt(key: RowKey): T | undefined {
     if (this.pulls) return super.rowAt(key)
+    if (this.kept !== null) return this.kept.rows.get(key) as T | undefined
     return this.winSet.has(key) ? (this.parents[0] as DataNode<T>).rowAt(key) : undefined
   }
 

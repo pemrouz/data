@@ -67,7 +67,7 @@
 // this commit and the leaf genuinely changed; otherwise path = [] (whole-row).
 
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, leafAt } from '../kernel/node.ts'
+import { DataNode, NONE, leafAt, parentKeysThen, parentRowThen } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { defineOperator } from './registry.ts'
 import { MembershipView } from './membership.ts'
@@ -189,6 +189,28 @@ export class SetOpNode<T> extends DataNode<T> {
       })
       this.view.maybeFlip()
     }
+    this.keepMade()
+  }
+
+  // Its rows are its operands' (DataNode.readsThrough): cut off below one
+  // operand while another is not held, it keeps a copy (DataNode.kept).
+  readsThrough(): boolean {
+    return true
+  }
+
+  lastKeys(): Iterable<RowKey> {
+    return this.view.membersThen(() => parentKeysThen(this, 0))
+  }
+
+  // as exposed(), then (DataNode.lastRow)
+  lastRow(key: RowKey): unknown {
+    if (!this.view.hasThen(key, (k) => parentRowThen(this, 0, k) !== NONE)) return NONE
+    if (this.variant !== 'union') return parentRowThen(this, 0, key)
+    for (let i = 0; i < this.parents.length; i++) {
+      const r = parentRowThen(this, i, key)
+      if (r !== NONE) return r
+    }
+    return NONE
   }
 
   // Liveness by direct parent membership queries (hasRow is O(1) on every
@@ -235,6 +257,7 @@ export class SetOpNode<T> extends DataNode<T> {
 
   snapshot(): Map<RowKey, T> {
     if (this.pulls) return this.recomputePure()
+    if (this.kept !== null) return new Map(this.kept.rows) as Map<RowKey, T>
     const m = new Map<RowKey, T>()
     this.view.eachKey((k) => m.set(k, this.exposed(k) as T))
     return m
@@ -242,21 +265,28 @@ export class SetOpNode<T> extends DataNode<T> {
 
   hasRow(key: RowKey): boolean {
     if (this.pulls) return super.hasRow(key)
+    if (this.kept !== null) return this.kept.rows.has(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
     if (this.pulls) return super.rowAt(key)
+    if (this.kept !== null) return this.kept.rows.get(key) as T | undefined
     return this.view.has(key) ? this.exposed(key) : undefined
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
     if (this.pulls) return super.each(fn)
+    if (this.kept !== null) {
+      for (const [k, row] of this.kept.rows) fn(k, row as T)
+      return
+    }
     this.view.eachKey((k) => fn(k, this.exposed(k) as T))
   }
 
   rowCount(): number {
     if (this.pulls) return super.rowCount()
+    if (this.kept !== null) return this.kept.rows.size
     return this.view.memberCount()
   }
 

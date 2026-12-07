@@ -104,6 +104,22 @@ export class MembershipView {
     return this.memberCount()
   }
 
+  // The members at the owner's last commit, given its host's keys then (a
+  // view cut off keeps them: kernel/node.ts keptThen). The owner settles
+  // at a commit, so its set is its last commit's.
+  membersThen(hostKeys: () => Iterable<RowKey>): RowKey[] {
+    if (!this.exclude) return [...this.set]
+    const out: RowKey[] = []
+    for (const k of hostKeys()) if (!this.set.has(k)) out.push(k)
+    return out
+  }
+
+  // Whether key was a member at the owner's last commit, given whether its
+  // host had it then.
+  hasThen(key: RowKey, hostHas: (key: RowKey) => boolean): boolean {
+    return this.exclude ? !this.set.has(key) && hostHas(key) : this.set.has(key)
+  }
+
   // Visit every member KEY (rows are the owner's business). Exclude mode
   // walks the host; include mode walks the set. Do not mutate inside fn.
   eachKey(fn: (key: RowKey) => void): void {

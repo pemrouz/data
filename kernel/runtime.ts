@@ -56,11 +56,48 @@ export class Runtime {
   private faults = 0
   private committing = false
   private broke: Set<DataNode<any>> | null = null
+  // While a commit's settle runs (its sources, then its views by height);
+  // and while a copy is made of what nodes gave at their last commit
+  // (lastReads, for a view cut off: kernel/node.ts keptThen), whether a
+  // node that settled in the commit in flight has its batch undone.
+  private settling = false
+  private lastReading = false
+  private undoing = false
 
   // True during the apply phase of an open batch() — derived reads must
   // recompute pure (flush-on-read) rather than trust materialized state.
   get midBatch(): boolean {
-    return this.batchDepth > 0
+    return this.batchDepth > 0 && !this.lastReading
+  }
+
+  // Reads of what nodes gave at their last commit, for the copy a view cut
+  // off keeps (kernel/node.ts keptThen): inside them no node pulls (each
+  // gives the state it holds), and while a commit settles a node that has
+  // settled in it has its batch undone (batchHere), unless the view the
+  // copy is for gave a batch in it too: that batch, given to its effects
+  // in this commit's effect phase, holds that commit's state. (A view data
+  // stops there gave none: SCHEDULE clause 4.) Nothing is written inside
+  // them.
+  lastReads<R>(view: DataNode<any>, fn: () => R): R {
+    const reading = this.lastReading
+    const undoing = this.undoing
+    this.lastReading = true
+    this.undoing = this.settling && this._emitN.indexOf(view) < 0
+    try {
+      return fn()
+    } finally {
+      this.lastReading = reading
+      this.undoing = undoing
+    }
+  }
+
+  // Inside lastReads: the batch n gave in the commit whose settle runs, to
+  // be undone; null when it gave none (or none is to be undone).
+  batchHere(n: DataNode<any>): CommitBatch<any> | null {
+    if (!this.undoing) return null
+    const emitN = this._emitN
+    for (let i = 0; i < emitN.length; i++) if (emitN[i] === n) return this._emitB[i]
+    return null
   }
 
   // The seq to stamp on a subscription born NOW (DataNode.connect). During a
@@ -556,6 +593,7 @@ export class Runtime {
   // run at the next commit of this flush, or at its end.
   private dropCommit(errors: unknown[]): void {
     this.committing = false
+    this.settling = false
     this.broke = null
     const dirty = this.dirty
     let left = 0
@@ -588,6 +626,7 @@ export class Runtime {
     const seq = ++this.seq
     const origin = this.currentOrigin ?? this.defaultOrigin
     this.committing = true
+    this.settling = true
 
     const measure = this.hooks.size > 0
     const stats: { id: number; deltas: number; ms: number }[] | null = measure ? [] : null
@@ -702,6 +741,7 @@ export class Runtime {
     }
 
     this.sharedNow = null // the born nodes have taken their parents' change
+    this.settling = false
 
     // Rows a filter/map left out this commit: one error per view.
     if (this.rowFaults !== null) this.reportRows(errors)

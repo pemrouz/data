@@ -454,6 +454,12 @@ export abstract class DataNode<Out> {
   // open batch too: pulls), it is told nothing more, and none of its
   // functions is called again. It never turns back.
   held = false
+  // A held node whose rows are its parents' (readsThrough) while a parent
+  // it reads them from is not held (a set operator's other operand) or
+  // reads its own rows through one that is not: the rows (and order) it
+  // held, which its reads give from then on (keptThen, keepMade). null
+  // otherwise: a held node that holds its own rows gives those.
+  kept: Kept | null = null
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -520,7 +526,7 @@ export abstract class DataNode<Out> {
     if (!this.disposed && !this.moves())
       for (let i = 0; i < parents.length; i++)
         if (parents[i].held && this.takesRowsFrom(parents[i])) {
-          holdOff(this)
+          holdOff(this, true)
           break
         }
     // data 4 (K3): made inside an open batch after a write above it: what
@@ -656,6 +662,42 @@ export abstract class DataNode<Out> {
     return this.runtime.midBatch && !this.held
   }
 
+  // Whether this node's rows are read from its parents as it is read, with
+  // no copy of its own: between, an order, a set operator, tap, values.
+  readsThrough(): boolean {
+    return false
+  }
+
+  // This node's keys, a key's row, and its order, as it gave them at its
+  // last commit (or, made inside the batch open now, as it was made): for
+  // the copy a view cut off keeps (keptThen), read inside
+  // Runtime.lastReads (no pull), a batch this node gave in the commit in
+  // flight undone around them (keysThen, rowThen, orderThen). A node that
+  // holds its rows gives its own; a source undoes its writes in the open
+  // batch (SourceNode); a node whose rows are its parents' gives its
+  // parents' then, for a key it held then (NONE: no row).
+  lastKeys(): Iterable<RowKey> {
+    return this.snapshot().keys()
+  }
+
+  lastRow(key: RowKey): unknown {
+    return this.hasRow(key) ? this.rowAt(key) : NONE
+  }
+
+  lastOrder(): readonly RowKey[] | null {
+    return this.currentOrder()
+  }
+
+  // The end of the constructor of a node whose rows are its parents': one
+  // made over a held node is held as it is made (above), and if a parent
+  // it reads its rows from is not held it keeps the rows it was made with.
+  protected keepMade(): void {
+    if (this.held && this.domain === null && rowsLive(this)) {
+      const o = this.currentOrder()
+      this.kept = { rows: this.snapshot() as Map<RowKey, unknown>, order: o === null ? null : o.slice() }
+    }
+  }
+
   // A node that can no longer be kept right throws here, so no view (in the
   // constructor above, for each parent) and no subscription (connect) is
   // made on it: a broken backed source (data 5, BACKING.md section 4, its
@@ -698,6 +740,12 @@ export abstract class DataNode<Out> {
         backedOf(p)?.nodeLeft(this) // data 5: a backed source's listener left
       }
     }
+    // A node whose rows are its parents' keeps them, as they were at its
+    // last commit, if a view still reads them: one below it (a mirror of
+    // it, a view cut off below it). (With none, no copy: a scope's end
+    // disposes the lowest first.)
+    if (this.children.length > 0 && this.domain === null && this.readsThrough() && rowsLive(this))
+      this.kept = keptThen(this)
     // every view whose rows come from this node is cut off (cutBelow), before
     // the links to it go: its functions are never called on rows that are gone
     this.runtime.cutHere(cutBelow(this))
@@ -774,10 +822,140 @@ export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
 
 const NO_NODES: DataNode<any>[] = []
 
+// ── the rows a view cut off keeps ────────────────────────────────────────────
+
+// What a held node whose rows are its parents' keeps (DataNode.kept).
+export interface Kept {
+  readonly rows: Map<RowKey, unknown>
+  readonly order: readonly RowKey[] | null
+}
+
+// No row (DataNode.lastRow, rowThen).
+export const NONE: unique symbol = Symbol('data.none')
+
+// Whether a parent n reads its rows from can still change them: one not
+// held, or held while it reads its own rows through one that can.
+function rowsLive(n: DataNode<any>): boolean {
+  const ps = n.parents
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i]
+    if (!n.takesRowsFrom(p)) continue
+    if (!p.held) return true
+    if (p.kept === null && p.readsThrough() && rowsLive(p)) return true
+  }
+  return false
+}
+
+// The copy n keeps as it is cut off: its keys, rows and order at its last
+// commit (the state its last batch told), or, made inside the batch open
+// now, as it was made. Inside an open batch a node holds its last commit's
+// state (it settles at the commit), but a source holds its writes (it
+// applies them as they come: SourceNode undoes them); while a commit
+// settles, a node that settled in it holds the new state (its batch is
+// undone: Runtime.batchHere), unless n gave a batch in it too.
+function keptThen(n: DataNode<any>): Kept {
+  return n.runtime.lastReads(n, () => {
+    const order = orderThen(n)
+    const rows = new Map<RowKey, unknown>()
+    for (const k of order ?? keysThen(n)) {
+      const r = rowThen(n, k)
+      rows.set(k, r === NONE ? undefined : r)
+    }
+    return { rows, order }
+  })
+}
+
+// each delta of a batch by its key, made once per batch
+const undoIndex = new WeakMap<CommitBatch<any>, Map<RowKey, RowDelta<any>>>()
+
+function deltaHere(n: DataNode<any>, key: RowKey): RowDelta<any> | undefined {
+  const b = n.runtime.batchHere(n)
+  if (b === null || b.rows.length === 0) return undefined
+  let ix = undoIndex.get(b)
+  if (ix === undefined) {
+    ix = new Map()
+    for (const d of b.rows) ix.set(d.key, d)
+    undoIndex.set(b, ix)
+  }
+  return ix.get(key)
+}
+
+// What n gave for key at its last commit (NONE: it had no such row).
+function rowThen(n: DataNode<any>, key: RowKey): unknown {
+  if (n.kept !== null) return n.kept.rows.has(key) ? n.kept.rows.get(key) : NONE
+  const d = deltaHere(n, key)
+  if (d !== undefined) return d.op === 'add' ? NONE : d.prev
+  return n.lastRow(key)
+}
+
+function keysThen(n: DataNode<any>): Iterable<RowKey> {
+  if (n.kept !== null) return n.kept.rows.keys()
+  const keys = n.lastKeys()
+  const b = n.runtime.batchHere(n)
+  if (b === null || b.rows.length === 0) return keys
+  const out = new Set(keys)
+  for (const d of b.rows) {
+    if (d.op === 'add') out.delete(d.key)
+    else if (d.op === 'remove') out.add(d.key)
+  }
+  return out
+}
+
+function orderThen(n: DataNode<any>): RowKey[] | null {
+  if (n.kept !== null) return n.kept.order === null ? null : n.kept.order.slice()
+  const o = n.lastOrder()
+  if (o === null) return null
+  const out = o.slice()
+  const b = n.runtime.batchHere(n)
+  const ds = b === null ? undefined : b.order
+  if (ds !== undefined)
+    // undo each order step, the last first
+    for (let i = ds.length - 1; i >= 0; i--) {
+      const d = ds[i]
+      if (d.op === 'orderInsert') out.splice(d.index, 1)
+      else if (d.op === 'orderRemove') out.splice(d.index, 0, d.key)
+      else {
+        out.splice(d.index, 1)
+        out.splice(d.from as number, 0, d.key)
+      }
+    }
+  return out
+}
+
+// What n's parent i gave then: as n was made, for a node made inside the
+// batch open now after a write above it (its birth); else at its last
+// commit.
+export function parentRowThen(n: DataNode<any>, i: number, key: RowKey): unknown {
+  const b = n.birth
+  if (b !== null) {
+    const rows = b[i].rows as Map<RowKey, unknown>
+    return rows.has(key) ? rows.get(key) : NONE
+  }
+  return rowThen(n.parents[i], key)
+}
+
+export function parentKeysThen(n: DataNode<any>, i: number): Iterable<RowKey> {
+  const b = n.birth
+  return b !== null ? (b[i].rows as Map<RowKey, unknown>).keys() : keysThen(n.parents[i])
+}
+
+export function parentOrderThen(n: DataNode<any>, i: number): readonly RowKey[] | null {
+  const b = n.birth
+  return b !== null ? b[i].order : orderThen(n.parents[i])
+}
+
 // Cut n off (cutBelow): held, out of each parent's children, told nothing
-// more. Its own children stay linked to it (it gives them nothing more).
-function holdOff(n: DataNode<any>): void {
+// more. Its own children stay linked to it (it gives them nothing more). A
+// node whose rows are its parents' keeps a copy of them first, if one is
+// not held (keptThen; `making`: n is being made over a held node, and its
+// constructor keeps them once it has made its first state, keepMade).
+function holdOff(n: DataNode<any>, making = false): void {
   n.held = true
+  // (made inside the batch open now after a write above it, its rows are
+  // its parents' as it was made: its birth, which no held parent holds; over
+  // a backed source a read of a view below a disposed one throws, textkeys.ts
+  // readable: no copy)
+  if (!making && n.domain === null && n.readsThrough() && (n.birth !== null || rowsLive(n))) n.kept = keptThen(n)
   n.birth = null // told nothing more: not even the commit it was made in
   for (const p of n.parents) {
     const i = p.children.indexOf(n)
@@ -1123,6 +1301,30 @@ export class SourceNode<T> extends DataNode<T> {
 
   rowAt(key: RowKey): T | undefined {
     return this.store.get(key)
+  }
+
+  // At the last commit (DataNode.lastKeys): the store holds the open
+  // batch's writes, so each pending change is undone (a remove gives its
+  // row back, an add takes it away, an update gives its prev).
+  lastKeys(): Iterable<RowKey> {
+    const keys = new Set<RowKey>()
+    this.store.each((k) => keys.add(k))
+    for (const d of this.pending.values()) {
+      if (d.op === 'add') keys.delete(d.key)
+      else if (d.op === 'remove') keys.add(d.key)
+    }
+    return keys
+  }
+
+  lastRow(key: RowKey): unknown {
+    const d = this.pending.get(key)
+    if (d !== undefined) return d.op === 'add' ? NONE : d.prev
+    return this.store.has(key) ? this.store.get(key) : NONE
+  }
+
+  lastOrder(): readonly RowKey[] | null {
+    const o = this.currentOrder() // materializes a virtual order, and its pre-batch order with it
+    return this.preBatchOrder ?? o
   }
 
   // The row's version: the one its last versioned write named, or undefined

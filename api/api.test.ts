@@ -2976,6 +2976,155 @@ test('a mirror pointed at a disposed node is not cut off: until it is moved it r
   same(below[value], { b: { n: 5 }, c: { n: 7 }, d: { n: 9 } })
 })
 
+// A view cut off keeps its last state. A view whose rows are its parents'
+// (between, an order, a set operator, tap, values) holds no rows of its
+// own: it read them through its parents, and so went on giving rows that
+// changed after it was cut off (a set operator's other operand is live),
+// or rows a source had removed (read through a disposed order to its live
+// parent, where the order's keys still named them). Now such a view keeps
+// a copy of the rows it had at its last commit, and a disposed one keeps
+// its own while a view below it still reads it.
+test("a view cut off whose rows are its parents' keeps them as they were: a set operator with one operand disposed and the other live, and an order, a between, a tap and values below a disposed order, outside a batch and in one after a write", () => {
+  const fails: string[] = []
+  for (const inBatch of [false, true]) {
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
+    const L = S.map((r: any) => ({ n: r.n * 10 })) // live operand, rows of its own
+    const F = S.filter((r: any) => r.n > 4) // disposed
+    const U = F.union(L) // a, from L; b and c, from F
+    const I = L.intersect(F) // b and c, from L
+    const Z = S.az('n') // disposed: its rows are S's
+    const T = Z.limit(2)
+    const B = Z.between('n', [0, 6])
+    const P = Z.tap(() => {})
+    const V = Z.values()
+    const W = S.za('n').limit(1) // live, its rows S's: c only
+    const M = S.map((r: any) => ({ n: r.n * 10 })) // disposed
+    const U2 = W.union(M) // c from W; a and b from M, which W does not hold
+    const views: Record<string, any> = { U, I, T, B, P, V, U2 }
+    const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.stringify([h[value], h[node].currentOrder()])]))
+    const was = read()
+    const told: unknown[] = []
+    for (const h of Object.values(views)) h.sink({ init() {}, apply: (b: unknown) => void told.push(b) })
+    const cut = () => {
+      F.dispose()
+      Z.dispose()
+      M.dispose()
+    }
+    if (inBatch)
+      rt.batch(() => {
+        S.get('a').set('n', 2) // before the dispose, in the batch: not in the last state
+        S.get('b').remove()
+        cut()
+        const now = read()
+        for (const k in was) if (now[k] !== was[k]) fails.push(`in the batch, ${k}: ${now[k]}, not ${was[k]}`)
+      })
+    else cut()
+    S.get('a').set('n', 3)
+    S.get('c').remove()
+    S.set('d', { n: 0 })
+    const now = read()
+    for (const k in was) if (now[k] !== was[k]) fails.push(`${inBatch ? 'after the batch' : 'after the writes'}, ${k}: ${now[k]}, not ${was[k]}`)
+    if (told.length !== 0) fails.push(`told ${told.length} batches`)
+    if (!Object.values(views).every((h) => h[node].held)) fails.push('not every view is held')
+  }
+  same(fails, [])
+})
+
+test("a mirror moved in a batch to a view disposed in that batch reads its last state at the commit; a view made in a batch and cut off in it keeps the rows it was made with; one made over a disposed view and a live one keeps its first state; an order data stops (clause 4) leaves a view below it its last state", () => {
+  const fails: string[] = []
+  const part = (name: string, f: () => void) => {
+    try {
+      f()
+    } catch (e: any) {
+      fails.push(`${name}: ${(e.errors?.[0] ?? e).message.split('\n')[0]}`)
+    }
+  }
+  part('a mirror moved to a view disposed in the batch', () => {
+    // a mirror moved to an order that is disposed in the same batch, after
+    // a source write the order never took: its commit reads the order's
+    // last state, and a filter below it is never given a row that is gone
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+    const Z = S.az('n')
+    const M = S.filter((r: any) => r.n < 100).mirror()
+    const below = M.filter((r: any) => r.n > 0)
+    rt.batch(() => {
+      M.set(Z)
+      S.get('a').remove()
+      Z.dispose()
+    })
+    same(M[value], [{ n: 1 }, { n: 5 }])
+    same(below[value], { a: { n: 1 }, b: { n: 5 } })
+  })
+  part('made in a batch and cut off in it', () => {
+    // made in a batch after a write above it, and cut off in that batch
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+    const F = S.filter((r: any) => r.n > 0)
+    let B: any
+    rt.batch(() => {
+      S.get('a').set('n', 2)
+      B = F.between('n', [0, 100])
+      same(B[value], { a: { n: 2 }, b: { n: 5 } })
+      S.get('a').set('n', 4)
+      F.dispose()
+      same(B[value], { a: { n: 2 }, b: { n: 5 } }, 'in the batch: the rows it was made with')
+    })
+    same(B[value], { a: { n: 2 }, b: { n: 5 } }, 'after it')
+    S.get('b').set('n', 6)
+    same(B[value], { a: { n: 2 }, b: { n: 5 } })
+  })
+  part('a tap made in a batch and cut off in it', () => {
+    // its rows and its order, as it was made
+    const rt = new Runtime()
+    const A = $([{ n: 3 }, { n: 1 }, { n: 2 }], { runtime: rt })
+    const Z = A.az('n')
+    let P: any
+    rt.batch(() => {
+      A.insert({ n: 0 }, 0)
+      P = Z.tap(() => {})
+      same([P[value], P[node].currentOrder()], [[{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }], [3, 1, 2, 0]])
+      A.insert({ n: -1 })
+      Z.dispose()
+    })
+    same([P[value], P[node].currentOrder()], [[{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }], [3, 1, 2, 0]])
+  })
+  part('made over a disposed view and a live one', () => {
+    // made over a disposed view and a live one: held as it is made, it keeps its first state
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+    const F = S.filter((r: any) => r.n > 4)
+    const L = S.map((r: any) => ({ n: r.n * 10 }))
+    F.dispose()
+    const U = F.union(L)
+    same(U[value], { b: { n: 5 }, a: { n: 10 } })
+    S.get('a').set('n', 2)
+    S.set('c', { n: 7 })
+    same(U[value], { b: { n: 5 }, a: { n: 10 } })
+  })
+  part('below a sort data stops', () => {
+    // data stops a sort whose comparator throws, in a commit that also
+    // changed a row of its window: the view below it keeps the row as it
+    // was before that commit, its last state
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
+    let boom = false
+    const Z = S.az((x: any, y: any) => {
+      if (boom) throw new Error('boom')
+      return x.n - y.n
+    })
+    const T = Z.limit(2)
+    same(T[value], [{ n: 1 }, { n: 5 }])
+    boom = true
+    assert.throws(() => S.get('a').set('n', 3), (e: any) => /az view threw/.test(e.errors[0].message))
+    same(T[value], [{ n: 1 }, { n: 5 }])
+    S.get('b').set('n', 6)
+    same(T[value], [{ n: 1 }, { n: 5 }])
+  })
+  same(fails, [])
+})
+
 test('data 5: a view over a backed source cut off below a disposed view is no longer a listener: the source listens for the fields of the views left (listen() counted), and the view\'s function is never called again', () => {
   const rt = new Runtime()
   const b = new RefBacking({ rows: { a: { n: 1, v: 1 }, b: { n: 5, v: 2 } } })

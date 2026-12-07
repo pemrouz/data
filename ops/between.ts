@@ -33,7 +33,7 @@
 // any kernel change.
 
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, SourceNode } from '../kernel/node.ts'
+import { DataNode, NONE, SourceNode, parentKeysThen, parentRowThen } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { defineOperator } from './registry.ts'
 import { MembershipView } from './membership.ts'
@@ -110,6 +110,22 @@ export class BetweenNode<T> extends DataNode<T> {
     this.sortedDirty = true // built lazily by the first bounds walk
     this.loIdx = undefined
     this.hiIdx = undefined
+    this.keepMade()
+  }
+
+  // Its rows are its parent's (DataNode.readsThrough): cut off while they
+  // can change, it keeps a copy (DataNode.kept).
+  readsThrough(): boolean {
+    return true
+  }
+
+  lastKeys(): Iterable<RowKey> {
+    return this.view.membersThen(() => parentKeysThen(this, 0))
+  }
+
+  lastRow(key: RowKey): unknown {
+    if (!this.view.hasThen(key, (k) => parentRowThen(this, 0, k) !== NONE)) return NONE
+    return parentRowThen(this, 0, key)
   }
 
   // ── public surface ──────────────────────────────────────────────────────────
@@ -150,6 +166,7 @@ export class BetweenNode<T> extends DataNode<T> {
       }
       return m
     }
+    if (this.kept !== null) return new Map(this.kept.rows) as Map<RowKey, T>
     const m = new Map<RowKey, T>()
     const p = this.parents[0]
     this.view.eachKey((k) => m.set(k, p.rowAt(k) as T))
@@ -158,22 +175,29 @@ export class BetweenNode<T> extends DataNode<T> {
 
   hasRow(key: RowKey): boolean {
     if (this.pulls) return super.hasRow(key)
+    if (this.kept !== null) return this.kept.rows.has(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
     if (this.pulls) return super.rowAt(key)
+    if (this.kept !== null) return this.kept.rows.get(key) as T | undefined
     return this.view.has(key) ? this.parents[0].rowAt(key) : undefined
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
     if (this.pulls) return super.each(fn)
+    if (this.kept !== null) {
+      for (const [k, row] of this.kept.rows) fn(k, row as T)
+      return
+    }
     const p = this.parents[0]
     this.view.eachKey((k) => fn(k, p.rowAt(k) as T))
   }
 
   rowCount(): number {
     if (this.pulls) return super.rowCount()
+    if (this.kept !== null) return this.kept.rows.size
     return this.view.memberCount()
   }
 

@@ -18,7 +18,7 @@
 // stable, membership changes are honest add/remove, order is its own channel.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, setOwn, type SubscriptionHandle } from '../kernel/node.ts'
+import { DataNode, parentKeysThen, parentOrderThen, parentRowThen, setOwn, type SubscriptionHandle } from '../kernel/node.ts'
 import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { ScalarNode, fieldOf } from './aggregate.ts'
@@ -2491,13 +2491,34 @@ export class TapNode<T> extends DataNode<T> {
       fn() // v2 TapBareValue fired on the construction XU0
       this.connect({ wantsOrder: false, origin: null, apply: () => fn() })
     }
+    this.keepMade()
+  }
+
+  // Its rows and order are its parent's (DataNode.readsThrough): cut off
+  // while they can change, it keeps a copy (DataNode.kept).
+  readsThrough(): boolean {
+    return true
+  }
+
+  lastKeys(): Iterable<RowKey> {
+    return parentKeysThen(this, 0)
+  }
+
+  lastRow(key: RowKey): unknown {
+    return parentRowThen(this, 0, key)
+  }
+
+  lastOrder(): readonly RowKey[] | null {
+    return parentOrderThen(this, 0)
   }
 
   snapshot(): Map<RowKey, T> {
+    if (this.kept !== null) return new Map(this.kept.rows) as Map<RowKey, T>
     return this.parents[0].snapshot()
   }
 
   currentOrder(): readonly RowKey[] | null {
+    if (this.kept !== null) return this.kept.order
     return this.parents[0].currentOrder()
   }
 
@@ -2660,9 +2681,30 @@ export class KeysNode<T> extends DataNode<string> {
 export class ValuesNode<T> extends DataNode<T> {
   constructor(runtime: Runtime, parent: DataNode<T>) {
     super(runtime, 'operator', 'values', [parent])
+    this.keepMade()
+  }
+
+  // Its rows are its parent's (DataNode.readsThrough): cut off while they
+  // can change, it keeps a copy (DataNode.kept).
+  readsThrough(): boolean {
+    return true
+  }
+
+  lastKeys(): Iterable<RowKey> {
+    return parentKeysThen(this, 0)
+  }
+
+  lastRow(key: RowKey): unknown {
+    return parentRowThen(this, 0, key)
+  }
+
+  // unordered (the order channel is not forwarded)
+  lastOrder(): readonly RowKey[] | null {
+    return null
   }
 
   snapshot(): Map<RowKey, T> {
+    if (this.kept !== null) return new Map(this.kept.rows) as Map<RowKey, T>
     return this.parents[0].snapshot()
   }
 
