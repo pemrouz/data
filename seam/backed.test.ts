@@ -518,6 +518,46 @@ test('backed: a view whose parents are on two runtimes throws when it is made', 
   assert.doesNotThrow(() => P.union(local))
 })
 
+test('backed: a row number given to another key after its remove was told shows the new key, never the old one (B6)', () => {
+  // Places freed and given again (fero's slice 3): a number goes to another
+  // key only in a take after the one that told data of its remove, and that
+  // add's notice says there was no row before. data's key cache by number
+  // must then read the number's key again.
+  const b = new RefBacking({ reuse: true })
+  const h = backed(b)
+  b.take()
+  const seen = record(h)
+  b.set('x', { v: 1 })
+  b.set('y', { v: 2 })
+  b.take()
+  const xNum = b.numOf('x')
+  b.remove('x')
+  b.set('w', { v: 3 }) // in the take that tells x's remove: not x's number
+  b.take()
+  assert.notStrictEqual(b.numOf('w'), xNum)
+  b.set('z', { v: 4 }) // a later take: z takes x's number
+  b.take()
+  assert.strictEqual(b.numOf('z'), xNum)
+  assert.strictEqual(b.keyOf(xNum), 'z')
+  assert.deepStrictEqual(seen.batches, [
+    [{ op: 'add', key: 'x', row: { v: 1 } }, { op: 'add', key: 'y', row: { v: 2 } }],
+    [{ op: 'remove', key: 'x', prev: { v: 1 } }, { op: 'add', key: 'w', row: { v: 3 } }],
+    [{ op: 'add', key: 'z', row: { v: 4 } }],
+  ])
+  assert.deepStrictEqual(h[value], { y: { v: 2 }, w: { v: 3 }, z: { v: 4 } })
+  assert.strictEqual(h.x[value], undefined)
+  // the number's next changes are z's
+  b.write('z', ['v'], 5)
+  b.take()
+  assert.deepStrictEqual(seen.batches[3], [{ op: 'update', key: 'z', row: { v: 5 }, prev: { v: 4 }, path: [] }])
+  // x comes back: a number of its own
+  b.set('x', { v: 6 })
+  b.take()
+  assert.notStrictEqual(b.numOf('x'), xNum)
+  assert.deepStrictEqual(seen.batches[4], [{ op: 'add', key: 'x', row: { v: 6 } }])
+  assert.deepStrictEqual(h[value], { y: { v: 2 }, w: { v: 3 }, z: { v: 5 }, x: { v: 6 } })
+})
+
 // ── broken promises, told by hand ────────────────────────────────────────────
 
 // A backing that keeps the Teller and answers reads from a fixed table.

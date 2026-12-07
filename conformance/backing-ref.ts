@@ -21,8 +21,12 @@
 // - B5. listen(on, fields) switches at the next take. The take that turns
 //   listening on sends read-again items instead of notices: one per row
 //   its window changed, with the row as of the take before.
-// - B6. A row number keeps its key: a removed row keeps its number and key,
-//   and the same key coming back gets the same number (fero's slice 1).
+// - B6. A row number keeps its key while data may hold it: by default a
+//   removed row keeps its number and key, and the same key coming back
+//   gets the same number (fero's slice 1). With { reuse: true } a number
+//   whose remove a take has told goes to the next new key, as places freed
+//   in fero's slice 3 do, but never in the take that told the remove
+//   (ROWSTORE part 6): that add's notice says there was no row before.
 // - B7. While nothing listens, notices are lean: flags, number and version
 //   only, no bytes and no row before.
 //
@@ -66,6 +70,9 @@ export interface RefBackingOpts {
   // the read slot, instead of plain Uint8Arrays: a Buffer's slice() is a
   // view that shares memory, where a Uint8Array's is a copy
   readonly nodeBuffers?: boolean
+  // give a removed row's number to a new key, once a take has told the
+  // remove (B6 with places freed, fero's slice 3)
+  readonly reuse?: boolean
 }
 
 // One record of the open window.
@@ -99,6 +106,10 @@ export class RefBacking implements RowBacking {
   private arrivals = 0
   private readonly keyNum = new Map<string, number>()
   private readonly numKey: (string | undefined)[] = []
+  private readonly reuse: boolean
+  // numbers whose remove a take has told, in that order: a new key takes
+  // the first (reuse only)
+  private readonly freed = new Set<number>()
   // the live rows (the open window applied) and the taken rows (reads)
   private readonly live: (Uint8Array | null | undefined)[] = []
   private readonly liveVer: number[] = []
@@ -122,6 +133,7 @@ export class RefBacking implements RowBacking {
     const n = opts.numbering ?? 'arrival'
     this.rand = n === 'arrival' ? null : new Rand(n.seed)
     this.alloc = opts.nodeBuffers === true ? (size) => Buffer.alloc(size) : (size) => new Uint8Array(size)
+    this.reuse = opts.reuse === true
     this.takeBuf = this.alloc(256)
     this.readBuf = this.alloc(256)
     if (opts.rows) {
@@ -198,14 +210,25 @@ export class RefBacking implements RowBacking {
 
   private record(num: number, type: 0 | 1 | 2, same: boolean, out: boolean, ver: number | undefined, after: Uint8Array | null): void {
     const v = ver ?? this.nextVersion++
+    if (after !== null) this.freed.delete(num) // its own key came back: the number stays its
     this.live[num] = after
     this.liveVer[num] = after === null ? NaN : v
     this.window.push({ num, type, same, out, ver: v, after })
   }
 
-  // A new key's number, by the numbering policy.
+  // A new key's number: a freed one first (reuse), else by the numbering
+  // policy.
   private give(key: string): number {
     let n: number
+    if (this.freed.size > 0) {
+      n = this.freed.values().next().value as number
+      this.freed.delete(n)
+      const old = this.numKey[n]
+      if (old !== undefined) this.keyNum.delete(old) // the old key, if it comes back, gets a new number
+      this.keyNum.set(key, n)
+      this.numKey[n] = key
+      return n
+    }
     if (this.rand === null) n = this.arrivals
     else {
       const i = this.arrivals % BLOCK
@@ -280,6 +303,8 @@ export class RefBacking implements RowBacking {
       this.taken[num] = this.live[num] ?? null
       this.takenVer[num] = this.liveVer[num]
       this.takenSize += (has ? 1 : 0) - (had ? 1 : 0)
+      // B6: a number freed by this take goes to another key only in a later one
+      if (this.reuse && !has) this.freed.add(num)
     }
 
     if (this.teller !== null && kind !== 'none') {
