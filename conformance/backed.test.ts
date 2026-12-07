@@ -41,7 +41,8 @@
 //   key order aside, and a field holding undefined the same as no field.
 //
 // Run shapes, by seed: (1) backed() binds to an empty backing, and its first
-// take, which turns listening on (B5), has nothing in its window; (2) the
+// take, made after its first listeners, turns listening on (B5) with
+// nothing in its window, so every take after it is told in notices; (2) the
 // first take after backed() is a read-again take with rows in it; (3) the
 // backing runs one to four takes before backed() binds (listening comes on
 // mid-run), and the first take after it is a read-again take with rows in
@@ -154,7 +155,7 @@ type Write =
 // equal content that the compare let pass; it has no minimum.
 const hit = {
   add: 0, sameWhole: 0, sameField: 0, nothingRemoved: 0, absentRemove: 0, onPrimitive: 0,
-  twoOnOneRow: 0, threeOnOneRow: 0, toldSame: 0, toldOut: 0, againFirst: 0, againRows: 0, oneSided: 0,
+  twoOnOneRow: 0, threeOnOneRow: 0, toldSame: 0, toldOut: 0, againFirst: 0, noticesEmpty: 0, againRows: 0, oneSided: 0,
   mixed: 0, mixedAgain: 0,
 }
 
@@ -224,10 +225,6 @@ class World {
   bind(): void {
     this.B = backed(this.counting)
     for (const [k, v] of this.model) this.told.set(k, v)
-    if (this.shape === 'empty') {
-      const report = this.b.take() // the take that turns listening on (B5)
-      assert.strictEqual(report.kind, 'none')
-    }
   }
   set(key: string, v: unknown, insert = false): void {
     const ver = this.ver++
@@ -551,6 +548,9 @@ function c2(overflowOf: (seed: number) => number): void {
     conform(views[0][node])
     conform(views[1][node])
     conformScalar(views[2][node])
+    // shape (1): after the first listeners, the take that turns listening
+    // on (B5), with nothing in its window
+    if (shape === 'empty') assert.strictEqual(w.b.take().kind, 'none')
     for (let t = 0; t < TAKES; t++) {
       at = `seed ${seed} (${shape}) take ${t}`
       pc.length = 0
@@ -565,6 +565,10 @@ function c2(overflowOf: (seed: number) => number): void {
       if (first) {
         assert.ok(report.kind === 'again' && report.items > 0, `${at}: the first take after bind is a read-again take with rows (it was ${report.kind}, ${report.items} items)`)
         hit.againFirst++
+      } else if (shape === 'empty' && report.kind !== 'none') {
+        // shape (1) is told in notices from its first take on
+        assert.strictEqual(report.kind, 'notices', `${at}: shape (1) told a take as ${report.kind}`)
+        hit.noticesEmpty++
       }
       if (report.kind === 'again') hit.againRows += report.items
       else if (report.again > 0) {
@@ -592,6 +596,8 @@ test(`C2: a backed source over the reference backing reads and tells as a plain 
     assert.ok(hit[k] >= want[k], `the writes hit ${k} only ${hit[k]} times (want ${want[k]}): ${JSON.stringify(hit)}`)
   // every seed of the second and third shapes began with a read-again take with rows
   assert.strictEqual(hit.againFirst, SEEDS - Math.floor(SEEDS / 3)) // seed % 3 is 1 or 2
+  // and every take with rows of the first shape was told in notices
+  assert.ok(hit.noticesEmpty >= (Math.floor(SEEDS / 3) * TAKES) / 2, `shape (1)'s takes told in notices: ${hit.noticesEmpty}`)
   assert.strictEqual(hit.mixed, 0, 'no overflow')
 })
 
@@ -610,12 +616,12 @@ test(`C2 with overflow: some rows of every first, second or third take come as r
 test('C2 by hand: a field write on a primitive row, then its remove, is a whole-row update', () => {
   const b = new RefBacking({ rows: { n: 5, s: 'p' } })
   const B = backed(b)
-  b.take()
   const seen: unknown[] = []
   B.sink({ apply: (bt: any) => seen.push(...bt.rows.map((d: any) => ({ op: d.op, key: d.key, row: d.row, prev: d.prev }))) })
+  assert.strictEqual(b.take().kind, 'none') // after the first listener: it turns listening on (B5)
   b.write('n', ['a'], 1) // pathCopy makes the primitive row an object
   b.remove('n', ['a'])
-  b.take()
+  assert.strictEqual(b.take().kind, 'notices') // two notices of one row, merged
   assert.deepStrictEqual(seen, [{ op: 'update', key: 'n', row: {}, prev: 5 }])
   assert.deepStrictEqual(B.n[value], {})
   B.dispose()
@@ -624,15 +630,16 @@ test('C2 by hand: a field write on a primitive row, then its remove, is a whole-
 test('C2 by hand: a read after a take shows the take; a read between takes does not show the open window', () => {
   const b = new RefBacking()
   const B = backed(b)
+  B.sink({ apply: () => {} }) // a listener: the takes are told, the first read again (B5)
   b.set('a', { v: 1 })
   assert.strictEqual(B.a[value], undefined)
-  b.take()
+  assert.strictEqual(b.take().kind, 'again')
   assert.deepStrictEqual(B.a[value], { v: 1 })
   b.write('a', ['v'], 2)
   b.set('c', 3)
   assert.deepStrictEqual(B[value], { a: { v: 1 } })
   assert.strictEqual(versionOf(B, 'c'), undefined)
-  b.take()
+  assert.strictEqual(b.take().kind, 'notices')
   assert.deepStrictEqual(B[value], { a: { v: 2 }, c: 3 })
   B.dispose()
 })
@@ -644,17 +651,17 @@ test('C2 by hand: a change record\'s row read after end() throws; a public sink 
   // as it passes them out: they stay readable, and frozen, after the take.
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 5, w: [1] } } })
   const B = backed(b)
-  b.take()
   const inner: any[] = []
   B[node].connect({ wantsOrder: false, origin: null, apply: (bt: any) => inner.push(...bt.rows) })
   const kept: any[] = []
   B.sink({ apply: (bt: any) => kept.push(...bt.rows) })
+  assert.strictEqual(b.take().kind, 'none') // after the first listener: it turns listening on (B5)
   // one take with an update, an add and a remove; nothing reads a row or a
   // row before while the commit runs but the consumers
   b.write('a', ['v'], 2)
   b.set('c', { v: 3, w: [2] })
   b.remove('b')
-  b.take()
+  assert.strictEqual(b.take().kind, 'notices')
   assert.strictEqual(inner.length, 3)
   for (const d of inner) {
     if (d.op !== 'remove') assert.throws(() => d.row, /after its take ended/)

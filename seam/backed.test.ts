@@ -53,6 +53,9 @@ afterEach(() => {
 // A backing bound to data, with rows already taken. Nothing listens yet:
 // the first take after a listener comes is the read-again take (B5), unless
 // an empty take comes between (switch(), below).
+// (Its empty take comes before any listener, so it turns nothing on: a
+// test whose takes are to be told in full calls switched(b) after its
+// first listener.)
 function setup(rows: Record<string, unknown> = {}): { b: RefBacking; h: any } {
   const b = new RefBacking({ rows })
   const h = backed(b)
@@ -61,7 +64,7 @@ function setup(rows: Record<string, unknown> = {}): { b: RefBacking; h: any } {
 }
 
 // After the first listener: an empty take turns listening on (B5), so the
-// takes after it are told in full.
+// takes after it are told in full (in notices, not read-again items).
 function switched(b: RefBacking): void {
   assert.strictEqual(b.take().kind, 'none')
   assert.strictEqual(b.listening.lastTake, true)
@@ -201,11 +204,12 @@ test('backed: a take is one commit, merged by data\'s rules; whole-row updates; 
 test('backed: a primitive set back to its value in one take makes no delta (clause 8)', () => {
   const { b, h } = setup({ p: 1, o: { v: 1 } })
   const { batches } = record(h)
+  switched(b) // the takes below are told in notices: their merge is checked
   b.set('p', 2)
   b.set('p', 1)
   b.remove('p') // and remove then add of an equal primitive: no phantom either
   b.set('p', 1)
-  b.take()
+  assert.strictEqual(b.take().kind, 'notices')
   assert.deepStrictEqual(batches, [])
   // an object row read from bytes is never Object.is another: a whole-row update
   b.write('o', ['v'], 2)
@@ -221,8 +225,9 @@ test('backed: a change record makes its row once, shared by the commit\'s listen
   // the change records themselves, as an operator inside data meets them
   const inner: any[] = []
   h[node].connect({ wantsOrder: false, origin: null, apply: (bt: any) => inner.push(bt) })
+  switched(b)
   b.write('a', ['v'], 2)
-  b.take()
+  assert.strictEqual(b.take().kind, 'notices')
   const [d1] = one.raw[0].rows
   const [d2] = two.raw[0].rows
   assert.strictEqual(d1, d2)
@@ -301,6 +306,7 @@ test('backed: operators and sinks over a backed source keep their contract (conf
   conform(groups[node])
   conformScalar(total[node])
   conform(sorted[node])
+  switched(b) // every take below is told in notices
   for (let i = 0; i < 30; i++) {
     const k = 'k' + (i % 7)
     if (i % 5 === 4) b.remove(k)
@@ -345,8 +351,12 @@ test('backed: a sink attached while a take is told waits for its commit (clause 
     listen: (on, f) => ref.listen(on, f),
   }
   const h = backed(wrapped)
+  // a first listener, so the take the sink attaches in is told in full: a
+  // lean take commits no change, and the check below would hold whatever
+  // the attach did
+  h.sink({ apply: () => {} })
   ref.set('b', 2)
-  ref.take() // the switch take
+  assert.strictEqual(ref.take().kind, 'again') // the take that turns listening on (B5)
   const inits: unknown[] = []
   const applied: unknown[] = []
   ref.set('a', 10)
@@ -356,7 +366,7 @@ test('backed: a sink attached while a take is told waits for its commit (clause 
       init: (m: Map<string, unknown>) => inits.push(Object.fromEntries(m)),
       apply: (bt: any) => applied.push(bt.rows.map((d: any) => d.key)),
     })
-  ref.take()
+  assert.strictEqual(ref.take().kind, 'notices')
   assert.deepStrictEqual(inits, [{ a: 10, b: 2, c: 30 }]) // the settled state, after the whole take
   assert.deepStrictEqual(applied, []) // the take's own deltas are not delivered again
   ref.set('a', 11)
@@ -417,8 +427,9 @@ test('backed: data sets a read slot\'s key before find(), which leaves the key i
   }
   const h = backed(wrapped)
   ref.take()
+  h.sink({ apply: () => {} }) // a listener: the next take reads its rows again (B5)
   ref.set('c', 3)
-  ref.take() // a read-again take: read() fills the slot with c's key
+  assert.strictEqual(ref.take().kind, 'again') // read() fills the slot with c's key
   assert.deepStrictEqual(h.a[value], { v: 1 })
   assert.deepStrictEqual(h.b[value], { v: 2 })
   assert.strictEqual(versionOf(h, 'a'), versionOf(h, 'a'))
@@ -570,15 +581,15 @@ test('backed: a row number given to another key after its remove was told shows 
   // must then read the number's key again.
   const b = new RefBacking({ reuse: true })
   const h = backed(b)
-  b.take()
   const seen = record(h)
+  switched(b) // x's remove is told in a notice
   b.set('x', { v: 1 })
   b.set('y', { v: 2 })
   b.take()
   const xNum = b.numOf('x')
   b.remove('x')
   b.set('w', { v: 3 }) // in the take that tells x's remove: not x's number
-  b.take()
+  assert.strictEqual(b.take().kind, 'notices')
   assert.notStrictEqual(b.numOf('w'), xNum)
   b.set('z', { v: 4 }) // a later take: z takes x's number
   b.take()
@@ -1149,8 +1160,9 @@ test('backed: a broken promise throws, names it, breaks the source, and leaves t
     // and another backed source on the runtime still takes
     const other = setup({ a: 1 })
     const seen = record(other.h)
+    switched(other.b)
     other.b.set('a', 2)
-    other.b.take()
+    assert.strictEqual(other.b.take().kind, 'notices')
     assert.deepStrictEqual(seen.batches, [[{ op: 'update', key: 'a', row: 2, prev: 1, path: [] }]])
   }
   type Case = [RegExp, (c: ReturnType<typeof handTold>) => void]
@@ -1374,7 +1386,6 @@ test('backed: a begin told from inside the take\'s own commit is refused, and th
     pass: (o, v) => b.pass(o, v),
     listen: (on, f) => b.listen(on, f),
   })
-  b.take()
   const seen: string[] = []
   B.sink({
     apply: () => {
@@ -1389,8 +1400,9 @@ test('backed: a begin told from inside the take\'s own commit is refused, and th
   B.sink({ apply: (bt: any) => seen.push('second sink: ' + JSON.stringify(bt.rows.map((d: any) => [d.op, d.key, d.row, d.prev]))) })
   const view = B.map((r: any) => r.v * 10)
   const viewSeen = record(view)
+  switched(b)
   b.write('a', ['v'], 2)
-  b.take() // end() returns: the sink caught its error, and the commit completed
+  assert.strictEqual(b.take().kind, 'notices') // end() returns: the sink caught its error, and the commit completed
   assert.strictEqual(seen.length, 2)
   assert.match(seen[0], /^begin refused: data: the backing broke B2.*inside a data call.*inside the commit of the take before/)
   assert.strictEqual(seen[1], 'second sink: [["update","a",{"v":2},{"v":1}]]')
@@ -1562,9 +1574,17 @@ test('backed: the notice flags are SHAPES 10.6 field 1, by their literal numbers
 test('backed: a disposed backed source ignores later takes', () => {
   const { b, h } = setup({ a: 1 })
   const { batches } = record(h)
-  h.dispose()
+  switched(b)
   b.set('a', 2)
   b.take()
-  assert.deepStrictEqual(batches, [])
-  assert.strictEqual(h.a[value], 2) // reads still go to the backing
+  assert.deepStrictEqual(batches, [[{ op: 'update', key: 'a', row: 2, prev: 1, path: [] }]])
+  h.dispose()
+  // its dispose says listen(false); a backing need not go lean (B7), and
+  // this one tells the next take in full (read again: listening went off
+  // and on in its window, B5): data ignores it all the same
+  b.listen(true, null)
+  b.set('a', 3)
+  assert.strictEqual(b.take().kind, 'again')
+  assert.strictEqual(batches.length, 1)
+  assert.strictEqual(h.a[value], 3) // reads still go to the backing
 })
