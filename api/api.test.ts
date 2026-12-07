@@ -1693,6 +1693,8 @@ test('a flush that ends at the cascade cap keeps the births of views made in its
       if (stop) return
       rt.batch(() => {
         i++
+        v?.dispose() // only the last batch's views stay
+        f?.dispose()
         s.set('k' + i, { n: i }) // a write above: the views made next keep a birth
         f = s.filter(() => true)
         conform(f[node])
