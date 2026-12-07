@@ -672,7 +672,9 @@ test('data 5: a view over a broken backed source is told nothing more from any p
 // own output, from its first state on, is checked for legality and replayed
 // against its state (clause 8). Its read is then checked against the same
 // view made over a source told the same writes in a batch, after that batch
-// and after a commit more. limit() and reverse() follow the order their rows
+// and after a commit more. Views are made over the source, or over a view
+// made before the batch (a write to the source is a write above them, two
+// levels up), and one has a scalar view as its second parent. limit() and reverse() follow the order their rows
 // came in, and length(fn) keeps a bucket that empties, so these differ for a
 // view made in the batch: they are checked by their output only.
 type KRow = { n: number }
@@ -691,6 +693,15 @@ const kViews: [string, (h: any, c: any) => any, boolean?][] = [
   ['to', (h) => h.to((o: object) => Object.keys(o).length)],
   ['filter', (h) => h.filter((r: KRow) => r.n > 2)],
   ['filter with a dependency', (h, c) => h.filter((r: KRow) => r.n > 2, c)],
+  [
+    // a second parent that is a scalar view, its value changed by the
+    // writes before and after the making
+    'filter with a scalar dependency',
+    (h) => {
+      const tot = h.sum('n')
+      return h.filter((r: KRow) => r.n * 4 > tot[value], tot)
+    },
+  ],
   ['map', (h) => h.map((r: KRow) => ({ m: r.n * 2 }))],
   ['az', (h) => h.az('n')],
   ['za, a window of 2', (h) => h.za('n', 2)],
@@ -709,7 +720,9 @@ const kViews: [string, (h: any, c: any) => any, boolean?][] = [
   ['az, then limit(2)', (h) => h.az('n').limit(2), true],
   ['az, then reverse()', (h) => h.az('n').reverse(), true],
 ]
-const kShapes: [string, () => any, (h: any, c: any) => void, (h: any, c: any) => void][] = [
+// A shape's fifth element, when there is one, makes the view each view is
+// made over, from the source, before the batch: the writes go to the source.
+const kShapes: [string, () => any, (h: any, c: any) => void, (h: any, c: any) => void, ((h: any) => any)?][] = [
   [
     'keyed rows',
     () => $({ a: { n: 1 }, b: { n: 2 }, e: { n: 5 } }),
@@ -765,20 +778,38 @@ const kShapes: [string, () => any, (h: any, c: any) => void, (h: any, c: any) =>
     },
   ],
   ['keyed rows, the view made before any write', () => $({ a: { n: 1 }, b: { n: 2 } }), () => {}, (h) => h.get('a').set('n', 6)],
+  [
+    'keyed rows, each view made over a filter made before the batch',
+    () => $({ a: { n: 1 }, b: { n: 2 }, e: { n: 5 }, f: { n: 6 } }),
+    (h) => {
+      h.get('a').set('n', 10)
+      h.set('c', { n: 3 })
+      h.get('b').remove()
+      h.get('f').set('n', 7) // out of the filter
+    },
+    (h) => {
+      h.set('d', { n: 4 })
+      h.get('a').set('n', 11)
+      h.get('c').remove()
+      h.get('f').set('n', 8) // back in
+    },
+    (h) => h.filter((r: KRow) => r.n !== 7),
+  ],
 ]
 
 test('a view made inside an open batch applies that batch once: its first state has the writes made before it, its commit the rest (a plain source)', () => {
   const plain = (v: any) => JSON.parse(JSON.stringify(v[value] ?? null))
   const bad: string[] = []
-  for (const [shape, make, before, after] of kShapes)
+  for (const [shape, make, before, after, over] of kShapes)
     for (const [name, view, byOutputOnly] of kViews) {
       const h = make()
       const c = $({ k: 2, t: 2 })
+      const base = over === undefined ? h : over(h)
       let v: any
       try {
         batch(() => {
           before(h, c)
-          v = view(h, c)
+          v = view(base, c)
           const n = v[node]
           if (n.kind === 'scalar') conformScalar(n)
           else conform(n)
@@ -791,7 +822,7 @@ test('a view made inside an open batch applies that batch once: its first state 
           before(h2, c2)
           after(h2, c2)
         })
-        const w = view(h2, c2)
+        const w = view(over === undefined ? h2 : over(h2), c2)
         const check = (when: string) => {
           try {
             assert.deepStrictEqual(plain(v), plain(w))
