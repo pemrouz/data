@@ -847,6 +847,40 @@ test('backed: two backed sources on one runtime: a begin while the other\'s take
   assert.deepStrictEqual(seenA.batches[1], [{ op: 'update', key: 'a', row: 2, prev: { v: 1 }, path: [] }])
 })
 
+test('backed: an operator that throws as a take\'s commit settles breaks the source, naming it, and end() throws it (B2)', () => {
+  // The commit does not complete: the views after the one that threw lose
+  // the take for good, so the source cannot be kept right. Before the fix
+  // end() threw the error and the source went on, silently wrong.
+  const { b, h } = setup({ a: { v: 1 }, c: { v: 3 } })
+  const mapErr = new Error('the map threw')
+  h.map((r: any) => {
+    if (r.v === 2) throw mapErr
+    return r.v * 10
+  })
+  const f = h.filter((r: any) => r.v > 0)
+  const seen = record(f)
+  b.write('a', ['v'], 2)
+  b.set('d', { v: 4 })
+  assert.throws(() => b.take(), (e: unknown) => e === mapErr) // thrown as it was: the only error
+  assert.strictEqual(h[node].broken, true)
+  const named = (e: Error): boolean => /is broken, since: the take's commit did not complete.*the map threw/.test(e.message)
+  assert.throws(() => h.a[value], named)
+  assert.throws(() => h.rowCount(), named)
+  assert.throws(() => h.filter(() => true), named)
+  assert.throws(() => h.sink({ apply: () => {} }), named)
+  b.write('d', ['v'], 5)
+  assert.throws(() => b.take(), named) // the next take
+  // a view made before the fault keeps its last state, told nothing more (section 4)
+  assert.deepStrictEqual(seen.batches, [])
+  assert.deepStrictEqual(f[value], { a: { v: 1 }, c: { v: 3 } })
+  // the runtime goes on
+  assert.strictEqual(runtime().spanOwner, null)
+  const p = $({ x: 1 }) as any
+  const plain = record(p)
+  p.set('x', 2)
+  assert.strictEqual(plain.batches.length, 1)
+})
+
 test('backed: end() may throw clause 4\'s AggregateError after a completed commit; the source is not broken', () => {
   const { b, h } = setup({ a: 1 })
   const seen = record(h)

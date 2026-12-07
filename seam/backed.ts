@@ -52,7 +52,9 @@
 // same runtime, is refused and breaks the source too: the backing's reads
 // may already show the take that data refused. A call from inside the
 // take's own commit leaves that commit to complete. end() may throw clause
-// 4's AggregateError after a completed commit; that does not break it.
+// 4's AggregateError after a completed commit; that does not break it. An
+// operator that throws as the take's commit settles does: that commit did
+// not complete (BACKING.md B2).
 
 import { DataNode } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
@@ -404,6 +406,9 @@ export class BackedSource<T = unknown> extends DataNode<T> {
 
   // The take's commit. It may throw clause 4's AggregateError when a sink
   // threw: the commit has then completed, and the source is not broken (B2).
+  // When an operator throws while the commit settles, the commit does not
+  // complete and the views after it lose the take for good: the source is
+  // broken, naming that error, and the error is thrown (B2).
   takeEnd(): void {
     if (this.fault !== null) throw this.brokenNow()
     const take = this.take
@@ -422,9 +427,18 @@ export class BackedSource<T = unknown> extends DataNode<T> {
         break
       }
     }
+    const rt = this.runtime
+    const seq = rt.seq + 1 // the take's commit, when it makes one
     try {
-      if (dirty) this.runtime.written(this as any) // the runtime's dirty list takes any node with inDirty + settle
-      this.runtime.closeBatch() // the commit runs here: operators and sinks read the change records
+      if (dirty) rt.written(this as any) // the runtime's dirty list takes any node with inDirty + settle
+      rt.closeBatch() // the commit runs here: operators and sinks read the change records
+    } catch (e) {
+      const d = rt.dropped
+      if (dirty && d !== null && d.seq === seq) {
+        const why = d.error instanceof Error ? d.error.message : String(d.error)
+        this.fail(new Error(`data: the take's commit did not complete, an operator threw as it settled (BACKING.md B2): ${why}`, { cause: d.error }))
+      }
+      throw e
     } finally {
       take.open = false
       this.take = null
