@@ -32,7 +32,9 @@ export class Runtime {
   private flushing = false
   private draining = false // executing ONE queued re-entrant write (apply directly)
   private dirty: SourceNode<any>[] = [] // array + per-source inDirty flag: no Set hashing/iterator on the hot path
-  private queue: { origin: OriginToken | null; w: () => void }[] = [] // re-entrant writes → next commit(s), FIFO (origin captured at issue time)
+  // re-entrant writes → next commit(s), FIFO (origin captured at issue time);
+  // `from`: the source a queued write is to, which counts it (queued)
+  private queue: { origin: OriginToken | null; w: () => void; from: SourceNode<any> | null }[] = []
   private currentOrigin: OriginToken | null = null
   private defaultOrigin: OriginToken = Symbol('user')
   private hooks = new Set<(c: CommitInfo) => void>()
@@ -168,8 +170,8 @@ export class Runtime {
     return !this.flushing || this.draining
   }
 
-  queueWrite(w: () => void): void {
-    this.queue.push({ origin: this.currentOrigin, w })
+  queueWrite(w: () => void, from: SourceNode<any> | null = null): void {
+    this.queue.push({ origin: this.currentOrigin, w, from })
   }
 
   written(source: SourceNode<any>): void {
@@ -186,7 +188,7 @@ export class Runtime {
       // batch() inside an effect: defer the whole batch as the next commit.
       // queue-shape regression (found by the types gate): this pushed a bare
       // closure into the {origin, w} queue — the drain's q.w() then crashed.
-      this.queue.push({ origin: this.currentOrigin, w: () => this.batch(fn, origin) })
+      this.queue.push({ origin: this.currentOrigin, w: () => this.batch(fn, origin), from: null })
       return undefined as R
     }
     this.batchDepth++
@@ -298,7 +300,7 @@ export class Runtime {
           // and the queue full, and the next write — on ANY source — resumed
           // the cycle and threw the same error.
           if (rounds > REENTRANCY_CAP) {
-            this.queue.length = 0
+            this.dropQueue()
             throw new Error(`data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits — cycle?`)
           }
           // Drain ONE queued re-entrant write per commit, FIFO (v2's transact
@@ -331,8 +333,7 @@ export class Runtime {
       // No commit is left to come in this flush, so no birth can wait for
       // one: a batch queued by an effect that wrote nothing, before a queued
       // write that changed nothing, leaves its views' births (and a copy of
-      // a parent's rows) here. Not in the finally: after the cap's throw,
-      // queued writes still wait.
+      // a parent's rows) here. The cap drops them itself (dropQueue).
       this.dropBorn()
       // A write-free queued batch can leave deferred attaches with nothing
       // left to commit — run them against the settled end-of-flush state.
@@ -358,6 +359,22 @@ export class Runtime {
           : `data: ${errors.length} error(s) during commit: ${drops} commit(s) did not complete${errors.length > drops ? `, ${failed} failed` : ''}`,
       )
     }
+  }
+
+  // The cycle cap (clause 5, VERSION 5) drops the rest of the cascade, and
+  // with it what the cascade left for a commit that will not come: each
+  // dropped write's count on its source (SourceNode.queued, which makes a
+  // view made in a batch over it keep a birth), and the births of the views
+  // made in a queued batch that ran before a write the cap dropped. Nothing
+  // waits after the cap: a later write, on any source, starts clean.
+  private dropQueue(): void {
+    const q = this.queue
+    this.queue = []
+    for (let i = 0; i < q.length; i++) {
+      const from = q[i].from
+      if (from !== null) from.queued--
+    }
+    this.dropBorn()
   }
 
   // Reused per-commit scratch (cleared after each commit; commits never nest).

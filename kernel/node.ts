@@ -1012,7 +1012,7 @@ export class SourceNode<T> extends DataNode<T> {
       rt.queueWrite(() => {
         this.queued--
         this.write(key, path, value, at, ver)
-      })
+      }, this)
       return
     }
     const st = this.store
@@ -1075,7 +1075,7 @@ export class SourceNode<T> extends DataNode<T> {
       rt.queueWrite(() => {
         this.queued--
         this.insert(row, at)
-      })
+      }, this)
       return -1
     }
     const key = this.ordered ? this.store.mintKey() : this.autoObjectKey()
@@ -1102,7 +1102,7 @@ export class SourceNode<T> extends DataNode<T> {
       rt.queueWrite(() => {
         this.queued--
         this.remove(key, path, ver)
-      })
+      }, this)
       return
     }
     if (ver !== undefined && (typeof ver !== 'number' || ver !== ver))
@@ -1142,7 +1142,7 @@ export class SourceNode<T> extends DataNode<T> {
       rt.queueWrite(() => {
         this.queued--
         this.move(key, to)
-      })
+      }, this)
       return
     }
     if (!this.ordered)

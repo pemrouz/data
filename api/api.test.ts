@@ -1767,14 +1767,13 @@ test('a view made inside a batch whose function throws at the batch\'s commit is
   assert.deepStrictEqual(f[value], f2[value])
 })
 
-// A flush that ends in the cascade cap's throw keeps the births still
-// waiting: the cap's throw leaves the last queued batch's write to s
-// uncommitted, and the views that batch made after it (with births) must
-// take it once, at the next commit, as the other writes of s. The flush
-// drops births after its loop, not in its finally; dropped there, the
-// filter would be told the insert a second time, and the sum count it
-// twice.
-test('a flush that ends at the cascade cap keeps the births of views made in its last batch: the next commit tells them the batch once (conform) and the sum is right', () => {
+test('a flush that ends at the cascade cap leaves no birth: the views made in its last batch took that batch\'s commit, and a later write tells them once (conform), as views made after it on a twin runtime (SCHEDULE 5)', () => {
+  // SCHEDULE 5 (clause 5): the cap fires between commits and drops the
+  // rest of the queued cascade. So the last batch that ran has committed,
+  // and the views made in it took it at that commit (no birth is left);
+  // the batch queued after it never runs. (Until SCHEDULE 5 the cap fired
+  // with that batch's writes not yet committed, and its views kept their
+  // births for the next commit.)
   const rt = new Runtime()
   const s = $({ a: { n: 0 }, b: { n: 100 } }, { runtime: rt })
   const c = $({ z: 0 }, { runtime: rt })
@@ -1799,13 +1798,79 @@ test('a flush that ends at the cascade cap keeps the births of views made in its
   })
   assert.throws(() => c.set('z', -1), /re-entrant write cascade exceeded/)
   stop = true
-  assert.strictEqual(i, 500)
+  assert.strictEqual(i, 500) // the 501st batch was queued, and dropped
+  assert.strictEqual(c.z[value], 500)
+  assert.strictEqual(f[node].birth, null)
+  assert.strictEqual(v[node].birth, null)
+  // the same views made after the batch, on a twin runtime
+  const rt2 = new Runtime()
+  const s2 = $(s[value], { runtime: rt2 })
+  const f2 = s2.filter(() => true)
+  const v2 = f2.sum('n')
+  assert.deepStrictEqual(f[value], f2[value])
   const told: string[] = []
+  const told2: string[] = []
   f[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => told.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
+  f2[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => told2.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
   s.get('b').set('n', 101) // conform() throws here on an illegal batch
+  s2.get('b').set('n', 101)
   assert.deepStrictEqual(told, ['update b']) // k500 is in f's first state already
+  assert.deepStrictEqual(told, told2)
   assert.strictEqual(v[value], 101 + (500 * 501) / 2) // 125,351
+  assert.strictEqual(v[value], v2[value])
   assert.strictEqual(v[value], s.sum('n')[value])
+})
+
+test('the cascade cap drops what its dropped writes left: no birth waits for them, and their source counts none queued (SCHEDULE 5)', () => {
+  // Each round an effect queues a batch that makes a view over s, then a
+  // write to s, then the next round's write. `pad` writes first shift where
+  // the cap falls: with 4 it falls just after a batch ran and before its
+  // write to s, so the view made in that batch kept a birth for a write the
+  // cap drops. Each queued write counts on its source until it runs.
+  for (let pad = 0; pad < 5; pad++) {
+    const rt = new Runtime()
+    const s = $({ a: { n: 0 } }, { runtime: rt })
+    const c = $({ z: 0 }, { runtime: rt })
+    const d = $({ p: 0 }, { runtime: rt })
+    let i = 0
+    let f: any = null
+    let stop = false
+    let first = true
+    c.sink({
+      apply() {
+        if (stop) return
+        if (first) {
+          first = false
+          for (let j = 0; j < pad; j++) d.set('p', j + 1)
+        }
+        i++
+        rt.batch(() => {
+          f?.dispose()
+          f = s.filter(() => true) // made while s has a write in the queue
+          conform(f[node])
+        })
+        s.set('k' + i, { n: i })
+        c.set('z', i)
+      },
+    })
+    assert.throws(() => c.set('z', -1), /re-entrant write cascade exceeded/, `pad ${pad}`)
+    stop = true
+    assert.strictEqual(f[node].birth, null, `pad ${pad}: a view kept a birth for a write the cap dropped`)
+    assert.strictEqual(s[node].queued, 0, `pad ${pad}: s counts a write the cap dropped`)
+    // a view made in a batch with no write holds no birth
+    let g: any = null
+    rt.batch(() => {
+      g = s.filter(() => true)
+    })
+    assert.strictEqual(g[node].birth, null, `pad ${pad}`)
+    // and the views take the next write once, as ones made after it on a twin runtime
+    const s2 = $(s[value], { runtime: new Runtime() })
+    const f2 = s2.filter(() => true)
+    assert.deepStrictEqual(f[value], f2[value], `pad ${pad}`)
+    s.set('x', { n: -1 })
+    s2.set('x', { n: -1 })
+    assert.deepStrictEqual([f[value], g[value]], [f2[value], f2[value]], `pad ${pad}`)
+  }
 })
 
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
