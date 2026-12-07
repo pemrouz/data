@@ -1436,6 +1436,51 @@ test('views made inside a batch over one parent, with no write between their mak
   )
 })
 
+// A batch queued by an effect runs while a write to S waits behind it in
+// the queue, so a view made in it over S keeps a birth. When the batch
+// writes nothing and the waiting write changes nothing, no commit comes to
+// take the birth. The flush drops it at its end, with the shared copy of
+// S's rows: nothing is held until some later commit.
+test('after a batch queued by an effect and a queued write that changes nothing, the runtime holds no birth and no copy of a parent\'s rows (counted)', () => {
+  const rows = () => {
+    const o: Record<string, KRow> = {}
+    for (let i = 0; i < 50; i++) o['k' + i] = { n: i }
+    return o
+  }
+  const held = (rt: any, vs: any[]) => ({
+    sharedBirths: rt.sharedBirths === null ? 0 : rt.sharedBirths.size,
+    sharedNow: rt.sharedNow === null ? 0 : rt.sharedNow.size,
+    born: rt.born === null ? 0 : rt.born.length,
+    births: vs.filter((v) => v[node].birth !== null).length,
+  })
+  const none = { sharedBirths: 0, sharedNow: 0, born: 0, births: 0 }
+  const shapes: [string, (s: any) => void][] = [
+    ['a write of the value already there', (s) => s.get('k1').set('n', 1)],
+    ['a remove of a key that is not there', (s) => s.get('nope').remove()],
+  ]
+  for (const [name, noop] of shapes) {
+    const rt = new Runtime()
+    const s = $(rows(), { runtime: rt })
+    const c = $({ t: 0 }, { runtime: rt })
+    const vs: any[] = []
+    c.sink({
+      apply() {
+        rt.batch(() => {
+          vs.push(s.filter((r: KRow) => r.n > 10), s.sum('n'))
+        })
+        noop(s) // queued behind the batch
+      },
+    })
+    c.set('t', 1)
+    assert.strictEqual(vs.length, 2, name)
+    assert.deepStrictEqual(held(rt, vs), none, name)
+    // and a later commit gives them nothing more
+    s.get('k20').set('n', 100)
+    assert.strictEqual(vs[0].rowCount(), 39, name)
+    assert.strictEqual(vs[1][value], 1225 - 20 + 100, name)
+  }
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)
