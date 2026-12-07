@@ -192,9 +192,11 @@ const rowOfView: Row | undefined = rowOf(bkBig, 'a') // expect: a view's row, by
 const rowOfBacked: Row | undefined = rowOf(bk, 'a') // expect: a backed row by its text key
 const rawRows = null as unknown as SurfaceDataNode<Row> // a raw node, as handle[node] gives one
 const rowOfNode: Row | undefined = rowOf(rawRows, 'a') // expect: a raw node's row
+const untyped: any = d // an untyped handle, as handleFor() gives one
+const rowOfAny: number = rowOf(untyped, 'a') // expect: rowOf on an any target is any, as get(k)[value] is there
 
 void bkRow; void bkVal; void bkBig; void bkSum; void bkOn; void namedOnly
-void rowOfA; void rowOfPrice; void rowOfView; void rowOfBacked; void rowOfNode
+void rowOfA; void rowOfPrice; void rowOfView; void rowOfBacked; void rowOfNode; void rowOfAny
 void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
 void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter

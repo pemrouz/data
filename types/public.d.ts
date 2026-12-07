@@ -1232,7 +1232,10 @@ export declare function versionOf(target: object, key: RowKey): number | undefin
 // of any collection view, or a raw node; a scalar or a child handle is
 // refused (at run time too). A source's key is typed as its get() takes it
 // (a $() handle has insert(), a view's never: so a source's key of the wrong
-// kind is refused by the first form and not taken by the second).
+// kind is refused by the first form and not taken by the second). An `any`
+// target (handleFor()'s result, an untyped handle) gives `any`, as
+// get(key)[value] does there: the leading form, which only `any` matches.
+export declare function rowOf<H>(target: 0 extends 1 & H ? H : never, key: RowKey): any
 export declare function rowOf<T extends object, K extends KeyOf<T>>(target: Data<T>, key: K): MemberOf<T, K> | undefined
 export declare function rowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export declare function rowOf<T>(target: DataNode<T>, key: RowKey): T | undefined

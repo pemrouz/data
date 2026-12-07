@@ -149,6 +149,8 @@ const reservedNames: readonly string[] = manifest.reserved
 // ── devtools seam is reachable but opaque ────────────────────────────────────
 const dn: DataNode<any> = d[node] as DataNode<any>
 const again: any = handleFor(dn)
+const anyRow: number = rowOf(handleFor(dn), 'a') // expect: rowOf on an any target is any, as get(k)[value] is there
+const anyRowAgain: { val: string } = rowOf(again, 0) // expect: any key, any row
 const mat: unknown = materialize(new Map(), null)
 void domLinks; void liveLists
 
@@ -361,5 +363,5 @@ void northNum; void priceText; void bkRowOf; void bkViewRowOf; void bkRowNum; vo
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
 void bp; void normed; void bn; void Comp2; void fr; void fo; void eb; void jv; void js2
-void jd; void status; void loaded; void reservedNames; void again; void mat
+void jd; void status; void loaded; void reservedNames; void again; void mat; void anyRow; void anyRowAgain
 void _d; void _rd; void _od; void _sc; void _v; void _re; void _row; void _col; void _rc
