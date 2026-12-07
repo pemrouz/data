@@ -294,3 +294,49 @@ test('ref backing B7: a take made while nothing listens is told by its lean noti
     ['begin', 'again 2', 'end'],
   ])
 })
+
+test('ref backing B5: a take whose window had listening off at any moment reads again, though data listens at both takes', () => {
+  const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  const t = new Recorder()
+  b.bind(t)
+  b.listen(true, null)
+  b.set('a', { v: 10 })
+  assert.strictEqual(b.take().kind, 'again') // the take that turns listening on
+  b.set('a', { v: 11 })
+  assert.strictEqual(b.take().kind, 'notices')
+  // off and on again between two takes (a view disposed and made again)
+  b.listen(false, null)
+  b.set('b', { v: 20 })
+  b.listen(true, ['v'])
+  assert.deepStrictEqual(b.take(), { kind: 'again', items: 1 })
+  assert.deepStrictEqual(t.last, [{ kind: 'again', num: 1, prev: { v: 2 } }])
+  b.set('b', { v: 21 })
+  assert.strictEqual(b.take().kind, 'notices')
+  // off and on again while a take is told: it counts for the next take,
+  // whose window was open then
+  const b2 = new RefBacking({ rows: { a: { v: 1 } } })
+  const t2 = new Recorder()
+  let once = false
+  b2.bind({
+    begin: (x) => t2.begin(x),
+    notice: (...a) => {
+      t2.notice(...a)
+      if (once) return
+      once = true
+      b2.listen(false, null)
+      b2.listen(true, null)
+    },
+    again: (...a) => t2.again(...a),
+    end: () => t2.end(),
+    abort: () => {},
+  })
+  b2.listen(true, null)
+  assert.strictEqual(b2.take().kind, 'none')
+  b2.set('a', { v: 2 })
+  assert.strictEqual(b2.take().kind, 'notices') // listening went off and on while it was told
+  b2.set('a', { v: 3 })
+  assert.deepStrictEqual(b2.take(), { kind: 'again', items: 1 })
+  assert.deepStrictEqual(t2.last, [{ kind: 'again', num: 0, prev: { v: 2 } }])
+  b2.set('a', { v: 4 })
+  assert.strictEqual(b2.take().kind, 'notices')
+})

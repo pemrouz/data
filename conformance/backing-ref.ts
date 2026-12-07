@@ -18,9 +18,12 @@
 // - B4. While data listens, a row's first notice in a take carries the row
 //   as the take before left it (plen 0: no row before). Later notices of
 //   the same row in the take carry none.
-// - B5. listen(on, fields) switches at the next take. The take that turns
-//   listening on sends read-again items instead of notices: one per row
-//   its window changed, with the row as of the take before.
+// - B5. listen(on, fields) switches at the next take. A take whose window
+//   was open while data did not listen, at any moment since the take
+//   before (the take that turns listening on, or one after listening went
+//   off and on again, between two takes or inside the take before), sends
+//   read-again items instead of notices: one per row its window changed,
+//   with the row as of the take before.
 // - B6. A row number keeps its key while data may hold it: by default a
 //   removed row keeps its number and key, and the same key coming back
 //   gets the same number (fero's slice 1). With { reuse: true } a number
@@ -161,6 +164,10 @@ export class RefBacking implements RowBacking {
   private wantOn = false
   private wantFields: readonly string[] | null = null
   private on = false
+  // the open window had listening off at some moment (B5): set by
+  // listen(false), and by a take made while nothing listened; cleared by a
+  // take made while data listens
+  private offInWindow = true
   private passing = 0
   private telling = false
   private readonly alloc: (n: number) => Uint8Array
@@ -300,8 +307,11 @@ export class RefBacking implements RowBacking {
     const win = this.byNumber ? this.window.slice().sort((a, b) => a.num - b.num) : this.window
     this.window = []
     const listenNow = this.wantOn
-    const wasOn = this.on
+    const again = listenNow && this.offInWindow
     this.on = listenNow
+    // the next window opens now: off from its start if nothing listens (a
+    // listen(false) told while this take is told counts for it too)
+    this.offInWindow = !listenNow
     // the rows the window changed, in first-change order (or number order),
     // each with the row as the last take left it (the row data was last told)
     const before = new Map<number, Uint8Array | null>()
@@ -314,8 +324,8 @@ export class RefBacking implements RowBacking {
     let kind: TakeReport['kind']
     const t = (): Teller => this.teller as Teller
     if (win.length === 0) kind = 'none'
-    else if (listenNow && !wasOn) {
-      kind = 'again' // B5
+    else if (again) {
+      kind = 'again' // B5: the window was open while data did not listen
       for (const [num, prev] of before) {
         const [pat, plen] = this.put(prev)
         items.push(() => t().again(num as RowNumber, pat, plen))
@@ -439,6 +449,7 @@ export class RefBacking implements RowBacking {
     this.listens.push({ on, fields })
     this.wantOn = on
     this.wantFields = fields
+    if (!on) this.offInWindow = true
   }
 
   // A taken row into `out`, its bytes copied into the shared read buffer.

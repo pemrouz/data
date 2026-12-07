@@ -779,6 +779,108 @@ test('backed: a key is read only for a row the take makes a delta for; a number 
   assert.throws(() => L[value], /is broken, since: .*B6/)
 })
 
+// The reference backing, as a kernel that reads call 7 as one flag while it
+// applies each record (fero's ROWSTORE part 2) would tell it: a record
+// applied while data's last listen() said off gets a lean notice (B7 lets
+// it), unless the take comes as read-again items. Writes go through
+// set/write/remove here, so the wrapper knows when each was applied.
+function perRecordFlag(ref: RefBacking): { backing: RowBacking; set(k: string, v: unknown): void; write(k: string, p: string[], v: unknown): void; inside: { fn: (() => void) | null } } {
+  let flag = false
+  const lean = new Set<number>()
+  const inside: { fn: (() => void) | null } = { fn: null }
+  const mark = (k: string): void => {
+    if (!flag) lean.add((ref as unknown as { keyNum: Map<string, number> }).keyNum.get(k) as number)
+  }
+  const backing: RowBacking = {
+    bind: (t) =>
+      ref.bind({
+        begin: (x) => t.begin(x),
+        notice: (flags, num, ver, at, len, pat, plen) => {
+          if (lean.has(num)) t.notice(flags & ~BEFORE, num, ver, -1, 0, -1, 0)
+          else t.notice(flags, num, ver, at, len, pat, plen)
+          const f = inside.fn
+          inside.fn = null
+          f?.()
+        },
+        again: (num, pat, plen) => t.again(num, pat, plen),
+        end: () => {
+          lean.clear()
+          t.end()
+        },
+        abort: (r) => t.abort(r),
+      }),
+    size: () => ref.size(), find: (k, o) => ref.find(k, o), read: (n, o) => ref.read(n, o), numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n), pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => {
+      flag = on
+      ref.listen(on, f)
+    },
+  }
+  return {
+    backing,
+    inside,
+    set: (k, v) => (ref.set(k, v), mark(k)),
+    write: (k, p, v) => (ref.write(k, p, v), mark(k)),
+  }
+}
+
+test('backed: listening that goes off and on between two takes, or inside one, reads again: right outputs, no break (B5)', () => {
+  // between two takes: the last view disposed and a new one made, as a
+  // re-render does; the records applied in between came while nothing
+  // listened, though data listens at both takes
+  {
+    const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+    const k = perRecordFlag(ref)
+    const h = backed(k.backing)
+    const one = h.sum('v')
+    switched(ref)
+    k.write('a', ['v'], 10)
+    assert.strictEqual(ref.take().kind, 'notices')
+    assert.strictEqual(one[value], 12)
+    one.dispose() // the last listener goes
+    k.write('b', ['v'], 20) // applied while nothing listens
+    const two = h.sum('v') // a new listener, before the next take
+    const seen = record(h)
+    k.set('c', { v: 5 })
+    assert.strictEqual(ref.take().kind, 'again')
+    assert.strictEqual(h[node].broken, false)
+    assert.strictEqual(two[value], 35)
+    assert.deepStrictEqual(seen.batches, [[
+      { op: 'update', key: 'b', row: { v: 20 }, prev: { v: 2 }, path: [] },
+      { op: 'add', key: 'c', row: { v: 5 } },
+    ]])
+    assert.deepStrictEqual(h[value], { a: { v: 10 }, b: { v: 20 }, c: { v: 5 } })
+    k.write('a', ['v'], 11)
+    assert.strictEqual(ref.take().kind, 'notices')
+    assert.strictEqual(two[value], 36)
+  }
+  // inside a take: the last listener leaves and a new one comes while the
+  // take is told, and a record is applied in between (it falls in the next
+  // take's window)
+  {
+    const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+    const k = perRecordFlag(ref)
+    const h = backed(k.backing)
+    let f = h.filter((r: any) => r.v > 0)
+    switched(ref)
+    k.write('a', ['v'], 10)
+    let g: any = null
+    k.inside.fn = () => {
+      f.dispose()
+      k.write('b', ['v'], 20) // into the next window, while nothing listens
+      g = h.filter((r: any) => r.v > 5)
+      f = g
+    }
+    assert.strictEqual(ref.take().kind, 'notices')
+    assert.deepStrictEqual(g[value], { a: { v: 10 } })
+    k.write('a', ['v'], 3)
+    assert.strictEqual(ref.take().kind, 'again')
+    assert.strictEqual(h[node].broken, false)
+    assert.deepStrictEqual(g[value], { b: { v: 20 } })
+    assert.deepStrictEqual(h[value], { a: { v: 3 }, b: { v: 20 } })
+  }
+})
+
 // A reference backing whose listen() throws while `boom` is set.
 class ThrowsOnListen extends RefBacking {
   boom: string | null = null
