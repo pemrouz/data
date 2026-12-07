@@ -353,7 +353,8 @@ the bullets below and in the log.
   take.
 - From the review, for later steps: `az(fn)` and `top(n, fn)` fail
   `conform()` over a plain source when rows hold -0 and 0 (data 4; step 2's
-  C4 will meet it); a row key `'__proto__'`; backed rows typed `R`, not
+  C4 will meet it); a row key `'__proto__'` (fixed in a780a2f and
+  624117b, "data 4's faults left open, fixed", below); backed rows typed `R`, not
   `Readonly<R>`; an operator made between two notices of a take applies
   the take twice (data 4 too, for an operator made mid-batch; closed at
   step 3's review, its last shapes after that review's recheck); `between`,
@@ -1117,13 +1118,18 @@ the second and third out):
   the stale state of the disposed parent, or of a parent below a disposed
   node; for a set operator, an ordered view, a between or a limit that
   named rows that were gone, the view's function threw, and the whole
-  commit was dropped.)
+  commit was dropped.) *(Fixed in 58c55b0 and 3f1cd7c, "data 4's faults
+  left open, fixed", below: such a view is cut off and keeps the state it
+  was made with.)*
 - A mirror over a mirror (or over a tap of one) whose inner view moves
   from an ordered view to an unordered one keeps an empty order and reads
-  `[]`.
+  `[]`. *(Fixed in 5a26d6e and 1b2e8d5, below.)*
 - A child that outlives its disposed parent (a filter with a dependency)
   calls the user's function with undefined rows at a later commit.
+  *(Fixed in 58c55b0, below: it is cut off.)*
 - A few `between` and `za` replay mismatches under heavy mirror moves.
+  *(None left: the seeded probe gives 0 in 2,000 seeds in every setting
+  after the fixes below.)*
 - `data` 4's own: a write made by an attach that runs at the end of a
   flush (a sink made in a write-free batch an effect queued, whose first
   call writes) waits in the queue until some later write on the runtime;
@@ -1512,7 +1518,8 @@ Left open by the merge (none of it changed here):
   flush (an effect's), and an attach asked for in a write-free queued
   batch just before the cap waits for a later write; the same on the
   owner's branch *(checked)*. *(The lost errors fixed after the merge's
-  review, e3b0205, below; the attach still waits.)*
+  review, e3b0205, below; the attach runs before the cap throws since
+  820a7bc, below.)*
 - **A getter or Proxy trap on a plain source's row** that throws while
   the source settles (a row written more than once in a batch, clause 8)
   is no view's function, so it still unwinds the commit, and a take's
@@ -1651,7 +1658,8 @@ fix's test fails on fbfc1df's code, the merge's last docs commit
 Left open after this round:
 
 - **An attach asked for in a write-free queued batch just before the
-  cap** waits for a later write, as on data 4.
+  cap** waits for a later write, as on data 4. *(Fixed in 820a7bc,
+  below.)*
 - **`sameContent` and the owner's `deepEq` stay apart** (above).
 
 ### What landed: rowOf, one row by key with no handle kept (fero's client)
@@ -1965,6 +1973,8 @@ Left open after this round:
   assigning into a `{}` (ops/bucket.ts, `build` and `buildFresh`), so a row
   keyed `__proto__` sets the bucket's prototype instead of an own key:
   `Object.keys()` leaves it out. `rowOf` and `get(k)[value]` agree on it.
+  *(Fixed in a780a2f and 624117b, below, with every other object data
+  builds from keys and a field of that name written by path.)*
 - **`rowOf` at 10^3 keys** costs 2 to 3 ns a read past the noise floor of
   `d[node].get(k)` (above).
 - **For fero, not data:** fero main's write-loop printer (its api/index.ts
@@ -1972,6 +1982,187 @@ Left open after this round:
   on the cap's error as its `cause` since 70bf778, and could be printed),
   and says "after N commits" where data counts commits and queued writes
   together. `DATA_LOOP` still matches data's message.
+
+### data 4's faults left open, fixed
+
+The faults of `data` 4 that the lists above left open are fixed here
+(2026-12-07), each in its own commit, no clause changed, no public name
+or type changed. What to do with each was decided before any code. Each
+fix's test fails on 46610e4's code, and each fix's parts, put back one
+at a time, turn a test red *(checked, in a scratch copy)*.
+
+- **A mirror over a mirror turns ordered or unordered with it**
+  (5a26d6e). A mirror whose order is another mirror's (a mirror of it, or
+  of a tap of it) applied the inner mirror's order deltas and nothing
+  more. When the inner mirror moved from an ordered view to an unordered
+  one, the removes of every key left the outer mirror an empty order, not
+  none: it read `[]` and hid every row added later. Moved the other way
+  between two views with no rows, no batch went out, so the outer mirror
+  stayed unordered. No delta says that an order went away, so the outer
+  mirror now reads it from its parent after each batch it forwards; turned
+  unordered, its rows take the parent's order of arrival, as a mirror made
+  then holds them; and a mirror moved between two views with no rows turns
+  the mirrors whose order is its own itself, since no batch reaches them.
+  A mirror made inside a batch over such a mirror turns at the commit too,
+  when the move gives it no change since it was made (1b2e8d5, found by
+  the seeded run below). Tests: every direction of move (ordered to
+  unordered, unordered to ordered, ordered to ordered, and both ways
+  between views with no rows), in a batch and not, over a plain source and
+  a backed one, the outer mirror over the inner one and over a tap of it,
+  against a mirror made after the move and after later writes, with
+  `conform()` on the outer mirror from before the move; and the mirror
+  made in a batch.
+- **A view whose rows come from a disposed node is cut off** (58c55b0;
+  3f1cd7c for the views that hold no rows of their own). When a node was
+  disposed (by its owner, by a scope's end, or by `data`, which stops a
+  view that throws, clause 4), a view below it stayed a child of its other
+  parents: a filter's dependency, the hidden source of a reactive argument
+  or of between's bounds. At their next change it ran again over the
+  disposed node's stale state and called the user's function with rows
+  that were gone (a filter below a sort `data` stopped called its function
+  on a row with no value), and a read of it inside a batch ran its
+  functions again over the disposed node's parents. Now a dispose cuts off
+  every view whose rows come from the node, directly or through views of
+  it (the reach that cuts off a broken backed source's views): the view
+  leaves every parent's children (a backed source is told its listener
+  left, so it listens only for the views left), its births and its
+  reactive arguments' subscriptions go, and it keeps its last state: every
+  read gives that state, in an open batch too, it is told nothing more and
+  none of its functions is called again. A view made later over such a
+  view is cut off as it is made; one cut off while a commit is in flight
+  (below a view `data` stopped) is not settled in that commit. Some views
+  hold no rows of their own and read each from their parent when read
+  (between, the orders, the set operators, tap, values): cut off, such a
+  view went on reading its parent, so a set operator whose other operand
+  was live changed with it, and a view below a disposed order read the
+  order's live parent (a row the source removed read as `undefined` while
+  the order's keys still named it). Such a view now keeps a copy of the
+  rows it had at its last commit, or was made with inside the open batch,
+  when a parent it reads can still change; a disposed one of these kinds
+  keeps its own copy while a view below it reads it. The copy is read as
+  of the last commit: inside a batch nothing pulls, a source's pending
+  writes are undone, and in a commit in flight each node's batch is
+  undone. **A mirror pointed at the disposed node is not cut off**: until
+  it is moved it reads the rows that node held when it was disposed, and
+  nothing reaches it; moved, it reads its new view, and the views below it
+  go on (pinned by a test). Over a backed source a read of a view below a
+  disposed one throws, as before (BACKING.md section 5, item 2: its row
+  numbers could not be read as text keys), so no copy is made there. Tests
+  count calls to the user's functions after the dispose: a filter with a
+  dependency (also made in a batch before the dispose, and made over the
+  disposed node after), the same below a sort `data` stopped, a reactive
+  between and one two deep, a chain two deep with a dependency and a
+  reactive argument, reads in a batch, a mirror over the disposed node,
+  and a backed source with its `listen()` calls and fields counted; and
+  the rows kept by a set operator with one operand disposed, an order, a
+  between, a tap and values below a disposed order (outside a batch and in
+  one after a write), a mirror moved in a batch to a view disposed in it,
+  views made in a batch and cut off in it, one made over a disposed view
+  and a live one, and a view below a sort `data` stopped.
+- **A row keyed `__proto__` is an own field** (a780a2f, 624117b). `data`
+  built its plain objects from keys by assignment, and for `__proto__`
+  that sets the object's prototype: a group bucket and its read, a
+  `length(fn)` read, the object `to()` hands its function, `[value]` of
+  every view and source, and a collection node's value as a reactive
+  argument left that row out of `Object.keys()` and showed its fields as
+  inherited. A write by path of a field named `__proto__` set the copy's
+  prototype (the write was lost), and a write or remove below such a field
+  walked into the prototype. Each site now sets the key through `setOwn`
+  (kernel/node.ts), which defines `__proto__` as an own field, one compare
+  a key; a write's walk reads such a field only when it is the object's
+  own. Checked and left as they are: the adopted object store (it writes
+  only a key that is already an own field), distinct's key builder (an
+  object with no prototype), `exportContract` (operators' names), the
+  value decoder (it already defines the field), and a read by path
+  (`leafAt`), which reads a field as user code does. Tests: a group
+  bucket, group and `length(fn)` reads, a `to()` argument and a view's
+  read, made, in a batch, after a write and after the row goes and comes
+  back, over a plain source and a backed one; a raw node as a reactive
+  argument; the field written by the handle, below it, by the lane and by
+  ingest, and removed below it.
+- **The cascade cap runs the attaches a queued batch asked for**
+  (820a7bc). A batch with no write that an effect queued, asking for
+  sinks (clause 7), ran just before the cap: no commit came after it, so
+  its attaches waited for a later write, the sinks looked live and were
+  told nothing, and an attach's error was never thrown. Now the cap runs
+  them first, each isolated, against the settled state; their errors join
+  the errors before the cap on its `cause`, and a write one of them asks
+  for is the cascade's and is dropped with the rest (a later write starts
+  clean, clause 5). The cap's error is still thrown alone. Test: an effect
+  loop past the cap whose rounds each queue such a batch, at five offsets,
+  one putting the batch last before the cap.
+- **The seeded runs.** A seeded probe of views made in batches, kept
+  outside the suite (it compares each view with the same chain made after
+  the batch on a twin runtime, and counts every error a flush throws),
+  has switches for the shapes the suite's run left out: mirrors over
+  mirrors, views kept below a disposed one (not compared there: the
+  suite's run, below, compares them), and views made outside any batch.
+  After the fixes above it ran 2,000 seeds under each of ten settings (as
+  it is, each of the first two switches, both, each of those four with
+  views made outside batches, and both with reactive bases, in batches
+  and outside): 0 mismatches in all, and the suite's widened run gave 0
+  failures in 2,000 seeds *(checked)*. At 46610e4, 60 seeds: 42
+  mismatches with mirrors over mirrors (the outer mirror read `[]` where
+  a mirror made then reads `{}`), 4 with views kept below a disposed one
+  (a replay mismatch from a `za` below a disposed view), 42 with both. At
+  58c55b0 (cut off, with no copy kept) 2 to 4 seeds failed in each
+  setting that keeps views below a disposed one (2,000 seeds each, 1,600
+  with reactive bases): a view cut off that reads its rows through a
+  disposed order or set operator read rows that were gone, and a function
+  below it threw; 3f1cd7c fixed those. Each mismatch was a fault, fixed
+  with a test; none is outside what SCHEDULE promises.
+- **The seeded run in the suite** (8a118ac, conformance/born.test.ts)
+  makes the shapes it left out: mirrors over mirrors and over taps of
+  them, mirrors moved to them, and disposes of a view alone (with each
+  mirror pointed at a node they take), leaving the views below it in
+  place. Each view cut off so is checked, just after the dispose, against
+  the state its batches told (`conform()` now gives back that check), and
+  then must read the same through every write after. Floors hold each new
+  shape's count; it takes about 2 s and fails at 46610e4, and before each
+  of the two fixes it found.
+- **Pages.** CLAUDE.md's kernel and conformance rows and the
+  throwing-operator gotcha say the cut-off, the kept copy and the cap's
+  attaches. BACKING.md's coming-and-going rule names a view cut off below a
+  disposed one. README's compatibility sentence names what a data 4
+  program sees change.
+- **Tests:** 692 at 46610e4, then 693, 699, 701, 702, 703, 704, 706 and
+  706, all passing; the four type programs clean at every commit
+  *(checked)*. Plants, one at a time, over api/api.test.ts with the seeded
+  run or ops/reactive.test.ts: 38 of 38 red: 5 for the mirrors, 7 for the
+  cut-off, 9 for the kept copy, 15 for `__proto__` (each of the ten sites
+  and the five path changes put back to a plain assignment or read), 2 for
+  the cap *(checked)*.
+- **Perf:** the four gates pass every run, no ceiling widened; three runs
+  of each, turn about, 46610e4 then 8a118ac (this round's code), then
+  three more of m1 and m3: m1 bare 0.659 to 0.825 µs against 0.978 to
+  1.344 in the first three, 0.890 to 1.017 against 0.796 to 1.125 in the
+  next, ratio 1.374 to 1.957 against 1.338 to 1.566. The first three put
+  the bare write higher here, so m1 ran at each commit of the round, and
+  the commit that touches the commit path most (3f1cd7c: two stores a
+  commit, a field a node) ran against the one before it, turn about,
+  three times: medians 0.851 and 0.898 µs, 0.906 and 0.883, 1.084 and
+  1.083 (the order turned): within noise. m2 brush 0.221 to 0.240 ms
+  against 0.202 to 0.234, batch 0.047 to 0.056 against 0.040 to 0.060; m3
+  frame-16 best 0.425 to 0.712 µs against 0.436 to 0.755, with versions
+  0.458 to 0.736 against 0.451 to 0.802; m4 B1 132.8 to 132.9 and 128.7 to
+  128.9 B a record against 132.8 and 128.7 to 128.9, B2 below 0 both
+  *(measured, on a shared box)*.
+- **fero's suite** (fero's main, 3e3fa799, beside 8a118ac): 1,190 pass,
+  21 fail, 5 cancelled; `test:contract` 18/18, run on its own. The 26
+  names that fail or are cancelled are the same 26 as at 70bf778, each
+  bound to this box (IPv6, Node's assert, child processes, seeded leave
+  sweeps): no name changed with the cut-off *(checked)*.
+
+Left open after this round:
+
+- **A view `data` stops mid-settle may hold part of that commit's
+  change** (a stored view: a group, distinct, reduce, keys), as before;
+  a view cut off below it that reads its rows through it (between, an
+  order, tap, values) reads that part, since the stopped view keeps no
+  state from before the commit *(reasoned)*.
+- **Over a backed source, a read of a view cut off below a disposed one
+  throws** (BACKING.md section 5, item 2), where over a plain source it
+  gives the last state.
 
 ### Next
 
@@ -2589,3 +2780,17 @@ million rows read at fero's batch line or over it.
   ns past the noise floor (not met; met at 10^5). Suite 692/692, the four
   type programs clean, the four perf gates green; fero's suite as
   at 70bf778 (the same 26 names fail).
+- 2026-12-07 — DATA 4'S FAULTS LEFT OPEN, FIXED (see "data 5" above). Each
+  in its own commit: a mirror over a mirror (or a tap of one) turns
+  ordered or unordered with it, made in a batch too; a view whose rows
+  come from a disposed view (disposed by hand, by a scope's end, or
+  stopped by clause 4) is cut off: it leaves every parent, keeps its last
+  state and calls nothing again, a view that reads its rows through its
+  parents keeping a copy, and a mirror is not cut off; a row or a field
+  keyed `__proto__` is an own field of every object data builds; the
+  cascade cap runs the attaches a queued batch asked for before it throws.
+  The seeded run of views made in batches makes mirrors over mirrors and
+  keeps views below a disposed one; a seeded probe outside the suite
+  gives 0 mismatches in 2,000 seeds under ten settings. Suite 706/706,
+  the four type programs clean, the four perf gates green; fero's suite
+  as at 70bf778 (the same 26 names fail).

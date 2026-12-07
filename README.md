@@ -80,8 +80,15 @@ a change when a Map, Set or Date accumulator changes. Where a flush
 meets errors, it now keeps them all: the cascade cap's error, still
 thrown alone, carries the errors before it as its `cause` (its message
 names commits and queued writes, counted together), a queued write
-that throws no longer leaves the writes after it waiting, and a write
-queued by an attach that runs at the end of a flush runs in that flush.
+that throws no longer leaves the writes after it waiting, a write
+queued by an attach that runs at the end of a flush runs in that flush,
+and when the cap fires, the attaches that a queued batch asked for just
+before it run first. A view whose rows come from a disposed view (disposed
+by hand, by its scope's end, or stopped by clause 4) is cut off: it
+keeps its last state, is told nothing more, and its functions are not
+called again (a mirror is not cut off: it can be moved). A mirror over
+a mirror turns ordered or unordered with it, and a row or a field keyed
+`__proto__` is an own field of every object data builds.
 A batch with no write whose attach fails throws an AggregateError (`data:
 1 attach(es) failed when the batch closed`), not the attach's own error;
 and when `batch(fn)`'s function throws and closing the batch throws too,

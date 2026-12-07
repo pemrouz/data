@@ -668,6 +668,11 @@ counts.)*
   work.)* A view that throws while a commit settles and is stopped (B2)
   is disposed, so it leaves as any disposed view does: the source hears
   the leave, and the fields it listens to are the others' again.
+  *(Added 2026-12-07, with `data` 4's faults left open.)* A view whose
+  rows come from a view that is disposed (by hand, by a scope's end, or
+  stopped as above) is cut off, through views too, though no handle
+  disposed it: it leaves every parent, so the source hears it leave as a
+  disposed one, and it is told nothing more. A mirror is not cut off.
 - **Which forms declare a field.** The field is given as text:
   `sum('price')`, `max('price')`, `some('active')`, `median('price')`,
   `percentile('price', 90)`. A field given as a handle (a reactive column
