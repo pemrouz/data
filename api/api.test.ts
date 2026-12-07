@@ -3633,14 +3633,22 @@ test('the copy a view cut off keeps reads each parent it reads from once: a unio
   }
 })
 
-// Disposing a big graph costs about what it did before views were cut off.
-// A scope's end disposes its nodes in the order they were made, parents
-// first: each read-through parent with a view below it copied its rows, and
-// cut the views below it off, though the same scope disposed them next.
-// And a cut took each view cut off out of each parent's children with an
-// indexOf and a splice, its parents' children squared for a fan.
-test('a scope\'s end copies nothing and cuts nothing off for the views it disposes, keeping its order, and a cut takes the views cut off out of a parent\'s children in one pass (work counted)', () => {
+// Disposing a big graph. A scope's end disposes its nodes in the order they
+// were made, parents first. A view whose rows are its parents' copies them
+// as it goes while a parent can still change them (SCHEDULE clauses 2b and
+// 7: its reads give its last state from then on), each once: here the az
+// over a live source; the tap below it reads the az's copy. And a cut took
+// each view cut off out of each parent's children with an indexOf and a
+// splice, its parents' children squared for a fan.
+test('a scope\'s end copies a view\'s rows only while a parent can still change them, each view\'s once, keeping its order, and a cut takes the views cut off out of a parent\'s children in one pass (work counted)', () => {
   const rt = new Runtime()
+  // every copy a view keeps is made inside Runtime.lastReads: count them
+  const copies: string[] = []
+  const lastReads = rt.lastReads.bind(rt)
+  ;(rt as any).lastReads = (v: any, fn: () => unknown) => {
+    copies.push(v.opName)
+    return lastReads(v, fn)
+  }
   const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
   const sc = scope()
   let Z: any, F: any, T: any
@@ -3661,11 +3669,15 @@ test('a scope\'s end copies nothing and cuts nothing off for the views it dispos
   }
   sc.dispose()
   same(order, ['az', 'filter', 'tap'], 'made first, disposed first, none cut off before its own dispose')
-  same(Z[node].kept, null, 'the az copied nothing: the views below it in its scope went with it')
-  same(T[node].kept !== null, true, 'the tap, read below by a view outside the scope, copied its rows')
+  same(copies, ['az'], 'the az copied its rows, once; the tap reads them through it')
+  same(T[node].kept, null)
   same(outside[node].held, true)
   S.set('c', { n: 0 })
+  S.get('a').set('n', 5)
+  same(Z[value], [{ n: 1 }, { n: 2 }])
+  same(T[value], [{ n: 1 }, { n: 2 }])
   same(outside[value], { a: { n: 1 }, b: { n: 2 } })
+  same(copies, ['az'])
   // a fan below a filter, with a shared dependency: dispose the filter
   const N = 200
   const D = $({ t: 0 }, { runtime: rt })

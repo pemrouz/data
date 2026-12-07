@@ -102,6 +102,42 @@ test('clause 2b: a disposed view, and a view cut off with it, gives its last sta
   same(Z[value], [{ n: 1 }, { n: 5 }])
 })
 
+// A view whose rows are its parents' (an order, a tap) keeps no rows of its
+// own: disposed, it keeps a copy of the rows it had, whatever reads it after.
+test("clause 2b: a disposed view whose rows are its parents' (an order, a tap) gives its last state after later writes, a row removed and inside a batch too, and an except made over it later reads that state", () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+  const Z = S.az((x: Row, y: Row) => x.n - y.n)
+  const T = S.tap(() => {})
+  Z.dispose() // no view below either of them
+  T.dispose()
+  const lastZ = [{ n: 1 }, { n: 2 }]
+  const lastT = { a: { n: 1 }, b: { n: 2 } }
+  S.get('a').set('n', 40)
+  S.set('c', { n: 3 })
+  same(Z[value], lastZ)
+  same(T[value], lastT)
+  rt.batch(() => {
+    S.get('b').remove()
+    S.set('d', { n: 0 })
+    same(Z[value], lastZ) // a disposed view never pulls (2b)
+    same(T[value], lastT)
+  })
+  same(Z[value], lastZ)
+  same(T[value], lastT)
+  same(Z[node].rowCount(), 2)
+  same(Z[node].currentOrder(), ['a', 'b'])
+  // an except made now over a live source, the disposed tap its other
+  // operand: it is not cut off (its rows are its first operand's), and it
+  // reads the tap at its last state, a and b
+  const A = $({ a: 0, b: 0, c: 0, d: 0 }, { runtime: rt })
+  const E = A.except(T)
+  same(E[node].held, false)
+  same(Object.keys(E[value]), ['c', 'd'])
+  S.set('e', { n: 5 })
+  same(Object.keys(E[value]), ['c', 'd'])
+})
+
 //! Clause 3 — topological flush: exactly-once per node per commit; no sink sees a half-applied graph.
 test('clause 3: height-ordered propagation, exactly once, parents settled before a child sink fires', () => {
   const rt = new Runtime()
@@ -510,6 +546,45 @@ test('clause 7: an attach on a disposed or cut-off view gets its last state as i
   same(first['C after'], last)
   S.get('b').set('n', 6)
   D.set('t', 0)
+  same(told, [])
+})
+
+// The same for a disposed view whose rows are its parents', with no view
+// below it: its copy is the first state of every attach on it.
+test("clause 7: an attach on a disposed view whose rows are its parents' (an order, a tap) gets its last state as its first state after later writes, a row removed and inside a batch too, and nothing after", () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+  const Z = S.az((x: Row, y: Row) => x.n - y.n)
+  const T = S.tap(() => {})
+  Z.dispose()
+  T.dispose()
+  const first: Record<string, unknown> = {}
+  const told: string[] = []
+  const attach = (name: string, h: any) =>
+    h.sink({
+      init: (snap: Map<unknown, unknown>, order?: readonly unknown[]) =>
+        void (first[name] = { rows: Object.fromEntries(snap as any), order: order ? [...order] : null }),
+      apply: () => void told.push(name),
+    })
+  const last = { rows: { a: { n: 1 }, b: { n: 2 } }, order: ['a', 'b'] }
+  const lastT = { rows: last.rows, order: null } // a tap's order is its parent's: a keyed source has none
+  S.get('a').set('n', 40)
+  S.get('b').remove()
+  S.set('c', { n: 3 })
+  attach('Z after', Z)
+  attach('T after', T)
+  rt.batch(() => {
+    S.set('d', { n: 0 })
+    attach('Z in a batch', Z) // deferred to the commit (SCHEDULE_VERSION 4)
+    attach('T in a batch', T)
+    S.get('a').set('n', 41)
+  })
+  same(first['Z after'], last)
+  same(first['Z in a batch'], last)
+  same(first['T after'], lastT)
+  same(first['T in a batch'], lastT)
+  S.get('c').remove()
+  rt.batch(() => S.set('e', { n: 9 }))
   same(told, [])
 })
 

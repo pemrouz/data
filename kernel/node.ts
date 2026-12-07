@@ -728,6 +728,8 @@ export abstract class DataNode<Out> {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    // cut off before (cutBelow): it made its copy then, if it keeps one
+    const cut = this.held
     this.held = true
     for (const p of this.parents) {
       const i = p.children.indexOf(this)
@@ -737,13 +739,12 @@ export abstract class DataNode<Out> {
       }
     }
     // A node whose rows are its parents' keeps them, as they were at its
-    // last commit, if a view still reads them: one below it (a mirror of
-    // it, a view cut off below it). A scope's end disposes its nodes in the
-    // order they were made, parents first: a view below this one that the
-    // same scope disposes next reads nothing after, so it asks for no copy
-    // (with only such views below, or none, no copy is made).
-    if (this.domain === null && this.readsThrough() && this.children.some(staying) && rowsLive(this))
-      this.kept = keptThen(this)
+    // last commit, while a parent it reads them from can still change them
+    // (keepRows): its reads give that state from now on (SCHEDULE clauses
+    // 2b and 7), inside a batch too, whether its owner, its scope's end or
+    // data (clause 4) disposed it, and so do the views below it cut off
+    // with it. One cut off before made its copy then: never two.
+    if (!cut) keepRows(this)
     // every view whose rows come from this node is cut off (cutBelow), before
     // the links to it go: its functions are never called on rows that are gone
     this.runtime.cutHere(cutBelow(this))
@@ -1045,18 +1046,25 @@ function holdOff(n: DataNode<any>): void {
   }
 }
 
+// A node whose rows are its parents' (readsThrough), disposed or cut off
+// now: a copy of them as it gave them at its last commit (keptThen), while
+// a parent it reads them from can still change them (rowsLive), or as it
+// was made, made inside the batch open now after a write above it (its
+// birth, which no held parent holds). Over a backed source no copy: a read
+// of its rows throws (textkeys.ts readable).
+function keepRows(n: DataNode<any>): void {
+  if (n.domain === null && n.readsThrough() && (n.birth !== null || rowsLive(n))) n.kept = keptThen(n)
+}
+
 // Cut n off (cutBelow, holdOff): held, told nothing more (its births and the
 // subscriptions of its reactive arguments dropped). Its own children stay
 // linked to it (it gives them nothing more); it leaves its parents' children
 // in cutBelow's unlink, or in holdOff. A node whose rows are its parents'
-// keeps a copy of them first, if one is not held (keptThen; not `making`).
+// keeps a copy of them first (keepRows; one made over a held node keeps
+// its first state instead: keepMade).
 function hold(n: DataNode<any>, making = false): void {
   n.held = true
-  // (made inside the batch open now after a write above it, its rows are
-  // its parents' as it was made: its birth, which no held parent holds; over
-  // a backed source a read of a view below a disposed one throws, textkeys.ts
-  // readable: no copy)
-  if (!making && n.domain === null && n.readsThrough() && (n.birth !== null || rowsLive(n))) n.kept = keptThen(n)
+  if (!making) keepRows(n)
   n.birth = null // told nothing more: not even the commit it was made in
   const subs = n.argSubs
   if (subs !== null) {
