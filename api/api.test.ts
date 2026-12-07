@@ -2780,6 +2780,51 @@ test('a mirror over a mirror, or over a tap of one, reads what a mirror made now
   same(cases, 40)
 })
 
+// A mirror made inside a batch takes, at its commit, its parent's change
+// since it was made (its birth). Its parent, a mirror that moved on in the
+// batch between an ordered view and an unordered one that both hold no
+// rows, gives no such change: the mirror made in the batch kept the order
+// it was made with (an empty order over an unordered view, or none over an
+// ordered one), and so did a mirror of it.
+test('a mirror made in a batch over a mirror that then moves between an ordered view and an unordered one, both with no rows, turns with it, and a mirror over it too', () => {
+  const fails: string[] = []
+  let cases = 0
+  for (const [first, then] of [['un', 'ord'], ['ord', 'un']] as const)
+    for (const start of ['map', 'un', 'ord'] as const) {
+      if (start === first) continue
+      const rt = new Runtime()
+      const A = $([{ id: 'a', n: 1 }, { id: 'b', n: 2 }], { runtime: rt })
+      const views: Record<string, any> = {
+        map: A.map((r: any) => r), // unordered, with rows
+        un: A.filter((r: any) => r.n > 5),
+        ord: A.filter((r: any) => r.n > 5).az('n'),
+      }
+      const m = views[start].mirror()
+      let m2: any
+      let m3: any
+      rt.batch(() => {
+        m.set(views[first])
+        m2 = m.mirror()
+        m3 = m2.mirror()
+        m.set(views[then])
+      })
+      conform(m2[node])
+      const check = (when: string) => {
+        const fresh = m.mirror()
+        const want = JSON.stringify(fresh[value])
+        fresh.dispose()
+        const got = [JSON.stringify(m2[value]), JSON.stringify(m3[value])]
+        if (got[0] !== want || got[1] !== want) fails.push(`from ${start}, to ${first} then ${then}, ${when}: ${got.join(' ')}, not ${want}`)
+      }
+      check('after the batch')
+      A.insert({ id: 'c', n: 9 }) // a row both views hold
+      check('after an add')
+      cases++
+    }
+  same(fails, [])
+  same(cases, 4)
+})
+
 // data 4's own: a view that outlived a parent its owner disposed, or one
 // data stopped (clause 4), stayed a child of its other parents (a filter's
 // dependency, the hidden source of a reactive argument or of between's

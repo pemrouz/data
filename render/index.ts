@@ -1208,6 +1208,20 @@ export class MirrorNode<T> extends DataNode<T> {
     this.ctl.dispose()
   }
 
+  // Made inside the batch (DataNode.rebirth): a parent that holds no rows
+  // and turned ordered or unordered since (a mirror above moved between an
+  // ordered view and an unordered one) gives no change, so this mirror
+  // does not settle: it turns here, with the mirrors whose order is its own.
+  rebirth(seq: number, origin: OriginToken): boolean {
+    if (super.rebirth(seq, origin)) return true
+    const po = this.parents[0].currentOrder()
+    if ((this.order === null) !== (po === null)) {
+      this.order = po === null ? null : po.slice()
+      orderTurned(this)
+    }
+    return false
+  }
+
   settle(seq: number, origin: OriginToken): CommitBatch<T> | null {
     let dataBatch: CommitBatch<T> | null = null
     let repoint = false
