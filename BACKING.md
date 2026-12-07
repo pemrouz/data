@@ -122,6 +122,12 @@ reference backing, section 10, holds them all):
   with `abort`, and the source is then broken (section 4). `end` may throw
   clause 4's `AggregateError` when a sink threw; the commit has then
   completed, and the shell catches it and goes on *(added 2026-12-07)*.
+  When an operator throws while the commit settles, the commit does not
+  complete: `end` breaks the source, naming that error, and then throws
+  it. `end` and `abort` may also throw clause 4's `AggregateError` when a
+  sink or connect asked for during the take fails as it attaches at the
+  take's close (clause 7); the take is closed all the same
+  *(added 2026-12-07, after step 1's recheck)*.
 - **B3. Flags** are fero's SHAPES 10.6 field 1, as given: bits 0 and 1 the
   change type, bit 2 the row before follows, bit 3 the record left the row
   as it was, bit 4 the bytes hold only the listeners' fields, bit 5 the
@@ -205,6 +211,11 @@ starts a take.
   no longer be kept right: from then on every read of the source, every
   take told to it and every view or sink made on it throws, naming the
   first fault. Other sources on the runtime go on *(added 2026-12-07)*.
+  Views and sinks made before the fault keep their last state and are told
+  nothing more; reading them does not throw, because a check on every
+  node's read would cost every source. The shell, which has the error,
+  must treat the source and everything made on it as gone
+  *(added 2026-12-07, after step 1's recheck)*.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
