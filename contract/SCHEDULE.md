@@ -1,4 +1,4 @@
-# SCHEDULE.md — the v4 timing & consistency contract (SCHEDULE_VERSION 5)
+# SCHEDULE.md — the v4 timing & consistency contract (SCHEDULE_VERSION 6)
 
 This document is versioned and contract-tested: the executable suite in
 [../conformance/schedule.test.ts](../conformance/schedule.test.ts) covers every numbered clause
@@ -21,7 +21,9 @@ superset of v2's per-write settle, never a replacement.
    - (a) Source reads always see post-write values, including mid-batch.
    - (b) Derived reads mid-batch are consistent: the value returned reflects all writes so
      far (pull recompute of that node's ancestry) — but **no effect fires and no record is
-     emitted** by such a read; pending deltas keep buffering.
+     emitted** by such a read; pending deltas keep buffering. A disposed view, and a view cut
+     off with one (clause 4), gives its last state instead, inside a batch too
+     (SCHEDULE_VERSION 6).
 3. **Flush phase.** At batch close (immediately, for a bare write), consolidated batches
    propagate in topological order by node height (height = 1 + max(parent heights)). Each
    node processes each commit exactly once. No node or sink ever observes a half-applied
@@ -30,13 +32,20 @@ superset of v2's per-write settle, never a replacement.
    fns, DOM sinks) run after all operator state is settled, in topological order, each
    exception-isolated; failures collect into one `AggregateError` thrown after the drain
    completes. Operators are exception-isolated the same way (SCHEDULE_VERSION 5): a function
-   that throws inside one operator never starves the commit — every other node settles, every
-   effect runs, and the failure joins the same `AggregateError` with the original throw as its
-   `cause`. A row operator (`filter`, `map`, the compare filters) leaves the row its function
-   threw on OUT of its view, exactly as if the row did not match, and asks again when that row
-   next changes; any other operator that throws mid-settle is stopped (disposed, as if its owner
-   had called `dispose()`), because its state can no longer be trusted. However a commit ends,
-   it leaves nothing behind: the next commit, on any source, starts clean.
+   that throws inside one operator never starves the commit — every other node settles and
+   every effect runs (but for the views cut off with a stopped one, below), and the failure
+   joins the same `AggregateError` with the original throw as its `cause`. A row operator
+   (`filter`, `map`, the compare filters) leaves the row its function threw on OUT of its
+   view, exactly as if the row did not match, and asks again when that row next changes; any
+   other operator that throws mid-settle is stopped (disposed, as if its owner had called
+   `dispose()`), because its state can no longer be trusted. A view whose rows come from a
+   disposed or stopped view (through views too: a union's any operand, an intersect's or an
+   except's first; not a mirror, which can be moved) is cut off with it (SCHEDULE_VERSION 6):
+   it keeps its last state, settles in no later commit (nor in the commit in flight, if it
+   has not settled in it yet), none of its functions is called again, and its effects are told
+   nothing more. The same holds whether the view was stopped here or disposed by its owner or
+   by its scope's end. However a commit ends, it leaves nothing behind: the next commit, on
+   any source, starts clean.
 5. **Re-entrancy.** A write issued inside an effect queues as the NEXT commit, drained FIFO
    after the current flush completes. Cascades are bounded by a cycle cap (dev-mode error). The
    cap fires between commits and drops the rest of the queued cascade, so every write that ran
@@ -54,7 +63,9 @@ superset of v2's per-write settle, never a replacement.
    post-commit state (writes both before AND after the attach in that batch) and delivery
    starts at the NEXT commit; a write-free batch attaches at close against the unchanged
    state. (An attach from inside an effect keeps the established mid-flush semantics: its
-   init already contains the current commit, delivery starts at the next.)
+   init already contains the current commit, delivery starts at the next.) An attach on a
+   disposed view, or on a view cut off with one (clause 4), gets that view's last state as its
+   first state, inside a batch too, and is told nothing after it (SCHEDULE_VERSION 6).
 8. **Emission legality.** Within one batch: at most one row delta per key; `add` only for
    keys not live before the batch; `update`/`remove` only for keys live before the batch;
    no `update` whose written leaf satisfies `Object.is(prevLeaf, nextLeaf)` (no-phantom-events);

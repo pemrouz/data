@@ -22,7 +22,11 @@ export const SCHEMA_VERSION = 3 as const
 // v5: clause 4 (operators are exception-isolated like effects: a filter/map
 // leaves the row its function throws on out, any other operator that throws
 // is stopped) and clause 5 (the cycle cap leaves nothing behind).
-export const SCHEDULE_VERSION = 5 as const
+// v6: clause 4 (a view whose rows come from a disposed or stopped view is
+// cut off with it: it keeps its last state and is told nothing more), with
+// clause 2b (a disposed or cut-off view gives its last state, inside a batch
+// too) and clause 7 (an attach on one gets that state as its first).
+export const SCHEDULE_VERSION = 6 as const
 
 // ── Wire profiles ────────────────────────────────────────────────────────────
 // Native profile (SCHEMA_VERSION 3): stable keys, prev, path, move-with-key.

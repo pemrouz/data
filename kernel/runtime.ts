@@ -851,7 +851,7 @@ export class Runtime {
     this.viewFailures++
     errors.push(
       new Error(
-        `data: ${n.opName} view threw during a commit and is stopped (disposed) — the other views and effects still updated`,
+        `data: ${n.opName} view threw during a commit and is stopped (disposed) — the other views and effects still updated; the views whose rows come from it are cut off with it`,
         { cause: e },
       ),
     )
