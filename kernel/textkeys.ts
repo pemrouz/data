@@ -219,7 +219,9 @@ function textOrder(dom: RowDomain, o: readonly RowKey[]): RowKey[] {
 // A key of n as it goes out.
 export function keyOut(n: DataNode<any>, k: RowKey): RowKey {
   const d = n.domain
-  return d === null ? k : d.textOf(k)
+  if (d === null) return k
+  d.assertUsable()
+  return d.textOf(k)
 }
 
 // A key coming in to n: a text key becomes a row number (or -1: no row).
@@ -237,6 +239,7 @@ export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T) => void): v
     return
   }
   const d = n.domain
+  if (d !== null) d.assertUsable() // a broken source's views give no keys
   const order = n.currentOrder()
   if (order !== null) {
     // its order (a mirror's own rows may sit in another)
@@ -261,8 +264,9 @@ function cmpText(a: string, b: string): number {
 }
 
 export function orderOut(n: DataNode<any>): readonly RowKey[] | null {
-  const o = n.currentOrder()
   const d = n.domain
+  if (d !== null) d.assertUsable()
+  const o = n.currentOrder()
   return o === null || d === null ? o : textOrder(d, o)
 }
 
@@ -270,6 +274,7 @@ export function orderOut(n: DataNode<any>): readonly RowKey[] | null {
 // keys): an ordered node's rows in order (no keys show), an unordered
 // node's rows as an object by key, filled as eachOut gives them.
 export function materializeOut(n: DataNode<any>): unknown {
+  if (n.domain !== null) n.domain.assertUsable()
   const order = n.currentOrder()
   if (order !== null) {
     const snap = n.snapshot()
@@ -286,6 +291,7 @@ export function materializeOut(n: DataNode<any>): unknown {
 // arrival order (a numbered node: its text keys), compared in UTF-16 code
 // units as JavaScript's < does (BACKING.md section 5 item 5).
 export function edgeKeyOut(n: DataNode<any>, first: boolean): string | undefined {
+  if (n.domain !== null) n.domain.assertUsable()
   const text = keyText(n)
   let best: string | undefined
   n.each((k) => {

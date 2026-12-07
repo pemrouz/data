@@ -250,7 +250,8 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // A row number's text key, from the key cache: read from the backing at
   // most once per number (a notice that brings a row that was not there
   // drops the number's entry first, so a reused place never shows an old
-  // key).
+  // key). Reads check the fault first (assertUsable), the commit in flight
+  // does not: a fault one of its effects causes leaves it to complete.
   textOf(num: RowKey): string {
     const k = this.keys[num as number]
     return k !== undefined ? k : this.readKey(num as RowNumber)

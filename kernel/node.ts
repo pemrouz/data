@@ -42,6 +42,10 @@ export interface RowDomain {
   textOf(num: RowKey): string
   // a live row's number, from its text key; -1 when there is no such row
   numOfText(key: string): RowKey | -1
+  // throws, naming the fault, once the domain is broken: a read of a
+  // numbered view's keys or rows is not given after it (BACKING.md section
+  // 4, a broken source)
+  assertUsable(): void
 }
 
 let nextNodeId = 1

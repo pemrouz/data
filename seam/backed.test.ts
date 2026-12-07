@@ -5,7 +5,7 @@
 
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert'
-import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor, Runtime, runtime } from '../api/index.ts'
+import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor, Runtime, runtime, wireSink } from '../api/index.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 import { conform, conformScalar } from '../conformance/harness.ts'
 import { deeplyFrozen } from '../conformance/value-kit.ts'
@@ -800,6 +800,64 @@ test('backed: abort() drops the take, closes data\'s batch, and breaks the sourc
   assertBroken(three.h, three.t, three.bytes, /B3.*bits 6 and 7/)
 })
 
+test('backed: after a fault, a view made before it throws on a read of the source\'s rows or keys, naming the fault; its own state reads as it was; no read asks the backing', () => {
+  // the shell aborts a take: nothing of it is committed
+  const b = new RefBacking({ rows: { a: { v: 1, g: 'x' }, c: { v: 3, g: 'y' } } })
+  let teller: Teller | null = null
+  const h = backed({
+    bind: (t: Teller) => {
+      teller = t
+      b.bind(t)
+    },
+    size: () => b.size(),
+    find: (k, o) => b.find(k, o),
+    read: (n, o) => b.read(n, o),
+    numOf: (k) => b.numOf(k),
+    keyOf: (n) => b.keyOf(n),
+    pass: (o, v) => b.pass(o, v),
+    listen: (on, f) => b.listen(on, f),
+  })
+  b.take()
+  const f = h.filter((r: any) => r.v > 0)
+  const m = h.map((r: any) => r.v)
+  const z = h.az('v')
+  const zm = h.az('v').mirror() // an ordered view that holds its rows itself
+  const k = h.keys()
+  const s = h.sum('v')
+  const avg = h.avg('v')
+  const g = h.group((r: any) => r.g)
+  const ok = { f: f[value], m: m[value], z: z[value], zm: zm[value], k: k[value], g: g[value] } // every key read once: the cache holds them
+  assert.deepStrictEqual(ok.f, { a: { v: 1, g: 'x' }, c: { v: 3, g: 'y' } })
+  ;(teller as unknown as Teller).begin(new Uint8Array(4))
+  ;(teller as unknown as Teller).abort('the kernel take failed')
+  const calls = JSON.stringify(b.calls)
+  const named = (e: Error): boolean => /is broken, since: the shell aborted a take.*the kernel take failed/.test(e.message)
+  // the source's rows or keys: a filter's rows (its keys as text), a child
+  // read by text key, an ordered view's rows
+  for (const [name, v] of [['filter', f], ['map', m], ['keys', k]] as const) {
+    assert.throws(() => v[value], named, `${name} [value]`)
+    assert.throws(() => v.snapshot(), named, `${name} snapshot()`)
+    assert.throws(() => v.each(() => {}), named, `${name} each()`)
+    assert.throws(() => v.a[value], named, `${name} child read`)
+    assert.throws(() => v.get('a')[value], named, `${name} get()`)
+    assert.throws(() => v.first(), named, `${name} first()`) // its smallest text key
+  }
+  assert.throws(() => z[value], named, 'az [value]')
+  assert.throws(() => z.each(() => {}), named, 'az each()')
+  assert.throws(() => z.a[value], named, 'az child read')
+  assert.throws(() => zm[value], named, 'a mirror of az [value]')
+  assert.throws(() => z.first(), named, 'az first()')
+  // a subscription made now on such a view: its first state is such a read
+  assert.throws(() => z.sink({ init: () => {}, apply: () => {} }), named, 'az sink()')
+  assert.throws(() => wireSink(f, () => {}), named, 'filter wireSink()')
+  // served wholly from the view's own state: as it was
+  assert.strictEqual(s[value], 4)
+  assert.strictEqual(avg[value], 2)
+  assert.deepStrictEqual(g[value], ok.g)
+  assert.strictEqual(f.rowCount(), 2)
+  assert.strictEqual(JSON.stringify(b.calls), calls, 'no read asked the backing')
+})
+
 test('backed: a begin told from inside the take\'s own commit is refused, and the commit in flight completes', () => {
   // a sink of the take's commit calls begin() (the reviewers' reenter case)
   const b = new RefBacking({ rows: { a: { v: 1 } } })
@@ -831,12 +889,16 @@ test('backed: a begin told from inside the take\'s own commit is refused, and th
   })
   B.sink({ apply: (bt: any) => seen.push('second sink: ' + JSON.stringify(bt.rows.map((d: any) => [d.op, d.key, d.row, d.prev]))) })
   const view = B.map((r: any) => r.v * 10)
+  const viewSeen = record(view)
   b.write('a', ['v'], 2)
   b.take() // end() returns: the sink caught its error, and the commit completed
   assert.strictEqual(seen.length, 2)
   assert.match(seen[0], /^begin refused: data: the backing broke B2.*inside a data call.*inside the commit of the take before/)
   assert.strictEqual(seen[1], 'second sink: [["update","a",{"v":2},{"v":1}]]')
-  assert.deepStrictEqual(view[value], { a: 20 }) // the views settled the whole take
+  // the views settled the whole take, and their sinks after the fault were
+  // told it too; a read of the view now throws, naming the fault
+  assert.deepStrictEqual(viewSeen.batches, [[{ op: 'update', key: 'a', row: 20, prev: 10, path: [] }]])
+  assert.throws(() => view[value], /is broken, since: the backing broke B2.*inside the commit of the take before/)
   // the source is broken after its commit: the shell's take was refused
   assert.throws(() => B.a[value], /is broken, since: the backing broke B2.*inside the commit of the take before/)
   b.write('a', ['v'], 3)
@@ -895,9 +957,10 @@ test('backed: an operator that throws as a take\'s commit settles breaks the sou
   assert.throws(() => h.sink({ apply: () => {} }), named)
   b.write('d', ['v'], 5)
   assert.throws(() => b.take(), named) // the next take
-  // a view made before the fault keeps its last state, told nothing more (section 4)
+  // a view made before the fault is told nothing more, and a read of its
+  // rows throws, naming the fault (section 4)
   assert.deepStrictEqual(seen.batches, [])
-  assert.deepStrictEqual(f[value], { a: { v: 1 }, c: { v: 3 } })
+  assert.throws(() => f[value], named)
   // the runtime goes on
   assert.strictEqual(runtime().spanOwner, null)
   const p = $({ x: 1 }) as any
