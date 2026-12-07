@@ -86,7 +86,7 @@
 // operator that throws as the take's commit settles does: that commit did
 // not complete (BACKING.md B2).
 
-import { DataNode, type RowDomain } from '../kernel/node.ts'
+import { DataNode, cutOff, type RowDomain } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
 import { decodeValue, decodeFields } from './value.ts'
@@ -497,8 +497,13 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // on it throws, naming the first fault. Other sources go on.
 
   // The first fault is kept; a later one is not (it names the same break).
+  // At the first, the views over the source are cut off (cutOff): told
+  // nothing more from any parent, so a plain source that feeds one commits.
   private fail(e: Error): Error {
-    if (this.fault === null) this.fault = e
+    if (this.fault === null) {
+      this.fault = e
+      cutOff(this)
+    }
     return e
   }
 

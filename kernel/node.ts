@@ -302,6 +302,14 @@ export abstract class DataNode<Out> {
     return this.snapshot().get(key)
   }
 
+  // Whether this node's rows come from parent p, as opposed to a parent
+  // that only makes it run again (a filter's dependency, the hidden source
+  // of a reactive argument or of between's bounds, a mirror's control): its
+  // first parent; every operand of a set operator (which overrides this).
+  takesRowsFrom(p: DataNode<any>): boolean {
+    return this.parents[0] === p
+  }
+
   // A node that can no longer be kept right throws here, so no view (in the
   // constructor above, for each parent) and no subscription (connect) is
   // made on it. Only a broken backed source does (data 5, BACKING.md
@@ -348,6 +356,34 @@ export abstract class DataNode<Out> {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+// data 5: a backed source broke (BACKING.md section 4). Every view over it
+// (each node whose rows come from it, or from a view over it: takesRowsFrom)
+// is told nothing more, from any parent: it is taken out of each parent's
+// children. So a write to a plain source that feeds such a view (a filter's
+// dependency, a reactive argument's hidden source) commits as if the view
+// were not there, and the view keeps its last state. A view whose rows come
+// from elsewhere (a plain view with a dependency over the source) stays, and
+// that dependency is told nothing more.
+export function cutOff(src: DataNode<any>): void {
+  const over: DataNode<any>[] = []
+  const seen = new Set<DataNode<any>>([src])
+  const stack: DataNode<any>[] = [src]
+  while (stack.length > 0) {
+    const x = stack.pop() as DataNode<any>
+    for (const c of x.children)
+      if (!seen.has(c) && c.takesRowsFrom(x)) {
+        seen.add(c)
+        over.push(c)
+        stack.push(c)
+      }
+  }
+  for (const n of over)
+    for (const p of n.parents) {
+      const i = p.children.indexOf(n)
+      if (i >= 0) p.children.splice(i, 1)
+    }
+}
 
 // Clause-7 wrapper for every public snapshot-then-connect site (api sink()/
 // connect(), connectPath, connectRecords, wireSink). Outside a batch the

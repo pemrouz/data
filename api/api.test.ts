@@ -627,3 +627,40 @@ test('data 5: a view over a backed source whose making throws leaves its listeni
   assert.strictEqual(b.listens.length, calls)
   assert.deepStrictEqual(b.listens.slice(-2), [on(null), OFF])
 })
+
+test('data 5: a view over a broken backed source is told nothing more from any parent: a plain source that feeds it commits, and the view keeps its last state', () => {
+  const b = new RefBacking({ rows: { a: { n: 1, price: 2 }, c: { n: 3, price: 4 } } })
+  const X = backed(b)
+  const P = $({ t: 2, col: 'price', w: [0, 2] })
+  const f = X.filter((r: any) => r.n > P.t[value], P) // a filter's dependency
+  const gt = X.gt('n', P.get('t')) // a reactive threshold
+  const sum = X.sum(P.get('col')) // a reactive column
+  const bw = X.between('n', P.get('w')) // reactive bounds
+  const len = X.length()
+  const pw = P.filter((_v: unknown, k: string) => k !== 'w', len) // a plain view with a dependency over the source
+  const commits: string[] = []
+  P.sink({ apply: (bt: any) => commits.push(bt.rows.map((d: any) => d.key).join()) })
+  b.take() // listening is on from here
+  const was = [f.rowCount(), gt.rowCount(), sum[value], bw.rowCount(), len[value]]
+  assert.deepStrictEqual(was, [1, 1, 6, 1, 2])
+  // the shell aborts a take: the source is broken
+  const teller = (b as any).teller
+  teller.begin(new Uint8Array(4))
+  teller.abort('the kernel take failed')
+  const named = /is broken, since: the shell aborted a take.*the kernel take failed/
+  assert.throws(() => X[value], named)
+  // each write to the plain source commits, as if the views were not there
+  P.set('t', 0)
+  P.set('col', 'n')
+  P.set('w', [0, 9])
+  assert.deepStrictEqual(commits, ['t', 'col', 'w'])
+  assert.deepStrictEqual(P[value], { t: 0, col: 'n', w: [0, 9] })
+  // the views keep their last state: what is served from their own state reads as it was
+  assert.deepStrictEqual([f.rowCount(), gt.rowCount(), sum[value], bw.rowCount(), len[value]], was)
+  // and what needs the source's rows or keys throws, naming the fault, as before
+  for (const v of [f, gt, bw]) assert.throws(() => v[value], named)
+  // a plain view whose dependency is over the broken source goes on with its own rows
+  P.set('z', 1)
+  assert.deepStrictEqual(Object.keys(pw[value]), ['t', 'col', 'z'])
+  assert.deepStrictEqual(commits, ['t', 'col', 'w', 'z'])
+})

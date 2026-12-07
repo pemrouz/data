@@ -139,6 +139,11 @@ export class SetOpNode<T> extends DataNode<T> {
   declare pdScratch: Map<RowKey, RowDelta<T>> | undefined // PRIMARY deltas this commit (pre-state reconstruction)
   declare udScratch: Map<RowKey, (RowDelta<T> | undefined)[]> | undefined // union only: per-parent deltas
 
+  // every operand is a parent whose rows it takes (DataNode.takesRowsFrom)
+  takesRowsFrom(p: DataNode<any>): boolean {
+    return this.parents.includes(p)
+  }
+
   constructor(runtime: Runtime, variant: SetVariant, primary: DataNode<T>, others: readonly DataNode<T>[]) {
     // Operands validate + dedup BEFORE attach (validatedOperands throws on a
     // non-view operand without touching any parent's children — see its
