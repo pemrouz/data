@@ -408,9 +408,18 @@ export class Runtime {
             // error is always thrown alone, never inside an AggregateError:
             // a consumer tells a cut write loop by that shape (fero's main
             // does). The errors the flush collected before it are kept
-            // (clause 4) as its `cause`, one AggregateError of them.
+            // (clause 4) as its `cause`, one AggregateError of them. The
+            // attaches asked for by a write-free queued batch that ran (no
+            // commit came after it to run them) run first, each isolated,
+            // against the settled state, their errors with the others; a
+            // write one of them asks for is the cascade's, and is dropped
+            // with the rest. They used to wait for a later commit.
             if (rounds > REENTRANCY_CAP) {
               this.dropQueue()
+              if (this.attaches !== null) {
+                this.drainAttaches(errors)
+                this.dropQueue()
+              }
               const msg = `data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits and queued writes, counted together — cycle?`
               if (errors.length === 0) throw new Error(msg)
               throw new Error(msg, {
@@ -499,9 +508,8 @@ export class Runtime {
   // dropped write's count on its source (SourceNode.queued, which makes a
   // view made in a batch over it keep a birth), and the births of the views
   // made in a queued batch that ran before a write the cap dropped. No
-  // queued write and no birth waits after the cap. (Left open, as on data
-  // 4: an attach asked for in a write-free queued batch just before the cap
-  // waits for a later commit.)
+  // queued write and no birth waits after the cap, nor an attach (flush runs
+  // those first).
   private dropQueue(): void {
     const q = this.queue
     this.queue = []

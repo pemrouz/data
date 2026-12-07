@@ -1962,6 +1962,80 @@ test('the cascade cap keeps the errors its flush collected before it: a view sto
   assert.strictEqual(c2.z[value], 500) // it counts each commit and each queued write run
 })
 
+// data 4's own: a write-free batch queued by an effect defers its attaches
+// to the next commit of the flush (clause 7); when the cascade cap came
+// before that commit, they waited for a later write on the runtime, and
+// their errors were never thrown. Now they run before the cap's error is
+// thrown, each isolated, their errors on its `cause`, and a write one of
+// them asks for is dropped with the rest of the cascade.
+test('the cascade cap runs the attaches a write-free queued batch asked for just before it, each isolated, their errors on its cause, and drops the writes they ask for (clauses 4, 5 and 7)', () => {
+  // Each round an effect queues a write-free batch that asks for a sink
+  // whose init writes and throws, and a sink that attaches, then the next
+  // round's write. `pad` writes first shift where the cap falls: with one
+  // of them it falls just after such a batch ran, before any commit could
+  // run its attaches.
+  let hit = 0
+  for (let pad = 0; pad < 5; pad++) {
+    const rt = new Runtime()
+    const c = $({ z: 0 }, { runtime: rt })
+    const d = $({ p: 0 }, { runtime: rt })
+    const s = $({ a: { n: 0 } }, { runtime: rt })
+    let asked = 0
+    let inits = 0
+    let applies = 0
+    let stop = false
+    let first = true
+    let lastRan = false // the last thing the cascade ran was such a batch
+    c.sink({
+      apply() {
+        if (stop) return
+        lastRan = false
+        if (first) {
+          first = false
+          for (let j = 0; j < pad; j++) d.set('p', j + 1)
+        }
+        rt.batch(() => {
+          const n = ++asked
+          lastRan = true
+          s.sink({
+            init() {
+              inits++
+              s.set('w' + n, { n }) // queued: the cascade's
+              throw new Error('init ' + n)
+            },
+            apply() {},
+          })
+          s.sink({ init: () => void inits++, apply: () => void applies++ }) // attached
+        })
+        c.set('z', asked)
+      },
+    })
+    assert.throws(
+      () => c.set('z', -1),
+      (e: any) => {
+        assert.ok(!(e instanceof AggregateError), `pad ${pad}: thrown alone`)
+        assert.match(e.message, /^data: re-entrant write cascade exceeded 1000 commits/)
+        const errs = (e.cause as AggregateError).errors.filter((x: any) => /^init \d+$/.test(x.message))
+        assert.deepStrictEqual(errs.map((x: any) => x.message), Array.from({ length: asked }, (_, i) => 'init ' + (i + 1)), `pad ${pad}: every attach ran, once, in order`)
+        return true
+      },
+    )
+    stop = true
+    if (lastRan) hit++
+    assert.strictEqual(inits, 2 * asked, `pad ${pad}: no attach waits after the cap`)
+    // the writes the attaches asked for after the last commit were dropped
+    // with the cascade: a later write starts clean, and every sink is told it once
+    const rows = Object.keys(s[value]).length
+    applies = 0
+    d.set('p', -1)
+    assert.strictEqual(inits, 2 * asked)
+    assert.strictEqual(Object.keys(s[value]).length, rows, `pad ${pad}: a dropped write ran later`)
+    s.set('x', { n: -1 })
+    assert.strictEqual(applies, asked, `pad ${pad}`)
+  }
+  assert.strictEqual(hit, 1, 'one pad puts such a batch last before the cap')
+})
+
 test('a write-free batch runs its deferred attaches each isolated: a sink whose init throws does not stop the ones after it, and its error is thrown in clause 4\'s AggregateError (clauses 4 and 7)', () => {
   // Before the fix the first attach that threw stopped the rest: the second
   // sink's handle looked live and never attached, so no later write reached it.
