@@ -230,6 +230,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     this.fields = null
     this.fault = null
     this.domain = this // its keys, and its views' keys, are this backing's row numbers
+    this.noArrival = true // its pass order is its row numbers' order: never given out
     backing.bind(new BackedTeller(this))
     backing.listen(true, this.fields) // step 1: always listening, to the whole row
   }

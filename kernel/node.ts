@@ -64,6 +64,11 @@ export abstract class DataNode<Out> {
   // operator keeps its first parent's (BACKING.md section 5). Set once,
   // when the node is made; never read per delta.
   domain: RowDomain | null = null
+  // true: this node has no arrival order to give — a numbered node, or a
+  // view whose rows came from one (a bucket view over a backed source, and
+  // the views over it). Where data 4 uses arrival, such a node uses its
+  // keys' order as text (BACKING.md section 5 item 5). Set once, when made.
+  noArrival = false
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -91,7 +96,10 @@ export abstract class DataNode<Out> {
     this.opName = opName
     this.runtime = runtime
     this.parents = parents
-    if (kind === 'operator' && parents.length > 0) this.domain = parents[0].domain
+    if (kind === 'operator' && parents.length > 0) {
+      this.domain = parents[0].domain
+      this.noArrival = parents[0].noArrival
+    }
     let h = 0
     for (const p of parents) {
       if (p.height + 1 > h) h = p.height + 1

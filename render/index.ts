@@ -1114,6 +1114,10 @@ export class MirrorNode<T> extends DataNode<T> {
       throw new Error(
         'data: mirror.set() to a view of another key domain — a mirror keeps the keys of the views it points at, and a backed source keys its rows by its own row numbers; point it at views of one source kind',
       )
+    if (nextNode.noArrival !== this.noArrival)
+      throw new Error(
+        'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
+      )
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).
     const stack: DataNode<any>[] = [nextNode]

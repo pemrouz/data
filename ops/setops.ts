@@ -146,6 +146,8 @@ export class SetOpNode<T> extends DataNode<T> {
     // list still contributes to othersMask, so except(a, a) maps the primary
     // bit into othersMask → honestly empty.
     super(runtime, 'operator', variant, validatedOperands(variant, primary, others))
+    // no arrival order if any operand has none (BACKING.md section 5 item 5)
+    for (const p of this.parents) if (p.noArrival) this.noArrival = true
     const unique = this.parents as readonly DataNode<T>[]
     this.variant = variant
     this.othersMask = 0

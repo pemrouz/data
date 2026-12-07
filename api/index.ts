@@ -431,8 +431,9 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         const n = state.node
         if (n instanceof BackedSource) return childHandle(state, n.edgeKey(true) ?? '0') // the smallest text key
         const order = n.currentOrder()
-        // a numbered view: the first of its order, or its smallest text key
-        if (n.domain !== null) return childHandle(state, (order ? (order.length > 0 ? String(keyOut(n, order[0])) : undefined) : edgeKeyOut(n, true)) ?? '0')
+        // a view with no arrival order (numbered): the first of its order,
+        // or its smallest key as text
+        if (n.noArrival) return childHandle(state, (order ? (order.length > 0 ? String(keyOut(n, order[0])) : undefined) : edgeKeyOut(n, true)) ?? '0')
         const k = order ? order[0] : n.snapshot().keys().next().value
         return childHandle(state, String(k ?? 0))
       }
@@ -442,7 +443,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         const n = state.node
         if (n instanceof BackedSource) return childHandle(state, n.edgeKey(false) ?? '0') // the largest text key
         const order = n.currentOrder()
-        if (n.domain !== null) return childHandle(state, (order ? (order.length > 0 ? String(keyOut(n, order[order.length - 1])) : undefined) : edgeKeyOut(n, false)) ?? '0')
+        if (n.noArrival) return childHandle(state, (order ? (order.length > 0 ? String(keyOut(n, order[order.length - 1])) : undefined) : edgeKeyOut(n, false)) ?? '0')
         let k: RowKey | undefined
         if (order) k = order[order.length - 1]
         else for (k of n.snapshot().keys());

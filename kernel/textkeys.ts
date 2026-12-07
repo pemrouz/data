@@ -192,14 +192,14 @@ export function materializeOut(n: DataNode<any>): unknown {
   return o
 }
 
-// The smallest (first) or largest text key of an unordered numbered node,
-// compared in UTF-16 code units as JavaScript's < does (BACKING.md section 5
-// item 5): a numbered node has no arrival order to give.
+// The smallest (first) or largest key, as text, of an unordered node with no
+// arrival order (a numbered node: its text keys), compared in UTF-16 code
+// units as JavaScript's < does (BACKING.md section 5 item 5).
 export function edgeKeyOut(n: DataNode<any>, first: boolean): string | undefined {
-  const d = n.domain as RowDomain
+  const text = keyText(n)
   let best: string | undefined
   n.each((k) => {
-    const t = d.textOf(k)
+    const t = text(k)
     if (best === undefined || (first ? t < best : t > best)) best = t
   })
   return best
@@ -229,12 +229,21 @@ export function keyText(n: DataNode<any>): (k: RowKey) => string {
   return d === null ? String : (k) => d.textOf(k)
 }
 
-// Rows of a numbered node in text-key order (UTF-16 code units, JavaScript's
-// <): the order a numbered node has instead of arrival (BACKING.md section 5
-// item 5). Keys stay row numbers.
-export function inTextOrder<T>(d: RowDomain, rows: Iterable<readonly [RowKey, T]>): [RowKey, T][] {
+// The order a node with no arrival order uses instead (BACKING.md section 5
+// item 5): its keys as text — a numbered node's text keys, or the own keys
+// of a view whose rows came from one (a bucket view over a backed source).
+// null: the node has an arrival order (every data 4 node).
+export function keyOrderOf(n: DataNode<any>): ((k: RowKey) => string) | null {
+  if (!n.noArrival) return null
+  const d = n.domain
+  return d === null ? String : (k) => d.textOf(k)
+}
+
+// Rows in the order of their keys as text (UTF-16 code units, JavaScript's
+// <), keyed as they were (a numbered node's stay row numbers).
+export function inTextOrder<T>(text: (k: RowKey) => string, rows: Iterable<readonly [RowKey, T]>): [RowKey, T][] {
   const xs: { t: string; k: RowKey; r: T }[] = []
-  for (const [k, r] of rows) xs.push({ t: d.textOf(k), k, r })
+  for (const [k, r] of rows) xs.push({ t: text(k), k, r })
   xs.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
   const out = new Array<[RowKey, T]>(xs.length)
   for (let i = 0; i < xs.length; i++) out[i] = [xs[i].k, xs[i].r]

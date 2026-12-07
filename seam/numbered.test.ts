@@ -400,3 +400,38 @@ test('numbered: distinct exposes, for each value, the row with the smallest text
   }
   assert.deepStrictEqual(seen, Array(3).fill(JSON.stringify(['1', 1, '1', '1'])))
 })
+
+test('numbered: a bucket view over a backed source has no arrival order either: its keys\' order instead', () => {
+  const rows = { m: { g: 'q' }, b: { g: 'b' }, z: { g: 'm' }, a: { g: 'z' }, k: { g: 'a' } }
+  const seen: string[] = []
+  for (const seed of [undefined, 6, 8]) {
+    const { h } = setup(rows, { seed })
+    const g = h.group((r: any) => r.g)
+    const order = (v: any): string => {
+      const out: string[] = []
+      v.sink({ init: (_s: unknown, o: string[]) => out.push(...o), apply: () => {} }).dispose()
+      return out.join('')
+    }
+    assert.strictEqual(g[node].domain, null)
+    assert.strictEqual(g[node].noArrival, true)
+    seen.push([
+      Object.keys(g.first()[value]).join(''), Object.keys(g.last()[value]).join(''),
+      order(g.limit(2)), order(g.reverse()),
+      g.reduce((acc: string, _b: unknown, k: string) => acc + k, '')[value],
+      // one distinct value ('1'), shown as the smallest bucket's projection
+      JSON.stringify(g.distinct((b: object) => (Object.keys(b)[0] === 'k' ? 1 : '1'))[value]),
+    ].join(' '))
+  }
+  // buckets a b m q z hold k b z m a
+  assert.deepStrictEqual(seen, Array(3).fill('k a ab zqmba abmqz {"1":1}'))
+  // a mirror does not move between such a view and one with an arrival order
+  const { h } = setup(rows)
+  const P = $({ x: { g: 'x' } }) as any
+  const pm = P.group((r: any) => r.g).mirror()
+  assert.throws(() => pm.set(h.group((r: any) => r.g)), /arrival order/)
+  const am = h.group((r: any) => r.g).mirror()
+  assert.throws(() => am.set(P.group((r: any) => r.g)), /arrival order/)
+  assert.doesNotThrow(() => am.set(h.length((r: any) => r.g)))
+  // a plain source's bucket views keep their arrival order
+  assert.strictEqual(P.group((r: any) => r.g)[node].noArrival, false)
+})
