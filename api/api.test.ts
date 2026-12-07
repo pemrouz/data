@@ -1643,6 +1643,45 @@ test('after a batch queued by an effect and a queued write that changes nothing,
   }
 })
 
+// A flush that ends in the cascade cap's throw keeps the births still
+// waiting: the cap's throw leaves the last queued batch's write to s
+// uncommitted, and the views that batch made after it (with births) must
+// take it once, at the next commit, as the other writes of s. The flush
+// drops births after its loop, not in its finally; dropped there, the
+// filter would be told the insert a second time, and the sum count it
+// twice.
+test('a flush that ends at the cascade cap keeps the births of views made in its last batch: the next commit tells them the batch once (conform) and the sum is right', () => {
+  const rt = new Runtime()
+  const s = $({ a: { n: 0 }, b: { n: 100 } }, { runtime: rt })
+  const c = $({ z: 0 }, { runtime: rt })
+  let i = 0
+  let f: any = null
+  let v: any = null
+  let stop = false
+  c.sink({
+    apply() {
+      if (stop) return
+      rt.batch(() => {
+        i++
+        s.set('k' + i, { n: i }) // a write above: the views made next keep a birth
+        f = s.filter(() => true)
+        conform(f[node])
+        v = f.sum('n')
+        c.set('z', i) // and so on, past the cap
+      })
+    },
+  })
+  assert.throws(() => c.set('z', -1), /re-entrant write cascade exceeded/)
+  stop = true
+  assert.strictEqual(i, 500)
+  const told: string[] = []
+  f[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => told.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
+  s.get('b').set('n', 101) // conform() throws here on an illegal batch
+  assert.deepStrictEqual(told, ['update b']) // k500 is in f's first state already
+  assert.strictEqual(v[value], 101 + (500 * 501) / 2) // 125,351
+  assert.strictEqual(v[value], s.sum('n')[value])
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)
