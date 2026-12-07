@@ -15,7 +15,10 @@
 // import in the tarball). Gates after emit: every module passes `node --check`, no `.ts` or
 // `node:` specifier survives, package.json declares no runtime dependencies, and a consumer
 // smoke runs the built entries in a fresh Node process (no flags): a source, a filter, a fold,
-// a batch, the jsx runtime, the devtools entry attaching to $.
+// a batch, the jsx runtime, the devtools entry attaching to $; and data 5's surface: a backed
+// source on a runtime of its own over a small backing written in the smoke (a take told as
+// read-again items, one told as notices, reads by key, versionOf, text keys in their order,
+// listening on and off, writes refused), and $(value, { runtime, name }) with the lane's versions.
 //
 // Run: node build.mjs      (npm run build; prepublishOnly runs it before the test + type gates)
 
@@ -95,6 +98,117 @@ assert.equal(typeof dt.inspect, 'function', 'devtools exports inspect')
 assert.equal(typeof $.inspect, 'function', 'the devtools entry attaches to $ outside a browser')
 const info = dt.inspect(rows)
 assert.ok(info && typeof info === 'object' && Object.keys(info).length > 0, 'inspect resolves a handle to its info')
+
+// data 5: a backed source over a small backing written here, with its own
+// encoder of fero's value form (objects, small whole numbers, ASCII text),
+// on a runtime of its own
+const { backed, versionOf, lane, HOT, Runtime } = await import(u('api/index.js'))
+function encode (v) {
+  const out = []
+  const varint = (n) => { while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n = Math.floor(n / 128) } out.push(n) }
+  const text = (s) => { varint(s.length); for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i)) }
+  const val = (x) => {
+    if (typeof x === 'number') { out.push(5); varint(x >= 0 ? 2 * x : -2 * x - 1) }
+    else if (typeof x === 'string') { out.push(7); text(x) }
+    else { out.push(8); const ks = Object.keys(x); varint(ks.length); for (const k of ks) { text(k); val(x[k]) } }
+  }
+  val(v)
+  return Uint8Array.from(out)
+}
+class SmokeBacking {
+  rows = new Map() // text key -> { num, b (bytes, or null once removed), ver }
+  keys = [] // row number -> text key
+  teller = null
+  on = false
+  offInWindow = true // a take whose window was open while data did not listen is read again (B5)
+  listens = []
+  bind (t) { this.teller = t }
+  size () { let n = 0; for (const r of this.rows.values()) if (r.b !== null) n++; return n }
+  fill (r, out, withKey) {
+    if (r === undefined || r.b === null) return false
+    out.num = r.num; if (withKey) out.key = this.keys[r.num]; out.ver = r.ver; out.buf = r.b; out.at = 0; out.len = r.b.length
+    return true
+  }
+  find (k, out) { return this.fill(this.rows.get(k), out, false) }
+  read (n, out) { return this.fill(this.rows.get(this.keys[n]), out, true) }
+  numOf (k) { const r = this.rows.get(k); return r !== undefined && r.b !== null ? r.num : -1 }
+  keyOf (n) { return this.keys[n] }
+  pass (out, visit) { for (const k of this.keys) if (this.fill(this.rows.get(k), out, true)) visit() }
+  listen (on, fields) { this.listens.push([on, fields]); this.on = on; if (!on) this.offInWindow = true }
+  // one take: each key set to a row, or removed (undefined), at version ver
+  take (writes, ver) {
+    const told = []
+    const parts = [new Uint8Array(1)]
+    let size = 1
+    const put = (b) => { const at = size; if (b !== null) { parts.push(b); size += b.length } return at }
+    for (const [k, v] of Object.entries(writes)) {
+      let r = this.rows.get(k)
+      if (r === undefined) { r = { num: this.keys.length, b: null, ver: NaN }; this.keys.push(k); this.rows.set(k, r) }
+      const before = r.b
+      r.b = v === undefined ? null : encode(v)
+      r.ver = v === undefined ? NaN : ver
+      told.push({ num: r.num, before, after: r.b })
+    }
+    const listened = this.on
+    const again = listened && this.offInWindow
+    this.offInWindow = !listened
+    if (!listened) return // nothing listens: a take may go untold (B7)
+    const items = told.map((x) => {
+      const pat = put(x.before)
+      const plen = x.before === null ? 0 : x.before.length
+      if (again) return () => this.teller.again(x.num, pat, plen)
+      const type = x.before === null ? 1 : x.after === null ? 2 : 0
+      const flags = type | 4 | (x.after === null ? 32 : 0)
+      const at = x.after === null ? -1 : put(x.after)
+      const len = x.after === null ? 0 : x.after.length
+      return () => this.teller.notice(flags, x.num, ver, at, len, pat, plen)
+    })
+    const bytes = new Uint8Array(size)
+    let p = 0
+    for (const b of parts) { bytes.set(b, p); p += b.length }
+    this.teller.begin(bytes)
+    for (const tell of items) tell()
+    this.teller.end()
+  }
+}
+const seq0 = runtime().seq
+const rt = new Runtime()
+const shell = new SmokeBacking()
+const server = backed(shell, { runtime: rt, name: 'smoke' })
+assert.deepEqual(shell.listens, [], 'nothing listens at bind')
+const total = server.sum('n')
+assert.deepEqual(shell.listens, [[true, ['n']]], 'sum(n) listens to its one field')
+const seq1 = rt.seq
+shell.take({ a: { n: 1, s: 'x' }, b: { n: 2, s: 'y' } }, 1) // read again: listening came on
+assert.equal(total[value], 3, 'a take told as read-again items lands in the fold')
+const big2 = server.filter((r) => r.n > 1)
+shell.take({ c: { n: 10, s: 'z' }, a: { n: 5, s: 'x' }, b: undefined }, 2) // notices
+assert.equal(total[value], 15, 'a take told as notices lands in the fold')
+assert.equal(rt.seq, seq1 + 2, "one commit a take, on the source's runtime")
+assert.equal(runtime().seq, seq0, "no commit on the module's runtime")
+const a1 = server.get('a')[value]
+const a2 = server.get('a')[value]
+assert.deepEqual(a1, { n: 5, s: 'x' }, 'a read by key')
+assert.ok(Object.isFrozen(a1) && a1 !== a2, 'each read is a new frozen value')
+assert.equal(versionOf(server, 'a'), 2, 'versionOf reads the backing')
+assert.equal(versionOf(server, 'b'), undefined, 'a removed row has no version')
+assert.deepEqual(Object.keys(big2[value]), ['a', 'c'], 'a view gives text keys, in their order')
+assert.throws(() => server.set('d', { n: 1 }), /backed source/, 'writes on a backed source throw')
+total.dispose()
+big2.dispose()
+assert.deepEqual(shell.listens.at(-1), [false, null], 'the last listener gone, listening stops')
+
+// data 5: $(value, { runtime, name }) and the lane's versions
+const rt2 = new Runtime()
+const plain = $({ a: { n: 1 } }, { runtime: rt2, name: 'plain' })
+const psum = plain.sum('n')
+const seq2 = rt2.seq
+plain.set('b', { n: 2 })
+lane(plain)([{ type: HOT.insert, key: ['c'], value: { n: 4 } }], [7])
+assert.equal(psum[value], 7, 'writes and the lane land on a source on its own runtime')
+assert.equal(rt2.seq, seq2 + 2, "two commits on the source's runtime")
+assert.equal(runtime().seq, seq0, "none on the module's runtime")
+assert.equal(versionOf(plain, 'c'), 7, "the lane stores a record's version")
 console.log('smoke ok')
 `
 const res = execFileSync(process.execPath, ['--input-type=module', '-e', smoke], { cwd: repo, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
