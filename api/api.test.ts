@@ -3770,6 +3770,53 @@ test("a view's function that disposes a view after it settled in the commit in f
   same(fails, [])
 })
 
+// A view's function disposes P while P waits on the agenda of the commit
+// in flight (it settles later, being higher). P used to settle in that
+// commit after its dispose: a view holding its own rows took the change,
+// and read it after, though no one was told (SCHEDULE clause 2b: a disposed
+// view gives its last state).
+test("a view a view's function disposes while it waits to settle in the commit in flight does not settle in it: it gives its last state after, and an attach on it gets that state", () => {
+  const fails: string[] = []
+  const kinds: Record<string, (F: any) => any> = {
+    filter: (F) => F.filter((r: any) => r.n < 50),
+    map: (F) => F.map((r: any) => ({ m: r.n })),
+    gt: (F) => F.gt('n', 0),
+    group: (F) => F.group((r: any) => (r.n % 2 ? 'odd' : 'even')),
+    az: (F) => F.az('n'),
+    sum: (F) => F.sum('n'),
+  }
+  for (const [k, mk] of Object.entries(kinds)) {
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+    const P = mk(S.filter(() => true)) // two levels up from the source
+    let fire = false
+    S.filter((r: any) => {
+      // one level up: it settles first
+      if (fire && r.n === 77) {
+        fire = false
+        P.dispose()
+      }
+      return true
+    })
+    const scalar = P[node].kind === 'scalar'
+    const last = JSON.stringify(P[value])
+    const lastRows = scalar ? '' : JSON.stringify(Object.fromEntries(P[node].snapshot()))
+    fire = true
+    rt.batch(() => {
+      S.get('b').set('n', 6)
+      S.set('z', { n: 77 })
+    })
+    if (!P[node].disposed) fails.push(`${k}: not disposed`)
+    if (JSON.stringify(P[value]) !== last) fails.push(`${k}: reads ${JSON.stringify(P[value])}, not ${last}`)
+    if (!scalar) {
+      let first = ''
+      P.sink({ init: (snap: Map<unknown, unknown>) => void (first = JSON.stringify(Object.fromEntries(snap as any))), apply() {} })
+      if (first !== lastRows) fails.push(`${k}: an attach got ${first}, not ${lastRows}`)
+    }
+  }
+  same(fails, [])
+})
+
 test("a mirror moved in a batch to a view disposed in that batch reads its last state at the commit; a view made in a batch and cut off in it keeps the rows it was made with; one made over a disposed view and a live one keeps its first state; an order data stops (clause 4) leaves a view below it its last state", () => {
   const fails: string[] = []
   const part = (name: string, f: () => void) => {

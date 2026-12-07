@@ -748,6 +748,9 @@ export abstract class DataNode<Out> {
     // every view whose rows come from this node is cut off (cutBelow), before
     // the links to it go: its functions are never called on rows that are gone
     this.runtime.cutHere(cutBelow(this))
+    // disposed while it waits on the agenda of the commit in flight (from a
+    // view's function): it does not settle in it
+    this.runtime.cutOne(this)
     this.children.length = 0
     this.birth = null
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations
