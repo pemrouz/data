@@ -1265,7 +1265,8 @@ export interface BackedOpts {
 }
 
 // R is the row type: rows are keyed by text key. backed() calls
-// backing.bind() and backing.listen(true, null) once each.
+// backing.bind() once; listen() is called as listeners come and go, with the
+// fields they read (BACKING.md section 6), never at bind.
 export declare function backed<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>>
 
 // The pluggable-source boundary (plan §3.6): load/apply/subscribe.
