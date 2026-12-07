@@ -538,8 +538,7 @@ export class Runtime {
     agenda.length = 0
     if (left === 0) this.dropBorn()
     else {
-      // what parents gave, shared by births: their state may have moved
-      // in the commit that unwound, so it is read again
+      // A guard: a stale shared birth matters only if a node is made in a batch before the next commit (none can be today).
       this.sharedBirths = null
       this.sharedNow = null
     }
