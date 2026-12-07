@@ -3698,6 +3698,78 @@ test('a scope\'s end copies a view\'s rows only while a parent can still change 
   same(calls, 0, 'one pass over the dependency\'s children, no search and splice for each view')
 })
 
+// A view's function disposes P after P settled in the commit in flight:
+// P holds that commit's change. The views below P that had not settled in
+// it are cut off with their last commit's state, so a view among them whose
+// rows are P's (an order, a tap, values, a union) copies what P gave
+// before, even when P holds its own rows (a filter), and even when P made
+// its own copy just then, with the change in it (an order, a tap, a union
+// or a between over a live source). They used to read P's new rows under
+// their last order: a removed row read as null, and was counted.
+test("a view's function that disposes a view after it settled in the commit in flight leaves each view below it, cut off before it settled, the rows it had at the last commit, and nothing after", () => {
+  const byN = (a: any, b: any) => a.n - b.n || (a.id < b.id ? -1 : 1)
+  const fails: string[] = []
+  const above: Record<string, (S: any, P0: any) => any> = {
+    filter: (_S, P0) => P0.filter(() => true),
+    az: (_S, P0) => P0.az(byN),
+    tap: (_S, P0) => P0.tap(() => {}),
+    union: (S, P0) => P0.union(S.filter((r: any) => r.n > 1000)),
+    between: (_S, P0) => P0.between('n', [0, 40]),
+  }
+  const below: Record<string, (S: any, P: any) => any> = {
+    az: (_S, P) => P.az(byN),
+    tap: (_S, P) => P.tap(() => {}),
+    values: (_S, P) => P.values(),
+    'za 2': (_S, P) => P.za(byN, 2),
+    union: (S, P) => P.union(S.filter((r: any) => r.n > 1000)),
+    filter: (_S, P) => P.filter(() => true),
+  }
+  for (const [pk, mkP] of Object.entries(above))
+    for (const [vk, mkV] of Object.entries(below)) {
+      const at = `P ${pk}, below it ${vk}`
+      const rt = new Runtime()
+      const S = $({ a: { id: 'a', n: 1 }, b: { id: 'b', n: 5 }, c: { id: 'c', n: 9 } }, { runtime: rt })
+      const P = mkP(S, S.filter((r: any) => r.n < 50))
+      const V = mkV(S, P)
+      const W = V.tap(() => {})
+      const checks = [conform(V[node]), conform(W[node])]
+      let fire = false
+      // as high as P, made after it: it settles after P, before V
+      S.filter(() => true).filter((r: any) => {
+        if (fire && r.n === 77) {
+          fire = false
+          P.dispose()
+        }
+        return true
+      })
+      const last = JSON.stringify(V[value])
+      const count = V[node].rowCount()
+      fire = true
+      try {
+        rt.batch(() => {
+          S.get('b').set('n', 6)
+          S.get('c').remove()
+          S.set('z', { id: 'z', n: 77 })
+          S.set('y', { id: 'y', n: 3 })
+        })
+        if (!P[node].disposed || !V[node].held) fails.push(`${at}: not disposed, or not cut off`)
+        if (JSON.stringify(V[value]) !== last) fails.push(`${at}: reads ${JSON.stringify(V[value])}, not ${last}`)
+        if (V[node].rowCount() !== count) fails.push(`${at}: counts ${V[node].rowCount()} rows, not ${count}`)
+        for (const c of checks) c() // replayed, the batches told give its state
+        S.get('a').set('n', 2)
+        rt.batch(() => {
+          S.get('b').remove()
+          if (JSON.stringify(V[value]) !== last) fails.push(`${at}: moved in a later batch`)
+        })
+        if (JSON.stringify(V[value]) !== last) fails.push(`${at}: moved after a later write`)
+        for (const c of checks) c()
+      } catch (e: any) {
+        fails.push(`${at}: ${(e.errors?.[0] ?? e).message.split('\n')[0]}`)
+      }
+    }
+  same(fails, [])
+})
+
 test("a mirror moved in a batch to a view disposed in that batch reads its last state at the commit; a view made in a batch and cut off in it keeps the rows it was made with; one made over a disposed view and a live one keeps its first state; an order data stops (clause 4) leaves a view below it its last state", () => {
   const fails: string[] = []
   const part = (name: string, f: () => void) => {

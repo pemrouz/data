@@ -97,6 +97,14 @@ export class Runtime {
     return this.undoing
   }
 
+  // While a commit's settle runs: whether n gave a batch in it. A view
+  // disposed or cut off since holds that commit's change (kernel/node.ts
+  // rowsLive): a view below it that has not settled in it keeps a copy of
+  // what n gave before it.
+  gaveHere(n: DataNode<any>): boolean {
+    return this.settling && this._emitN.indexOf(n) >= 0
+  }
+
   // Inside lastReads: the batch n gave in the commit whose settle runs, to
   // be undone; null when it gave none (or none is to be undone).
   batchHere(n: DataNode<any>): CommitBatch<any> | null {

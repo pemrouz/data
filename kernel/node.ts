@@ -877,16 +877,20 @@ export interface Kept {
 // No row (DataNode.lastRow, rowThen).
 export const NONE: unique symbol = Symbol('data.none')
 
-// Whether a parent n reads its rows from can still change them: one not
-// held; a source, disposed or not (a disposed source still takes writes,
-// as in data 4, and gives them to its reads); or one held while it reads
-// its own rows through one that can.
+// Whether a parent n reads its rows from can still change them, or holds
+// a change n has not taken: one not held; a source, disposed or not (a
+// disposed source still takes writes, as in data 4, and gives them to its
+// reads); one held that gave a batch in the commit whose settle runs (it
+// was disposed or cut off after it settled, from a view's function: n,
+// cut off before it settled, keeps what that parent gave before it,
+// undone around the copy's reads); or one held while it reads its own
+// rows through one of these.
 function rowsLive(n: DataNode<any>): boolean {
   const ps = n.parents
   for (let i = 0; i < ps.length; i++) {
     const p = ps[i]
     if (!n.takesRowsFrom(p)) continue
-    if (!p.held || p.kind === 'source') return true
+    if (!p.held || p.kind === 'source' || n.runtime.gaveHere(p)) return true
     if (p.kept === null && p.readsThrough() && rowsLive(p)) return true
   }
   return false
@@ -963,13 +967,15 @@ function deltaHere(n: DataNode<any>, key: RowKey): RowDelta<any> | undefined {
   return ix.get(key)
 }
 
-// What n gave for key at its last commit (NONE: it had no such row).
+// What n gave for key at its last commit (NONE: it had no such row). A
+// held node's copy holds the batch it gave in the commit in flight, if it
+// made its copy after it gave it: undone as its own rows are.
 function rowThen(n: DataNode<any>, key: RowKey): unknown {
-  if (n.kept !== null) return n.kept.rows.has(key) ? n.kept.rows.get(key) : NONE
   if (undoThen) {
     const d = deltaHere(n, key)
     if (d !== undefined) return d.op === 'add' ? NONE : d.prev
   }
+  if (n.kept !== null) return n.kept.rows.has(key) ? n.kept.rows.get(key) : NONE
   // a node that reads one key at once (rowsOnce gives null for it)
   if (n.lastRow !== baseLastRow || n.hasRow !== baseHasRow) return n.lastRow(key)
   const rows = rowsOnce(n) as Map<RowKey, unknown>
@@ -977,9 +983,12 @@ function rowThen(n: DataNode<any>, key: RowKey): unknown {
 }
 
 function keysThen(n: DataNode<any>): Iterable<RowKey> {
-  if (n.kept !== null) return n.kept.rows.keys()
-  const once = n.lastKeys === baseLastKeys ? rowsOnce(n) : null
-  const keys = once !== null ? once.keys() : n.lastKeys()
+  let keys: Iterable<RowKey>
+  if (n.kept !== null) keys = n.kept.rows.keys()
+  else {
+    const once = n.lastKeys === baseLastKeys ? rowsOnce(n) : null
+    keys = once !== null ? once.keys() : n.lastKeys()
+  }
   const b = n.runtime.batchHere(n)
   if (b === null || b.rows.length === 0) return keys
   const out = new Set(keys)
@@ -991,8 +1000,7 @@ function keysThen(n: DataNode<any>): Iterable<RowKey> {
 }
 
 function orderThen(n: DataNode<any>): RowKey[] | null {
-  if (n.kept !== null) return n.kept.order === null ? null : n.kept.order.slice()
-  const o = n.lastOrder()
+  const o = n.kept !== null ? n.kept.order : n.lastOrder()
   if (o === null) return null
   const out = o.slice()
   const b = n.runtime.batchHere(n)
