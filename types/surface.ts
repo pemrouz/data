@@ -460,7 +460,8 @@ export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts)
 // undefined, with no child handle kept. A source's key is typed as its get()
 // takes it; a $() handle has insert() and a view's never, so a source's key
 // of the wrong kind is refused by the first form and not taken by the
-// second. A scalar or a child handle is no target (the runtime throws too).
+// second. A raw node is one typed DataNode<T>. A scalar or a child handle
+// is no target (the runtime throws too).
 // An `any` target gives `any`, as get(key)[value] does there: the leading
 // form, which only `any` matches.
 export function typedRowOf<H>(target: 0 extends 1 & H ? H : never, key: RowKey): any

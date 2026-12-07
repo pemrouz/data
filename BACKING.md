@@ -130,7 +130,10 @@ reference backing, section 10, holds them all):
   every path, by `end` or by `abort`: a take the shell cannot finish ends
   with `abort`, and the source is then broken (section 4). `end` may throw
   clause 4's `AggregateError` when a sink threw; the commit has then
-  completed, and the shell catches it and goes on *(added 2026-12-07)*.
+  completed, and the shell catches it and goes on *(added 2026-12-07)*,
+  unless the error holds the source's own fault: the source is then
+  broken (section 4) *(added 2026-12-07, after the recheck of the merge's
+  fixes)*.
   A view that throws while the commit settles does not stop the commit
   either (SCHEDULE clause 4, `SCHEDULE_VERSION` 5): a `filter`, `map` or
   compare filter leaves the row its function threw on out of its view, as
@@ -150,8 +153,14 @@ reference backing, section 10, holds them all):
   breaks it, naming that error, and then throws it. Since
   `SCHEDULE_VERSION` 5 no user function a view runs unwinds a commit;
   only a throw from `data`'s own commit work outside a view's settle
-  does (a source's settle, or a node's ingest of a parent's batch), or a
-  backing's fault met as the commit settles (section 4). No node in
+  does (a source's settle, or a node's ingest of a parent's batch). A
+  backing's fault met as the commit settles does not either (section 4):
+  the source breaks, no sink of the source or of a view of it is told any
+  of the take, a plain source written inside the take commits and its
+  sinks are told, and `end` throws clause 4's `AggregateError` holding
+  the fault, once *(changed 2026-12-07, after the recheck of the merge's
+  fixes: such a fault unwound the take's commit, and the plain source's
+  write with it, for good)*. No node in
   `data` throws in its ingest, and a backed source's settle does not
   throw; a plain source's settle reads, for a row written more than once
   in the batch, the row's values along the paths written (clause 8), and
@@ -324,13 +333,32 @@ then reads the source throws there, naming the fault.
   gives what section 3 refuses, or bytes that are not a value (in a row
   or a change record), is a broken promise too, wherever `data` meets it:
   inside a take, as the take's commit settles, or in a read inside or
-  outside a batch. The source breaks there, naming it, and the error is
-  thrown on; met as the take's commit settles, it unwinds that commit, so
-  no sink is told part of the take, and `end` throws it, named once (not
-  also as a row a view left out, or a view stopped) *(added 2026-12-07,
-  after the merge's review: since the merge such a fault met inside a
-  view's function was taken for the function's throw, and the take
-  committed without it)*. The
+  outside a batch. The source breaks there, naming it. Met in a read
+  outside a commit, the error is thrown on *(added 2026-12-07, after the
+  merge's review: since the merge such a fault met inside a view's
+  function was taken for the function's throw, and the take committed
+  without it)*. Met in a commit (as the take's commit settles, or as
+  another source's commit runs a view whose function reads the source),
+  it never unwinds that commit. In that commit no node whose rows come
+  from the source is settled further, and no sink of the source or of
+  such a node (a view, its `keys()`, `length()` or `tap()`, the
+  translator that gives a sink its text keys) is told any part of the
+  change. A view of the source that settled in that commit before the
+  fault may hold part of it: every read of it, and every view or sink
+  made on it, throws, naming the fault. A view of another source whose
+  function met the fault is treated by SCHEDULE clause 4 as for any throw
+  (a `filter`, `map` or compare filter leaves the row out; any other view
+  is stopped), but the error for it is the fault, not a throw on a row.
+  Every other node settles and every other sink is told: the commit
+  completes, and a plain source written inside the take commits. The
+  flush's `AggregateError` (`end`'s, in a take) names the fault once,
+  however many views and translators met it, and counts the backed
+  sources that broke *(changed 2026-12-07, after the recheck of the
+  merge's fixes: such a fault unwound the commit it was met in, a plain
+  source's commit outside any take too, leaving the views before it with
+  the write and its sinks and the views after it without, for good; and
+  met only as the sinks were told, it reached some of them, and two
+  translators named it twice)*. The
   backing's reads may already show that take, so the source's views could
   no longer be kept right: from then on every read of the source, every
   take told to it and every view or sink made on it throws, naming the

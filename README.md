@@ -79,9 +79,15 @@ so the caller's object is not filled; and the 3-argument `reduce` sends
 a change when a Map, Set or Date accumulator changes. Where a flush
 meets errors, it now keeps them all: the cascade cap's error, still
 thrown alone, carries the errors before it as its `cause` (its message
-names commits and queued writes, counted together), and a queued write
-that throws no longer leaves the writes after it waiting (STATUS.md, "The review of the
-merge, fixed"). data 5's own work changed no clause.
+names commits and queued writes, counted together), a queued write
+that throws no longer leaves the writes after it waiting, and a write
+queued by an attach that runs at the end of a flush runs in that flush.
+A batch with no write whose attach fails throws an AggregateError (`data:
+1 attach(es) failed when the batch closed`), not the attach's own error;
+and when `batch(fn)`'s function throws and closing the batch throws too,
+both come in one AggregateError, the function's first (STATUS.md, "The
+review of the merge, fixed", and the round after it). data 5's own work
+changed no clause.
 On npm, `latest` stays on data 4; a pre-release is installed by its exact
 version (`npm i data@5.0.0-pre.0`) once it is published.
 
@@ -102,7 +108,7 @@ is never a field of the row, and a whole-row remove drops it with the row.
 Without the second argument the lane works exactly as in data 4.
 
 ```js
-import { $, lane, HOT, versionOf } from 'data'
+import { $, lane, HOT, versionOf, rowOf } from 'data'
 
 const rows = $({})
 const apply = lane(rows)
@@ -110,7 +116,15 @@ apply([{ type: HOT.insert, key: ['a'], value: { n: 1 } }], [41])
 versionOf(rows, 'a')                        // 41
 apply([{ type: HOT.update, key: ['a', 'n'], value: 1 }], [42]) // changes nothing …
 versionOf(rows, 'a')                        // 42 — … but the version still moves
+rowOf(rows, 'a')                            // { n: 1 }, the stored row, keeping no child handle
 ```
+
+`rowOf(target, key)` reads one row as `target.get(key)[value]` does, but
+keeps nothing: `get(key)` keeps a child handle per key for the source's
+life, so a reader of many keys (a client reading its rows on every delta)
+grows without bound. It takes a source's handle, any collection view's, or
+a raw node, and a key as `get()` takes it (on a `$({})` source, text: a
+delta's key may need `String(key)`, as for `get()`).
 
 **A backed source** keeps its rows outside JavaScript, in a *backing*: on a
 fero server, the kernel's row store. `backed(backing, { runtime, name })`

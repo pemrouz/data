@@ -1227,9 +1227,15 @@ export declare function versionOf(target: object, key: RowKey): number | undefin
 // or undefined when there is no such row — and no handle kept: get(key)
 // keeps a child handle per key for the source's life, rowOf keeps none, and
 // makes no node and subscribes nothing. By reference on a plain source and
-// on a view; on a backed source, or a view of one, by text key, one backing
-// call and a new frozen value. Target: a $() or backed() handle, the handle
-// of any collection view, or a raw node; a scalar or a child handle is
+// on a view. On a backed source: by text key, one find() and a new frozen
+// value. On a view of a backed source: by text key, one numOf() for its row
+// number, then what get(key)[value] costs on that view (measured): a filter
+// or a union gives the row it holds, the same object each read; az reads
+// the row, one read() and a new value; values and tap make the source's
+// rows in one whole pass, a new value. Target: a $() or
+// backed() handle, the handle of any collection view, or a raw node, which
+// is one typed DataNode<T> (mount().source, fromAsync().source; a handle's
+// [node] is typed object, so pass the handle); a scalar or a child handle is
 // refused (at run time too). A source's key is typed as its get() takes it
 // (a $() handle has insert(), a view's never: so a source's key of the wrong
 // kind is refused by the first form and not taken by the second). An `any`

@@ -1681,17 +1681,25 @@ nothing would say so.
   broken source, or a disposed view or ancestor, throws), and one over a
   backed source takes its text key to a row number (one `numOf()`), never a
   row number given as the key. Inside a batch a view reads the snapshot
-  `get(key)[value]` reads; outside one, its per-key reads (`hasRow`,
-  `rowAt`), which give the same rows without copying a materialized view. A
-  raw node reads the same. A scalar, a child handle, and anything that is
+  `get(key)[value]` reads; outside one, a view with per-key reads of its
+  own (`hasRow`, `rowAt`: a filter, a map, the ordered, between and bucket
+  views, the set operators, a mirror) through them, which give the same
+  rows without copying a materialized view, and one with none (distinct,
+  keys, values, tap) from one snapshot, as `get(key)[value]` reads it
+  *(changed in the round after, below: those four were read through
+  DataNode's fallbacks, up to three snapshots a read)*. A raw node reads
+  the same. A scalar, a child handle, and anything that is
   not a handle or a node throw, naming what to pass. No other path changed
   *(checked: the diff adds code only)*.
 - **Types.** `rowOf` in `types/public.d.ts`, its twin in
   `types/surface.ts`: over a `$()` handle the key is typed as its `get()`
   takes it and the result is the member type or `undefined`; over a view or
   a backed handle any key, and the row type or `undefined`; over a raw node
-  its row type or `undefined`. `check.public.ts` has the positives and
-  negatives that bite (the result used without its `undefined`, a key of
+  its row type or `undefined`; since the round after, an `any` target
+  (`handleFor()`'s result) gives `any`, as `get(key)[value]` does there.
+  `check.public.ts` has the positives and negatives that bite (the result
+  used without its `undefined`, on a `$()` source and, since the round
+  after, on a view, a backed source and a raw node; a key of
   the wrong kind on an array-born and an object-born source, a key a fixed
   shape lacks, a scalar, a child handle, a plain object, and a row type
   taken for another, which catches an `any`); `check.ts` and
@@ -1702,9 +1710,15 @@ nothing would say so.
   cache is a Map), while `get(k)` makes and keeps one a key under the same
   counter; no node made, nothing subscribed; a missing key and a removed row
   give `undefined`, inside a batch too; keys as `get()` takes them,
-  minted ones included, and no order made real; every collection view
-  against `get(k)[value]`, outside a batch, inside one after writes and
-  after it; a backed source and a filter over it (text keys, frozen values,
+  minted ones included, and no order made real; nineteen collection views
+  (filter, map, gt, between, az, za with a window, top, limit, reverse,
+  union, intersect, except, group, length(fn), distinct, keys, values,
+  tap, mirror), made before a batch with fixed arguments, against
+  `get(k)[value]`, outside a batch, inside one after writes and after it
+  (no reactive form, no filter with a dependency, no mirror moved, no
+  view made in a batch, no disposed plain view, and no read inside a
+  take, an effect or a commit hook: the round after adds a seeded run
+  with each, below); a backed source and a filter over it (text keys, frozen values,
   one `find()` or one `numOf()` a read, counted on the reference backing,
   no listening changed, a row number refused as a key); a broken backed
   source and a view of it throw naming the fault and ask the backing
@@ -1757,6 +1771,207 @@ Left open after this round:
   through `get()` grows, by the bytes above. `rowOf` is the read that keeps
   nothing; D2 (below: the handle becomes the lens, no child handle kept
   for the parent's life) is where `get()` itself changes.
+
+### The recheck of the merge's fixes, and rowOf's review, fixed
+
+A recheck of the round above, and a review of rowOf, found what is fixed
+here (2026-12-07), each in its own commit, no clause changed, the shipped
+types in lockstep. Each fix's test fails on 77dbbc7's code, rowOf's docs
+commit, or for rowOf's snapshot read on the commit before it *(checked, in
+a scratch copy)*.
+
+- **A backed source's fault never unwinds a commit** (5a935cc). The round
+  above rethrew a backing's fault wherever a commit met it, and the commit
+  unwound, whatever commit it was. So a filter over a plain source whose
+  function read a backed source lost the plain write for the source's own
+  sinks and for every view after it, for good, while the views before it
+  kept it (a half-applied graph, against clause 4); a plain source written
+  inside a take lost its write the same way; and a fault met only as the
+  sinks were told (a translator makes rows as it hands them out) did not
+  stop the commit: sinks on the source's `length()` and `keys()` were told
+  the take, and two translators named the fault twice. Now the source
+  breaks at once, as before, and in that commit no node whose rows come
+  from it is settled further and no effect of it or of such a node runs
+  (each numbered node's batch is made before any effect runs, so a fault
+  met there comes first); a view of it that settled in that commit may
+  hold part of the change, so it is marked (`spoiledBy`) and every read of
+  it, and every view or sink made on it, throws, naming the fault; a view
+  of another source whose function met the fault is treated by clause 4 as
+  for any throw (a filter, map or compare filter leaves the row out, any
+  other view is stopped), its error the fault itself; everything else
+  settles and every other sink is told. The flush names the fault once
+  (its errors kept once each, by identity; a source gives back its first
+  fault; a change record whose make failed keeps it) and counts the
+  backed sources that broke. A read inside an open batch is not a commit:
+  a filter or map read there that meets the fault throws it, as before.
+  Tests: refused bytes in a take's commit over eleven shapes (a filter, a
+  map, a group, `sum`, `length()`, `keys()`, taps with records, a
+  `length()` sink ahead of a tap's translator, a view left waiting), each
+  with a plain source written in the take and told; `pass()`, `read()` and
+  `find()` throwing in a take's commit; the fault met in a plain source's
+  commit outside any take (sinks and sibling views told, filters leave the
+  row out, a reduce stopped, a view of the backed source that did not
+  settle keeps its last state), and in a dependency's commit. BACKING.md B2
+  and section 4, and the shipped `Teller` comment, say this rule.
+- **Pins** (765a6eb). Six earlier fixes could each be turned off with the
+  suite green; each now has a test that goes red without it: a row read by
+  number as a take's commit settles whose `read()` throws (a row coming
+  into a `limit` window), `versionOf()` with a `find()` that throws,
+  `first()` and `last()` with a `pass()` that throws, bytes the decoder
+  refuses on a read by key, a map over a plain source read in a batch
+  meeting the fault, and a view made in a batch over a source that settled
+  before the commit unwound keeping its birth for the next. The first
+  words of two fault messages a consumer's printer reads are pinned too.
+- **A node made in a batch and disposed before its commit is not settled**
+  (4c80b46). The round above removed that check as dead: data's own views
+  give nothing with no inputs. But `DataNode` is exported, and a node class
+  made outside data need not. Test: a node class that counts its settles.
+- **The shared-birth reset** in a dropped commit stays as a guard, its
+  comment now saying when it can matter (515bb1b).
+- **`batch(fn)` keeps fn's own throw** (295e679). When fn threw and closing
+  the batch threw too (its commit, an attach, the cascade cap), the close's
+  error took the place of fn's. Now both come in one AggregateError, fn's
+  first, neither flattened (a cap's error stays whole, its `cause` with
+  it); when only one throws, it is thrown as before. Test.
+- **`versionOf()` refuses a child handle** (c0e2a7c).
+  `versionOf(d.get('a'), 'x')` answered for the source's row `x` (a
+  child's node is its source's). Now it throws, naming `versionOf(d,
+  'a')`, as `rowOf` refuses a child. Test.
+- **`rowOf` on an `any` target is typed `any`** (1b65979), as
+  `get(key)[value]` is there; it was typed `undefined`, which narrowed to
+  `never`. A leading form only `any` matches, on the twin too; positives
+  over `handleFor()`'s result.
+- **Negatives for `rowOf`'s other forms** (0befaa3): a view's, a backed
+  source's and a raw node's row used without `undefined`, and a raw node's
+  row taken for another type, with their twins. Six changes to the shipped
+  forms that left the gate clean now fail it *(checked: 25 type plants, all
+  red)*.
+- **`rowOf` with a Symbol or a BigInt key** (f25076a) answers as `get()`
+  does. On an array-born source the key's form was checked with `>>> 0`
+  first, which threw a bare TypeError. Test.
+- **Three of `rowOf`'s checks pinned, and a seeded run** (2d1d129). A raw
+  array-born node is read as a source (as a view, `''`, `' 1'`, `'1e0'`,
+  `'0x1'` and `'-0'` gave rows 0 or 1); a view's number key is made text (7
+  on an object-born view holding `'7'`, 1 on a view of a backed source
+  holding `'1'`); an array-born source probes only a whole number as its
+  key (`-1`, `1.5` and `NaN` read the rows `set()` stored under their
+  text). Each was off with the suite green; each is red now when planted
+  out. And [conformance/rowof.test.ts](conformance/rowof.test.ts) runs
+  `rowOf` against `get(k)[value]`, seeded, where the hand tests do not
+  reach: reactive views (a threshold, a window, bounds), a filter with a
+  dependency, mirrors moved inside and outside a batch, views made inside
+  a batch or a take, disposed views, and reads inside an open batch, an
+  effect, a commit hook and a take, over an array-born and an object-born
+  source and a backed source told in each way the reference backing
+  allows, until the source breaks: about 85,000 reads in about a second,
+  each the same object where `get(k)[value]` gives the same object twice,
+  equal otherwise, or the same message thrown.
+- **`rowOf` on distinct, keys, values and tap** (8d8744c). These four keep
+  no per-key read of their own (DataNode's fallbacks copy a snapshot each
+  call), and `rowOf` read them through `rowAt`, `hasRow` and `rowAt` of
+  the key as a number: three snapshots a read where `get(k)[value]` copies
+  one. Now one, as `get(k)[value]` reads. Over 10,000 rows, `rowOf`
+  against `get(k)[value]` went from 3.11 to 3.37 times to 0.91 to 1.04 on
+  values, tap and keys over an array-born source, and from 1.20 to 1.46
+  to 0.96 to 1.02 on distinct over either kind (values, tap and keys over
+  an object-born source: 0.92 to 1.04, before and after; two runs each,
+  turn about, under the box's perf lock) *(measured)*. The comments at `viewRow` and at `DataNode.rowAt`, which
+  said every view's per-key reads copy nothing, now say which views have
+  them. Test: the snapshots a read copies, counted.
+- **`rowOf`'s cost on an array-born source: not met at 10^3 keys.** The
+  bar is `rowOf` within noise of `d[node].get(k)`. One try to close the
+  gap (a whole-number key on an array-born source's handle probed first,
+  before the kind, domain and key-form checks) was measured beside the
+  code as it is, in the rowOf round's way (one process a shape, the
+  reads turn about, 21 rounds at 10^5 keys and 101 at 10^3, five passes
+  a round, a twin of `d[node].get(k)` as the noise floor; three processes
+  a shape; Node 22.23, a 4-core VM, under the box's perf lock). Medians,
+  ns a read, at 8d8744c:
+
+  | source | keys | `d[node].get(k)` | `rowOf(d, k)` | the try | twin | `d.get(k)[value]` |
+  |---|---|---|---|---|---|---|
+  | object-born | 10^5 | 137.3, 136.7, 135.9 | 138.8, 126.3, 133.7 | 132.5, 128.5, 130.6 | 156.8, 149.9, 152.0 | 598.4, 596.9, 620.7 |
+  | object-born | 10^3 | 67.2, 61.6, 62.6 | 69.9, 65.6, 65.9 | 73.5, 63.0, 65.5 | 66.7, 63.6, 62.7 | 173.0, 156.6, 165.4 |
+  | array-born | 10^5 | 47.7, 50.7, 47.7 | 48.7, 50.7, 49.3 | 47.3, 48.9, 48.4 | 47.7, 52.1, 49.6 | 408.4, 401.3, 431.1 |
+  | array-born | 10^3 | 40.8, 41.2, 58.2 | 45.8, 44.1, 68.9 | 43.8, 43.0, 67.2 | 42.8, 41.5, 66.7 | 136.1, 132.1, 222.5 |
+
+  On an array-born source at 10^5 keys `rowOf` is within noise (+0.0 to
+  +1.6 ns, the twin +0.0 to +1.9): met there. At 10^3 keys it costs +2.9
+  to +10.7 ns, 2.2 to 3.0 ns past the twin in every run: **not met**. The
+  try narrows that to 0.5 to 1.5 ns past the twin but does not close it:
+  it is 0.9 to 2.0 ns faster than the code on an array-born source, about
+  the noise floor's size, and −6.3 to +3.6 ns on an object-born one, so it
+  is not taken (a second key path past `SourceNode.get` for that). The
+  reason: `rowOf`'s fixed checks (the handle's state and a root path, a
+  plain source by its kind and domain, the key's form) cost about 2 to 3
+  ns a read, which shows where a read is a cache-warm probe of 40 to 70
+  ns; at 10^5 keys the
+  probe's cache misses hide it. `d[node].get(k)` skips those checks, and
+  so misses a minted key given as text (`d[node].get('1')`). In these
+  runs an object-born source at 10^3 keys was 2.0 to 3.2 ns past the twin
+  too (the rowOf round measured it within noise), so at 10^3 keys the bar
+  is not met on either kind of source here; at 10^5, the client's size,
+  `rowOf` on an object-born source is faster than `d[node].get(k)` in two
+  runs of three *(measured)*.
+- **Pages.** CLAUDE.md's api, kernel, seam and conformance rows, the
+  error shapes fero reads, and the throwing-operator gotcha (the cap's
+  error thrown alone, the earlier errors as its `cause`; a backed source's
+  fault never unwinds a commit) say the above. BACKING.md B2 and section 4
+  say the new rule for a backing's fault. README's compatibility sentence
+  names a write-free batch whose attach fails (an AggregateError), a write
+  queued by an end-of-flush attach (it runs in that flush) and `batch(fn)`
+  with both throws, and shows `rowOf` beside the plain `versionOf`
+  example. The shipped `rowOf` comment says what a read over a view of a
+  backed source costs, as measured: a filter or a union, one `numOf()` and
+  the row the view holds; `az`, `numOf()` and one `read()`; values and
+  tap, `numOf()` and a whole `pass()`; and that a raw node is one typed
+  `DataNode<T>` (`mount().source`, `fromAsync().source`). STATUS's log
+  line for the merge's review says fero's one failing test passes against
+  70bf778.
+- **Tests:** 680 at 77dbbc7, then 681, 684, 685, 685, 686, 687, 687, 687,
+  688, 691 and 692, all passing; the four type programs clean at every
+  commit *(checked)*. Plants, one at a time over the whole suite: of the
+  round's own (the six pins, two message prefixes, twenty for the fault
+  rule, one each for the born check, `batch(fn)` and `versionOf`), 30 of
+  31 red; the one green is the change record's cache of a failed make,
+  which only saves a second decode: the source gives back its first fault
+  for any later one, so the fault is still named once. Of 24 on `rowOf`,
+  18 red; the six green change only what a read costs (no fast path, no
+  domain check on it, every key through the slow key path, the batch
+  branch gone) or only a view holding both `'1'` and `1` (no `hasRow`, the
+  number tried first) *(checked)*.
+- **Perf:** the four gates pass every run, no ceiling widened; three runs
+  of each, turn about, 77dbbc7 then 8d8744c (this round's code), then
+  three more of m1 and m3: m1 bare 0.578 to 0.936 µs against 0.608 to
+  1.115, ratio 1.456 to 2.211 against 1.452 to 2.231 (medians 1.99 and
+  1.70); m2 brush 0.164 to 0.243 ms against 0.160 to 0.218, batch 0.033 to
+  0.057 against 0.034 to 0.040; m3 frame-16 best 0.363 to 0.481 µs against
+  0.391 to 0.689 (medians 0.464 and 0.465), with versions 0.373 to 0.515
+  against 0.438 to 0.726; m4 B1 132.7 to 132.8 and 128.7 to 128.9 B a
+  record against 132.8 to 133.0 and 128.7 to 128.9, B2 below 0 both
+  *(measured, on a shared box)*.
+- **fero's suite** (fero's main, 3e3fa799, beside 8d8744c): 1,190 pass,
+  21 fail, 5 cancelled; `test:contract` 18/18, run on its own. The 26
+  names that fail or are cancelled are the same 26 as at 70bf778, each
+  bound to this box (IPv6, Node's assert, child processes, seeded leave
+  sweeps) *(checked)*. For fero's client: a delta's key is a `RowKey`
+  (text or a number), so reading a `$({})` source's row by it, with
+  `rowOf` as with `get()`, takes `String(key)` to type-check.
+
+Left open after this round:
+
+- **A row keyed `__proto__` becomes a group bucket's prototype** (data 4's
+  own; not changed here). `group` and `length(fn)`'s buckets are built by
+  assigning into a `{}` (ops/bucket.ts, `build` and `buildFresh`), so a row
+  keyed `__proto__` sets the bucket's prototype instead of an own key:
+  `Object.keys()` leaves it out. `rowOf` and `get(k)[value]` agree on it.
+- **`rowOf` at 10^3 keys** costs 2 to 3 ns a read past the noise floor of
+  `d[node].get(k)` (above).
+- **For fero, not data:** fero main's write-loop printer (its api/index.ts
+  `sayFault`) still says the errors before the cap were dropped (they ride
+  on the cap's error as its `cause` since 70bf778, and could be printed),
+  and says "after N commits" where data counts commits and queued writes
+  together. `DATA_LOOP` still matches data's message.
 
 ### Next
 
@@ -2351,7 +2566,8 @@ million rows read at fero's batch line or over it.
   branch, and the landing page carries the owner's clause-4 line again.
   Suite 672/672, the four type programs clean, the four perf gates
   green; fero's suite as at fbfc1df but for one test that expects the
-  cap's error thrown alone.
+  cap's error thrown alone, which passes against 70bf778, where the cap's
+  error is thrown alone again, its earlier errors as its `cause`.
 - 2026-12-07 — ROWOF (see "data 5" above), for fero's client: `rowOf(target,
   key)` reads one row by key as `get(key)[value]` gives it and keeps no
   handle, on a plain or backed source, any collection view or a raw node;
@@ -2359,3 +2575,17 @@ million rows read at fero's batch line or over it.
   object-born source it costs what `d[node].get(k)` costs within noise, on
   an array-born one 1.5 to 3.7 ns more. Suite 680/680, the four type
   programs clean, the four perf gates green, the tarball as before.
+- 2026-12-07 — THE RECHECK OF THE MERGE'S FIXES, AND ROWOF'S REVIEW, FIXED
+  (see "data 5" above). Each in its own commit: a backed source's fault
+  never unwinds a commit (the source breaks, its family is told none of
+  it, the rest commits, the fault named once); six earlier fixes and two
+  fault messages pinned; a node made in a batch and disposed before its
+  commit is not settled; `batch(fn)` keeps fn's throw when closing throws
+  too; `versionOf()` refuses a child handle; `rowOf` typed `any` on an
+  `any` target, with negatives on every form; `rowOf` with a Symbol or
+  BigInt key answers as `get()`; three of its checks pinned and a seeded
+  run against `get(k)[value]`; distinct, keys, values and tap read from
+  one snapshot. `rowOf` on an array-born source at 10^3 keys stays 2 to 3
+  ns past the noise floor (not met; met at 10^5). Suite 692/692, the four
+  type programs clean, the four perf gates green; fero's suite as
+  at 70bf778 (the same 26 names fail).
