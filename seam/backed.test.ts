@@ -779,6 +779,105 @@ test('backed: a key is read only for a row the take makes a delta for; a number 
   assert.throws(() => L[value], /is broken, since: .*B6/)
 })
 
+// A reference backing whose listen() throws while `boom` is set.
+class ThrowsOnListen extends RefBacking {
+  boom: string | null = null
+  listen(on: boolean, fields: readonly string[] | null): void {
+    super.listen(on, fields)
+    if (this.boom !== null) throw new Error(this.boom)
+  }
+}
+
+test('backed: a listen() that throws breaks the source, naming its error; the call that made it is not left half done (B7)', () => {
+  const named = (msg: string) => (e: Error) => /is broken, since: the backing's listen\(.*\) threw/.test(e.message) && e.message.includes(msg)
+  // a view's making: listening comes on, listen() throws; the view's first
+  // state reads the source, which is broken, so the making throws, naming it
+  {
+    const b = new ThrowsOnListen({ rows: { a: { v: 1 } } })
+    const h = backed(b)
+    b.boom = 'no listening today'
+    assert.throws(() => h.filter(() => true), named('no listening today'))
+    assert.throws(() => h[value], named('no listening today'))
+    assert.throws(() => h.sink({ apply: () => {} }), named('no listening today'))
+    b.boom = null
+    b.set('a', { v: 2 })
+    assert.throws(() => b.take(), named('no listening today'))
+    assert.strictEqual(b.listens.length, 1, 'a broken source calls listen() no more')
+  }
+  // a sink: it attaches (its first state was read before listen()), and
+  // from then on the source is broken
+  {
+    const b = new ThrowsOnListen({ rows: { a: { v: 1 } } })
+    const h = backed(b)
+    b.boom = 'sink refused'
+    const init: unknown[] = []
+    const s = h.sink({ init: (m: Map<string, unknown>) => void init.push(Object.fromEntries(m)), apply: () => {} })
+    assert.deepStrictEqual(init, [{ a: { v: 1 } }])
+    assert.throws(() => h.a[value], named('sink refused'))
+    s.dispose() // no call: the source is broken
+    assert.strictEqual(b.listens.length, 1)
+  }
+  // a dispose: the view leaves (no child is kept), and the source is broken
+  {
+    const b = new ThrowsOnListen({ rows: { a: { v: 1 } } })
+    const h = backed(b)
+    const f = h.filter(() => true)
+    const g = h.sum('v')
+    b.boom = 'cannot stop'
+    f.dispose()
+    assert.deepStrictEqual(h[node].children, [g[node]], 'the filter left the source')
+    assert.throws(() => h[value], named('cannot stop'))
+    assert.strictEqual(g[value], 1, 'a view made before keeps its last state')
+    // the source disposed: listen(false) throws there too, and is not thrown
+    const b2 = new ThrowsOnListen({ rows: { a: 1 } })
+    const h2 = backed(b2)
+    h2.sum()
+    b2.boom = 'gone'
+    assert.doesNotThrow(() => h2.dispose())
+  }
+  // inside a take, after its last notice: the take is dropped at its end(),
+  // data's batch is closed, and other sources commit after
+  {
+    const b = new ThrowsOnListen({ rows: { a: { v: 1 }, b: { v: 2 } } })
+    let inside: (() => void) | null = null
+    const backing: RowBacking = {
+      bind: (t) => {
+        b.bind({
+          begin: (x) => t.begin(x),
+          notice: (...a) => {
+            t.notice(...a)
+            const f = inside
+            inside = null
+            f?.()
+          },
+          again: (...a) => t.again(...a),
+          end: () => t.end(),
+          abort: (r) => t.abort(r),
+        })
+      },
+      size: () => b.size(), find: (k, o) => b.find(k, o), read: (n, o) => b.read(n, o), numOf: (k) => b.numOf(k),
+      keyOf: (n) => b.keyOf(n), pass: (o, v) => b.pass(o, v), listen: (on, f) => b.listen(on, f),
+    }
+    const h = backed(backing)
+    const f = h.filter(() => true)
+    switched(b)
+    const p = $({ x: 1 }) as any
+    const seen = record(p)
+    b.write('a', ['v'], 10)
+    inside = () => {
+      p.set('x', 2) // a write to a plain source inside the take: it waits for the take's commit
+      b.boom = 'mid-take'
+      f.dispose() // the last listener leaves: listen(false) throws
+    }
+    assert.throws(() => b.take(), named('mid-take'))
+    assert.strictEqual(runtime().midBatch, false, 'the runtime is not left mid-batch')
+    assert.deepStrictEqual(seen.batches.map((bt) => bt.map((d) => [d.op, d.key, d.row])), [[['update', 'x', 2]]], 'the plain write committed')
+    p.set('x', 3)
+    assert.strictEqual(seen.batches.length, 2)
+    assert.throws(() => h[value], named('mid-take'))
+  }
+})
+
 // ── broken promises, told by hand ────────────────────────────────────────────
 
 // A backing that keeps the Teller and answers reads from a fixed table.

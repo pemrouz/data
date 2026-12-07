@@ -339,7 +339,22 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     if (on && !this.on) this.keys = []
     this.on = on
     this.fields = fields
-    this.backing.listen(on, fields)
+    this.tellListen(on, fields)
+  }
+
+  // The backing's listen(). One that throws breaks the source, naming its
+  // error, as a broken promise does (BACKING.md B7): from then on every
+  // read, take, view and sink on it throws. It is not thrown from here: the
+  // call that made it (a view made, an effect connected or disposed, a
+  // dispose) is not left half done. A take open at that moment is dropped
+  // at its next call (brokenInTake).
+  private tellListen(on: boolean, fields: readonly string[] | null): void {
+    try {
+      this.backing.listen(on, fields)
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e)
+      this.fail(new Error(`data: the backing's listen(${on}, ${JSON.stringify(fields)}) threw (BACKING.md B7): ${why}`, { cause: e }))
+    }
   }
 
   dispose(): void {
@@ -349,7 +364,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     if (was) {
       this.on = false
       this.fields = null
-      this.backing.listen(false, null)
+      this.tellListen(false, null)
     }
   }
 
@@ -487,6 +502,24 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     )
   }
 
+  // A call of the take after the source broke while that take was open (a
+  // read or a listen() made inside the take found the fault): the take is
+  // dropped and data's batch closed, so the runtime is not left mid-batch,
+  // and the call throws, naming the fault. From inside the take's own
+  // commit the commit in flight is left to complete.
+  private brokenInTake(): Error {
+    const e = this.brokenNow()
+    const take = this.take
+    if (take !== null && !take.ending) {
+      try {
+        this.drop(take)
+      } catch (late) {
+        return new AggregateError([e, late], e.message, { cause: this.fault })
+      }
+    }
+    return e
+  }
+
   get broken(): boolean {
     return this.fault !== null
   }
@@ -549,7 +582,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   }
 
   takeNotice(flags: number, num: RowNumber, ver: number, at: number, len: number, pat: number, plen: number): void {
-    if (this.fault !== null) throw this.brokenNow()
+    if (this.fault !== null) throw this.brokenInTake()
     const take = this.take
     if (take === null) throw this.fail(broken('B2', 'a notice came outside a take (no begin())'))
     if (take.ending) throw this.fail(broken('B2', 'a notice came from inside its take\'s commit (after end())'))
@@ -562,7 +595,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   }
 
   takeAgain(num: RowNumber, pat: number, plen: number): void {
-    if (this.fault !== null) throw this.brokenNow()
+    if (this.fault !== null) throw this.brokenInTake()
     const take = this.take
     if (take === null) throw this.fail(broken('B2', 'a read-again item came outside a take (no begin())'))
     if (take.ending) throw this.fail(broken('B2', 'a read-again item came from inside its take\'s commit (after end())'))
@@ -580,7 +613,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // complete and the views after it lose the take for good: the source is
   // broken, naming that error, and the error is thrown (B2).
   takeEnd(): void {
-    if (this.fault !== null) throw this.brokenNow()
+    if (this.fault !== null) throw this.brokenInTake()
     const take = this.take
     if (take === null) throw this.fail(broken('B2', 'end() came outside a take (no begin())'))
     if (take.ending) throw this.fail(broken('B2', 'end() came from inside its take\'s commit (end() twice)'))
