@@ -21,6 +21,18 @@
 //   steps do not commute (on a plain source it folds in arrival order).
 // - Every output runs under conform() (A and B: the view itself, inside, and
 //   what its subscriptions are given, through its translator, outside).
+// - The reads are made three times: after each take (and the first state),
+//   inside an open batch on the same runtime that writes a plain control
+//   source (the reads a server's own writes meet: every view recomputes
+//   from its parents, SCHEDULE clause 2b), and from inside each take, after
+//   its first notice (as C3's clause 2 test reads). A against B each time;
+//   the batch's reads against P too, as above.
+//
+// The outputs include views over bucket views (group and distinct: limit,
+// reverse, ties, both reduce forms) and a union of a plain group view and a
+// backed one on one runtime, the plain one first, so the union's want of an
+// arrival order comes from its second operand (BACKING.md section 5 item
+// 5). The subscriptions include connect(obj, prop) and a DOM text binding.
 //
 // Every key a subscription on A or B gives out is checked to be text.
 // SEEDS runs below; each starts from its own seeded rows and writes.
@@ -31,7 +43,8 @@ import { installMockDom, type El } from '../render/mock-dom.ts'
 
 const dom = installMockDom() // before any render() call
 
-import { $, backed, batch, node, value, wireSink, handleFor, render, list, el, Runtime } from '../api/index.ts'
+import { $, backed, batch, node, value, wireSink, handleFor, render, list, el, text, Runtime } from '../api/index.ts'
+import type { RowBacking, Teller } from '../seam/backing.ts'
 import { SourceNode } from '../kernel/node.ts'
 import { outward } from '../kernel/textkeys.ts'
 import { registry } from '../ops/registry.ts'
@@ -143,11 +156,19 @@ interface Out {
 
 const ALL_TIE = (): number => 0
 
-function outputs(X: any, ctl: any, taps: { rows: any[]; ordered: any[] }): Out[] {
+const bracket = (k: string): string => '[' + k + ']'
+
+function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any[] }): Out[] {
   const kf = (r: Row, k: string): boolean => (k.length + r.n) % 3 !== 0
   const gt2 = X.gt('n', 2)
   const azn = X.az('n')
   const mapped = X.map((r: Row) => r.n)
+  // bucket views, and views over them: keys of their own, rows from X
+  const G = X.group((r: Row) => r.s)
+  const D = X.distinct((r: Row) => r.n % 5)
+  // a plain group view first, a group view of X second: one runtime
+  const U = other.group((r: { g: string }) => r.g).union(X.group((r: Row) => r.g))
+  const size = (b: object): number => Object.keys(b).length
   const outs: Out[] = [
     { name: 'source', h: X, ops: [] },
     // row operators: a function form reading the key, field forms
@@ -170,6 +191,10 @@ function outputs(X: any, ctl: any, taps: { rows: any[]; ordered: any[] }): Out[]
     { name: 'length(fn)', h: X.length((r: Row, k: string) => r.g + (k < 'm' ? '<' : '>')), ops: ['lengthBuckets'] },
     { name: 'distinct', h: X.distinct((r: Row) => r.g), ops: ['distinct'] },
     { name: 'distinct(n % 4)', h: X.distinct((r: Row) => r.n % 4), ops: ['distinct'] },
+    // holders of one distinct key whose values differ (1 and '1'): the value
+    // shown is the representative's, the smallest text key's (on P, the
+    // first to arrive)
+    { name: 'distinct (1 or "1")', h: X.distinct((r: Row) => (r.f ? r.n % 3 : String(r.n % 3))), ops: ['distinct'], plain: false },
     { name: 'keys', h: X.keys(), ops: ['keys'] },
     { name: 'values', h: X.values(), ops: ['values'] },
     { name: 'tap', h: X.tap((c: unknown) => taps.rows.push(c)), ops: ['tap'] },
@@ -225,6 +250,34 @@ function outputs(X: any, ctl: any, taps: { rows: any[]; ordered: any[] }): Out[]
     },
     { name: 'to', h: X.to((o: object) => ({ ...o })), ops: ['to'], set: true },
     { name: 'to over az', h: azn.to((a: Row[]) => a.map((r) => r.n)), ops: ['to'] },
+    // over a group view
+    { name: 'group(s)', h: G, ops: ['group'] },
+    { name: 'limit over group', h: G.limit(3), ops: ['limit'], parent: G, tie: ALL_TIE },
+    { name: 'reverse over group', h: G.reverse(), ops: ['reverse'], parent: G, tie: ALL_TIE },
+    { name: 'az over group (ties)', h: G.az((a: object, b: object) => size(a) - size(b)), ops: ['az'], parent: G, tie: size },
+    { name: 'reduce over group', h: G.reduce((acc: string, b: object, k: string) => acc + k + ':' + Object.keys(b).join('|') + ',', ''), ops: ['reduce'], plain: false },
+    {
+      name: 'reduce(add, remove) over group',
+      h: G.reduce((acc: string, _b: object, k: string) => acc + bracket(k), (acc: string, _b: object, k: string) => acc.replace(bracket(k), ''), ''),
+      ops: ['reduce'],
+      plain: false,
+    },
+    // over a distinct view
+    { name: 'distinct(n % 5)', h: D, ops: ['distinct'] },
+    { name: 'limit over distinct', h: D.limit(2), ops: ['limit'], parent: D, tie: ALL_TIE },
+    { name: 'reverse over distinct', h: D.reverse(), ops: ['reverse'], parent: D, tie: ALL_TIE },
+    { name: 'za over distinct (ties)', h: D.za((a: number, b: number) => (a % 2) - (b % 2)), ops: ['za'], parent: D, tie: (v) => v % 2 },
+    { name: 'reduce over distinct', h: D.reduce((acc: string, v: number, k: string) => acc + k + '=' + v + ',', ''), ops: ['reduce'], plain: false },
+    {
+      name: 'reduce(add, remove) over distinct',
+      h: D.reduce((acc: string, _v: number, k: string) => acc + bracket(k), (acc: string, _v: number, k: string) => acc.replace(bracket(k), ''), ''),
+      ops: ['reduce'],
+      plain: false,
+    },
+    // a union of a plain bucket view and a backed one
+    { name: 'union of a plain group and a backed group', h: U, ops: ['union', 'group'] },
+    { name: 'limit over that union', h: U.limit(3), ops: ['limit'], parent: U, tie: ALL_TIE },
+    { name: 'reverse over that union', h: U.reverse(), ops: ['reverse'], parent: U, tie: ALL_TIE },
   ]
   return outs
 }
@@ -237,6 +290,8 @@ interface Side {
   taps: { rows: any[]; ordered: any[] }
   subs: Sub[] // every subscription, in the order made
   run(step: Step, after: () => void): void // the step's actions, after() past each one
+  inBatch(t: number, read: () => void): void // read() inside an open batch that writes ctl's t
+  inTake: Shown | null // A and B: what show() read from inside the last take (after its first notice)
 }
 
 // ── canonical forms ──────────────────────────────────────────────────────────
@@ -442,6 +497,51 @@ function listSub(o: Out): Sub {
   }
 }
 
+// A value with no order compared as a set, an ordered one exactly: what a
+// consumer of the whole value holds, canonical.
+function valueCanon(o: Out, v: unknown): string {
+  if (o.kind === 'scalar') return o.set ? asSet(v) : J(v)
+  return o.kind === 'ordered' ? J(v) : asSet(v)
+}
+
+// connect(obj, prop): the whole value, read again at each commit
+function objSub(o: Out): Sub {
+  const log: string[] = []
+  let cur: unknown
+  const obj = {}
+  Object.defineProperty(obj, 'v', {
+    enumerable: true,
+    get: () => cur,
+    set: (x: unknown) => {
+      cur = x
+      log.push(valueCanon(o, x))
+    },
+  })
+  o.h.connect(obj, 'v')
+  return { name: o.name + ' connect(obj, prop)', form: 'value', out: o, log, cut() {}, keys: [], held: () => valueCanon(o, cur) }
+}
+
+// a DOM text binding of the value's JSON (it reads the value as
+// connect(obj, prop) does: a few outputs of each kind are enough)
+const TEXT_BOUND = new Set(['source', 'filter(fn)', 'group(fn)', 'keys', 'az', 'limit over group', 'sum', 'to', 'union of a plain group and a backed group'])
+function textSub(o: Out): Sub {
+  const host = dom.document.createElement('p') as El
+  render(host, text(o.h, (v: unknown) => J(v)))
+  const now = (): unknown => (host.text === 'undefined' ? undefined : JSON.parse(host.text))
+  const log: string[] = []
+  return {
+    name: o.name + ' text binding',
+    form: 'value',
+    out: o,
+    log,
+    cut() {
+      log.push(valueCanon(o, now()))
+    },
+    keys: [],
+    held: () => valueCanon(o, now()),
+  }
+}
+
 // connectPath on a source's row: records relative to the row
 function pathSub(X: any, k: string): Sub {
   const recs: any[] = []
@@ -450,14 +550,53 @@ function pathSub(X: any, k: string): Sub {
   return recordsSub(o.name + ' connect', o, recs, () => false)
 }
 
+// The rows of the plain source beside X on its runtime (a plain group view
+// of it is the union's first operand).
+const OTHER = { o1: { g: 'x' }, o2: { g: 'w' }, o3: { g: 'v' }, o4: { g: 'x' } }
+
+// A reference backing as data meets it, with `hook` run (once) after the
+// next notice data is told: a read from inside a take.
+function hooked(ref: RefBacking, hook: { after: (() => void) | null }): RowBacking {
+  return {
+    bind: (t: Teller) =>
+      ref.bind({
+        begin: (bytes) => t.begin(bytes),
+        notice: (...a) => {
+          t.notice(...a)
+          const f = hook.after
+          hook.after = null
+          f?.()
+        },
+        again: (...a) => t.again(...a),
+        end: () => t.end(),
+        abort: (r) => t.abort(r),
+      }),
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+}
+
 function build(name: Side['name'], init: Record<string, Row>, seed: number): Side & { backing?: RefBacking } {
   const ctlInit: Ctl = { t: 3, lim: 4, lo: [2, 6] }
   let X: any
   let ctl: any
+  let other: any
   let backing: RefBacking | undefined
+  let inBatch: Side['inBatch']
+  const hook: { after: (() => void) | null } = { after: null }
   if (name === 'P') {
     X = $(structuredClone(init))
     ctl = $(structuredClone(ctlInit))
+    other = $(structuredClone(OTHER))
+    inBatch = (t, read) => batch(() => {
+      ctl.set('t', t)
+      read()
+    })
   } else {
     // A and B: two numberings of the same rows; half the runs give freed
     // places to new keys (B6), half hand out Node Buffers
@@ -468,12 +607,17 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
       nodeBuffers: seed % 4 >= 2,
     })
     const rt = new Runtime()
-    X = backed(backing, { runtime: rt })
+    X = backed(hooked(backing, hook), { runtime: rt })
     backing.take() // the take that turns listening on (B5)
     ctl = handleFor(new SourceNode(rt, structuredClone(ctlInit)))
+    other = handleFor(new SourceNode(rt, structuredClone(OTHER)))
+    inBatch = (t, read) => rt.batch(() => {
+      ctl.set('t', t)
+      read()
+    })
   }
   const taps = { rows: [] as any[], ordered: [] as any[] }
-  const outs = outputs(X, ctl, taps)
+  const outs = outputs(X, ctl, other, taps)
   const subs: Sub[] = []
   for (const o of outs) {
     o.kind = o.h[node].kind === 'scalar' ? 'scalar' : o.h[node].currentOrder() !== null ? 'ordered' : 'rows'
@@ -484,6 +628,8 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
       conform(o.h[node])
       if (name !== 'P') conform(outward(o.h[node]) as any)
     }
+    subs.push(objSub(o))
+    if (TEXT_BOUND.has(o.name)) subs.push(textSub(o))
     if (o.kind === 'scalar') {
       const recs: any[] = []
       o.h.connect(recs)
@@ -534,14 +680,21 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     taps,
     subs,
     backing,
+    inBatch,
+    inTake: null,
     run(step, after) {
       if (step.ctl !== null) {
         ctl.set(step.ctl[0], structuredClone(step.ctl[1]))
         after()
       }
+      side.inTake = null
       if (backing !== undefined) {
         for (const w of step.writes) apply(w)
+        hook.after = () => {
+          side.inTake = show(side)
+        }
         backing.take()
+        hook.after = null
       } else batch(() => step.writes.forEach(apply))
       after()
       if (step.repoint) {
@@ -578,7 +731,7 @@ function show(side: Side): Shown {
     const h = o.h
     const at = (what: string, v: string, p: string | null = v): void => {
       reads.set(`${o.name} ${what}`, v)
-      if (p !== null) plain.set(`${o.name} ${what}`, p)
+      if (p !== null && o.plain !== false) plain.set(`${o.name} ${what}`, p)
     }
     if (o.kind === 'scalar') {
       const c = o.set ? asSet(h[value]) : J(h[value])
@@ -640,12 +793,26 @@ function textKeysOnly(side: Side, where: string): void {
 
 test(`C4: two numberings give the same outputs, and agree with a plain source (${SEEDS} seeded runs of ${TAKES} takes)`, () => {
   const covered = new Set<string>()
+  let inTakes = 0 // takes read from inside, after their first notice
   for (let seed = 1; seed <= SEEDS; seed++) {
     const { init, steps } = plan(seed)
     const sides = (['A', 'B', 'P'] as const).map((n) => build(n, init, seed))
     const [A, B, P] = sides
     for (const o of A.outs) for (const op of o.ops) covered.add(op)
+    let reads = 0
     const check = (where: string): void => {
+      // inside an open batch that writes the control source: every view
+      // recomputes from its parents (clause 2b); then its commit runs
+      const t = (seed * 3 + reads++) % 10
+      const mid = sides.map((s) => {
+        let shown: Shown | null = null
+        s.inBatch(t, () => {
+          shown = show(s)
+        })
+        return shown as unknown as Shown
+      })
+      compare(mid[0].reads, mid[1].reads, `${where}, inside a batch`, 'A', 'B')
+      compare(mid[0].plain, mid[2].plain, `${where}, inside a batch`, 'A', 'P')
       for (const s of sides) s.subs.forEach((x) => x.cut())
       const [sa, sb, sp] = sides.map(show)
       compare(sa.reads, sb.reads, where, 'A', 'B')
@@ -662,11 +829,18 @@ test(`C4: two numberings give the same outputs, and agree with a plain source ($
     let differ = false
     steps.forEach((step, i) => {
       for (const s of sides) s.run(step, () => s.subs.forEach((x) => x.cut()))
+      // from inside the take, after its first notice: A and B alike
+      assert.strictEqual(A.inTake === null, B.inTake === null, `seed ${seed}, take ${i + 1}: one side read inside its take, the other did not`)
+      if (A.inTake !== null) {
+        compare(A.inTake.reads, (B.inTake as Shown).reads, `seed ${seed}, take ${i + 1}, inside the take`, 'A', 'B')
+        inTakes++
+      }
       check(`seed ${seed}, take ${i + 1}`)
       if (J(nums(A)) !== J(nums(B))) differ = true
     })
     assert.ok(differ, `seed ${seed}: A and B numbered the rows alike`)
   }
+  assert.strictEqual(inTakes, SEEDS * TAKES, 'every take was read from inside')
   const missing = [...registry.keys()].filter((n) => !covered.has(n))
   assert.deepStrictEqual(missing, [], 'every registry operator is built')
 })
