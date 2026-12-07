@@ -1,6 +1,6 @@
-// conformance/backed.test.ts — C2 (BACKING.md section 9, step 1): a backed
-// source over the reference backing (conformance/backing-ref.ts) reads and
-// tells the same as a plain $() source given the same writes with the same
+// conformance/backed.test.ts — C2 (BACKING.md section 10): a backed source
+// over the reference backing (conformance/backing-ref.ts) reads and tells
+// the same as a plain $() source given the same writes with the same
 // versions.
 //
 // Each seed makes both sources and runs 50 takes. A take is a few writes:
@@ -11,38 +11,53 @@
 // saw (op, key, row, prev; a commit's deltas as a set). Every read of the
 // backed source must be a new object, deeply frozen, and so must every row
 // its sink sees. A few operator views over the backed source (each under
-// conform()) must match the plain source's reads.
+// conform(), so every batch they and the source send passes
+// conformance/legality.ts) must match the plain source's reads.
 //
-// Where the two may differ, and why (data's laws, BACKING.md section 4 and
-// SCHEDULE clauses 8 and 10):
-// - A backed update is whole-row (path []): a notice does not say which
-//   field changed. So the plain source's update path is not compared.
-// - A plain source drops an update whose field went back to what it was
+// The exact check from reads. Each take's batch on the backed source must
+// equal, key by key, the change between the backed source's reads before
+// and after the take, for exactly the keys the take's changing records
+// touched (a notice without bit 3; in a read-again take, every row it
+// names): absent to present, an add of the row read after; present to
+// absent, a remove of the row read before; present to present, an update
+// from the row read before to the row read after (nothing when the two are
+// one primitive, Object.is: clause 8); absent to absent, nothing. A key no
+// changing record touched has no delta. And the plain source's sinks must
+// agree with its own reads after every take (at the deep-write layer).
+//
+// Where the two may differ, and why (BACKING.md sections 4 and 10, SCHEDULE
+// clauses 8 and 10). Only these two:
+// - The update's path. A backed update is whole-row (path []): a notice does
+//   not say which field changed. So the plain source's path is not compared.
+// - An update of equal content sent by the backed side only. A plain source
+//   drops an update whose field went back to what it was in the batch
 //   (same path, leaf-equal); a backed source only knows that the row's
-//   bytes changed and came back, and sends a whole-row update whose row
-//   and row before are equal in content. And a plain source still sends an
-//   update for a remove then add of an equal primitive (a data 4 quirk),
-//   where a backed source sends nothing. So when only ONE side has an
-//   update for a key, and its row and row before are equal in content, it
-//   is not a difference. "Equal in content" is at the deep-write layer
-//   (clause 10): key order aside, and a field holding undefined the same
-//   as no field, as the plain source's same-path merge sees it.
-// - A plain source can miss a real change: a field write that makes an
-//   object on its way (n in n.y), then a write of undefined at the same
-//   path, merge to no delta, though the row now holds the made object. Its
-//   own sinks then disagree with its own reads. Where that is so, the
-//   backed source's update must be the row the plain source reads (counted
-//   as plainMissed). Anything else is a difference.
-// - A field write or field remove on a PRIMITIVE row is not made here: a
-//   plain source drops a real change there too (a field write then its
-//   remove, in one batch, turns the row 5 into {} with no delta). The
-//   backed source's answer, a whole-row update, is checked by hand below.
+//   bytes changed and came back, and sends a whole-row update whose row and
+//   row before are equal in content. This needs two or more changing
+//   records on the key in the take, or a read-again take (which names a
+//   row its window touched, changing or not). Anywhere else it is a
+//   difference. "Equal in content" is at the deep-write layer (clause 10):
+//   key order aside, and a field holding undefined the same as no field.
+//
+// Run shapes, by seed: (1) backed() binds to an empty backing, and its first
+// take, which turns listening on (B5), has nothing in its window; (2) the
+// first take after backed() is a read-again take with rows in it; (3) the
+// backing runs one to four takes before backed() binds (listening comes on
+// mid-run), and the first take after it is a read-again take with rows in
+// it. Some seeds hand out Node Buffers, and some give a removed row's
+// number to a new key (the reference backing's options).
 //
 // The writes are made to hit the cases the merge rules care about: adds,
 // whole sets of an equal primitive (bit 3), field writes of the same leaf,
-// field removes of nothing, two or three records on one row in a take
-// (add then remove, remove then add, update then remove, ...), and removes
-// of rows that are not there.
+// field removes of nothing, field writes and removes on rows that are not
+// objects (numbers, text, null, booleans: a write makes the row an object;
+// a text row's characters become fields "0", "1", ..., as data 4's
+// pathCopy does at the row, on both sides alike),
+// two or three records on one row in a take (add then remove, remove then
+// add, update then remove, ...), and removes of rows that are not there.
+// They write no field below an array and no field with a name a row
+// inherits (such as 'constructor'): there the reference backing keeps
+// data's law, where fero's kernel differs (see backing-ref.ts).
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -51,7 +66,7 @@ import { leafAt, pathCopy, pathDelete } from '../kernel/node.ts'
 import type { Path } from '../contract/delta.ts'
 import type { RowBacking, RowNumber, RowRead, Teller } from '../seam/backing.ts'
 import { SAME, OUT } from '../seam/backing.ts'
-import { RefBacking } from './backing-ref.ts'
+import { RefBacking, type TakeReport } from './backing-ref.ts'
 import { conform, conformScalar } from './harness.ts'
 import { Rand, deeplyFrozen, sameValue, show } from './value-kit.ts'
 
@@ -126,17 +141,22 @@ type Write =
   | { kind: 'field'; key: string; path: Path; v: unknown; ver: number }
   | { kind: 'remove'; key: string; path: Path | undefined; ver: number }
 
-// What the writes hit, counted as they are made (and the flags the backing
-// told, counted by Counting below).
+// What the writes hit, counted as they are made (and what the backing told,
+// counted by Counting below). oneSided counts the backed-only updates of
+// equal content that the compare let pass; it has no minimum.
 const hit = {
-  add: 0, sameWhole: 0, sameField: 0, nothingRemoved: 0, absentRemove: 0,
-  twoOnOneRow: 0, threeOnOneRow: 0, toldSame: 0, toldOut: 0, contentEqual: 0, plainMissed: 0,
+  add: 0, sameWhole: 0, sameField: 0, nothingRemoved: 0, absentRemove: 0, onPrimitive: 0,
+  twoOnOneRow: 0, threeOnOneRow: 0, toldSame: 0, toldOut: 0, againFirst: 0, againRows: 0, oneSided: 0,
 }
 
-// The reference backing, with the Teller it is bound to wrapped to count the
-// flags it tells. Every call goes through unchanged.
+// The reference backing, with the Teller it is bound to wrapped to see what
+// it tells: the flags, and which keys each take's changing records touched.
+// Every call goes through unchanged.
 class Counting implements RowBacking {
   readonly ref: RefBacking
+  // this take: changing notices (no bit 3) by key; keys a read-again item named
+  readonly changing = new Map<string, number>()
+  readonly again = new Set<string>()
   constructor(ref: RefBacking) {
     this.ref = ref
   }
@@ -145,10 +165,17 @@ class Counting implements RowBacking {
       begin: (bytes) => t.begin(bytes),
       notice: (flags, num, ver, at, len, pat, plen) => {
         if (flags & SAME) hit.toldSame++
+        else {
+          const k = this.ref.keyOf(num) as string
+          this.changing.set(k, (this.changing.get(k) ?? 0) + 1)
+        }
         if (flags & OUT) hit.toldOut++
         t.notice(flags, num, ver, at, len, pat, plen)
       },
-      again: (num, pat, plen) => t.again(num, pat, plen),
+      again: (num, pat, plen) => {
+        this.again.add(this.ref.keyOf(num) as string)
+        t.again(num, pat, plen)
+      },
       end: () => t.end(),
       abort: (r) => t.abort(r),
     })
@@ -162,19 +189,35 @@ class Counting implements RowBacking {
   listen(on: boolean, fields: readonly string[] | null): void { this.ref.listen(on, fields) }
 }
 
+type Shape = 'empty' | 'again' | 'late'
+
 class World {
   readonly b: RefBacking
-  readonly B: any // the backed handle
+  readonly counting: Counting
+  B: any = null // the backed handle, once bound
   readonly P: any // the plain handle
   readonly model = new Map<string, unknown>() // the rows as the writes so far leave them
   readonly pending: Write[] = []
   readonly told = new Map<string, unknown>() // the rows as the plain source's sink was told them
   ver = 1
-  constructor(seed: number) {
-    this.b = new RefBacking({ numbering: seed % 2 === 0 ? 'arrival' : { seed } })
-    this.B = backed(new Counting(this.b))
-    this.b.take() // the take that turns listening on (B5): nothing in its window
+  readonly shape: Shape
+  constructor(seed: number, shape: Shape) {
+    this.shape = shape
+    this.b = new RefBacking({
+      numbering: seed % 2 === 0 ? 'arrival' : { seed },
+      reuse: seed % 4 === 3,
+      nodeBuffers: seed % 5 === 0,
+    })
+    this.counting = new Counting(this.b)
     this.P = $({})
+  }
+  bind(): void {
+    this.B = backed(this.counting)
+    for (const [k, v] of this.model) this.told.set(k, v)
+    if (this.shape === 'empty') {
+      const report = this.b.take() // the take that turns listening on (B5)
+      assert.strictEqual(report.kind, 'none')
+    }
   }
   set(key: string, v: unknown, insert = false): void {
     const ver = this.ver++
@@ -186,28 +229,28 @@ class World {
     this.model.set(key, v)
   }
   field(key: string, path: Path, v: unknown): void {
-    if (isPrimitive(this.model.get(key))) return // see "a field write on a primitive row" below
     const ver = this.ver++
     this.b.write(key, path, v, ver)
     this.pending.push({ kind: 'field', key, path, v, ver })
+    if (isPrimitive(this.model.get(key))) hit.onPrimitive++
     if (Object.is(leafAt(this.model.get(key), path), v)) hit.sameField++ // left as it was
     else this.model.set(key, pathCopy(this.model.get(key), path, v))
   }
   remove(key: string, path?: Path): void {
-    if (path !== undefined && this.model.has(key) && isPrimitive(this.model.get(key))) return
     const ver = this.ver++
     this.b.remove(key, path, ver)
     this.pending.push({ kind: 'remove', key, path, ver })
     if (!this.model.has(key)) hit.absentRemove++
     else if (path === undefined) this.model.delete(key)
     else {
+      if (isPrimitive(this.model.get(key))) hit.onPrimitive++
       const next = pathDelete(this.model.get(key), path)
       if (next !== null) this.model.set(key, next)
       else hit.nothingRemoved++
     }
   }
   // The plain side's batch, then the backing's take.
-  take(): void {
+  take(): TakeReport {
     const perKey = new Map<string, number>()
     for (const w of this.pending) perKey.set(w.key, (perKey.get(w.key) ?? 0) + 1)
     for (const c of perKey.values()) {
@@ -223,7 +266,9 @@ class World {
       }
     })
     this.pending.length = 0
-    this.b.take()
+    this.counting.changing.clear()
+    this.counting.again.clear()
+    return this.b.take()
   }
 }
 
@@ -237,7 +282,7 @@ function writes(r: Rand, w: World): void {
     const D = dead()
     const lk = L.length > 0 ? r.pick(L) : null
     const dk = D.length > 0 ? r.pick(D) : null
-    switch (r.int(14)) {
+    switch (r.int(16)) {
       case 0: // an add
       case 1:
         if (dk !== null) w.set(dk, row(r), r.chance(0.3))
@@ -292,6 +337,18 @@ function writes(r: Rand, w: World): void {
         if (r.chance(0.3)) w.field(lk, r.pick(FIELDS), leaf(r, 1))
         break
       }
+      case 13: { // a row that is not an object: a field write, then its remove
+        // or a write back of the row (the row becomes an object, and back)
+        const pk = L.filter((k) => isPrimitive(w.model.get(k)))
+        if (pk.length === 0) break
+        const k = r.pick(pk)
+        const old = w.model.get(k)
+        const p = r.pick(FIELDS)
+        w.field(k, p, leaf(r, 1))
+        if (r.chance(0.4)) w.remove(k, p)
+        else if (r.chance(0.5)) w.set(k, old)
+        break
+      }
       default: // update then remove, or update then update
         if (lk === null) break
         if (r.chance(0.5)) w.field(lk, r.pick(FIELDS), leaf(r, 1))
@@ -337,11 +394,8 @@ function sameAtLaw(a: unknown, b: unknown): boolean {
   return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && sameAtLaw((a as any)[k], (b as any)[k]))
 }
 
-const contentEqualUpdate = (s: Seen): boolean => s.op === 'update' && sameAtLaw(s.row, s.prev)
-
-// missed(k, bs): did the plain source miss a change at k that the backed
-// source told as bs? (See "the plain source's own sinks" below.)
-function sameCommit(p: Seen[], b: Seen[], where: string, missed: (k: string, bs: Seen) => boolean): void {
+// The plain and the backed commit of one take, key by key.
+function sameCommit(p: Seen[], b: Seen[], where: string, report: TakeReport, c: Counting): void {
   const pm = new Map(p.map((s) => [s.key, s]))
   const bm = new Map(b.map((s) => [s.key, s]))
   assert.strictEqual(pm.size, p.length, `${where}: the plain commit has a key twice`)
@@ -350,16 +404,37 @@ function sameCommit(p: Seen[], b: Seen[], where: string, missed: (k: string, bs:
     const ps = pm.get(k)
     const bs = bm.get(k)
     if (ps === undefined || bs === undefined) {
+      // only the backed side, an update of equal content, on a key two or
+      // more changing records touched or in a read-again take
+      const ok =
+        bs !== undefined && bs.op === 'update' && sameAtLaw(bs.row, bs.prev) &&
+        ((c.changing.get(k) ?? 0) >= 2 || (report.kind === 'again' && c.again.has(k)))
       const one = (ps ?? bs) as Seen
-      if (bs !== undefined && missed(k, bs)) continue
-      assert.ok(
-        contentEqualUpdate(one),
-        `${where}: key ${JSON.stringify(k)}: only the ${ps ? 'plain' : 'backed'} side has ${show(one)}`,
-      )
+      assert.ok(ok, `${where}: key ${JSON.stringify(k)}: only the ${ps ? 'plain' : 'backed'} side has ${show(one)} (changing records on it: ${c.changing.get(k) ?? 0}; take: ${report.kind})`)
+      hit.oneSided++
       continue
     }
     const ok = ps.op === bs.op && sameValue(ps.row, bs.row) && sameValue(ps.prev, bs.prev)
     assert.ok(ok, `${where}: key ${JSON.stringify(k)}: plain ${show(ps)} but backed ${show(bs)}`)
+  }
+}
+
+// The backed commit of one take against the reads before and after it.
+function fromReads(b: Seen[], before: Map<string, unknown>, after: Map<string, unknown>, where: string, report: TakeReport, c: Counting): void {
+  const bm = new Map(b.map((s) => [s.key, s]))
+  const touched = report.kind === 'again' ? c.again : new Set(c.changing.keys())
+  for (const k of bm.keys())
+    assert.ok(touched.has(k), `${where}: key ${JSON.stringify(k)}: the backed side has ${show(bm.get(k))}, but no changing record touched it`)
+  for (const k of touched) {
+    const d = bm.get(k)
+    const was = before.has(k)
+    const is = after.has(k)
+    const says = `${where}: key ${JSON.stringify(k)} read ${was ? show(before.get(k)) : 'absent'} before the take and ${is ? show(after.get(k)) : 'absent'} after, but the backed side has ${d ? show(d) : 'nothing'}`
+    if (!was && !is) assert.ok(d === undefined, says)
+    else if (!was) assert.ok(d !== undefined && d.op === 'add' && sameValue(d.row, after.get(k)), says)
+    else if (!is) assert.ok(d !== undefined && d.op === 'remove' && sameValue(d.prev, before.get(k)), says)
+    else if (Object.is(before.get(k), after.get(k))) assert.ok(d === undefined, says) // clause 8
+    else assert.ok(d !== undefined && d.op === 'update' && sameValue(d.prev, before.get(k)) && sameValue(d.row, after.get(k)), says)
   }
 }
 
@@ -373,7 +448,9 @@ function sameRows(p: Map<string, unknown>, b: Map<string, unknown>, what: string
 
 const entries = (o: object): Map<string, unknown> => new Map(Object.entries(o))
 
-function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[]): void {
+// After a take: every read, the deltas, the views. Gives the backed source's
+// [value] read, the reads before the next take.
+function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[], report: TakeReport, before: Map<string, unknown>): Map<string, unknown> {
   const { P, B } = w
   // get() of every key: the same value, a new object each read, frozen
   for (const k of KEYS) {
@@ -389,7 +466,8 @@ function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[]
   const bAll = B[value]
   assert.ok(Object.isFrozen(bAll) && deeplyFrozen(bAll), `${where}: [value] is not deeply frozen`)
   assert.notStrictEqual(B[value], bAll, `${where}: two [value] reads gave one object`)
-  sameRows(entries(P[value]), entries(bAll), `${where}: [value]`)
+  const after = entries(bAll)
+  sameRows(entries(P[value]), after, `${where}: [value]`)
   const each = new Map<string, unknown>()
   B.each((k: string, r: unknown) => {
     assert.ok(!each.has(k), `${where}: each() visited ${JSON.stringify(k)} twice`)
@@ -399,41 +477,46 @@ function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[]
   assert.strictEqual(B.rowCount(), P.rowCount(), `${where}: rowCount()`)
   // the take's deltas
   assert.ok(pc.length <= 1 && bc.length <= 1, `${where}: a take made more than one commit`)
+  // the plain source's sinks agree with its own reads
   for (const d of pc[0] ?? []) {
     if (d.op === 'remove') w.told.delete(d.key)
     else w.told.set(d.key, d.row)
   }
-  // The plain source's own sinks: when what they were told of a row is not
-  // what the plain source reads, it missed a change (a data 4 quirk: a field
-  // write that makes the row's intermediate object, then a write of
-  // undefined at the same path, merge to no delta, though the row now holds
-  // the made object). Then the backed source's update must be the row as
-  // read, and nothing else may differ.
-  const missed = (k: string, bs: Seen): boolean => {
-    const read = P.get(k)[value]
-    if (sameValue(w.told.get(k), read) || bs.op !== 'update' || !sameValue(bs.row, read)) return false
-    hit.plainMissed++
-    w.told.set(k, read)
-    return true
-  }
-  sameCommit(pc[0] ?? [], bc[0] ?? [], where, missed)
+  const pAll = entries(P[value])
+  assert.strictEqual(w.told.size, pAll.size, `${where}: the plain source's sink was told of ${w.told.size} rows, it reads ${pAll.size}`)
+  for (const [k, v] of pAll)
+    assert.ok(w.told.has(k) && sameAtLaw(w.told.get(k), v), `${where}: the plain source's sink was told ${show(w.told.get(k))} of ${JSON.stringify(k)}, it reads ${show(v)}`)
+  sameCommit(pc[0] ?? [], bc[0] ?? [], where, report, w.counting)
+  fromReads(bc[0] ?? [], before, after, where, report, w.counting)
   // operator views over the backed source, against the plain source's reads
-  // (not its views: they hold what its sinks were told, see above)
-  const rows = entries(P[value])
   const [filtered, keys, length] = views
-  sameRows(new Map([...rows].filter(([, r]) => numericA(r))), entries(filtered[value]), `${where}: filter`)
-  sameRows(new Map([...rows.keys()].map((k) => [k, k])), entries(keys[value]), `${where}: keys`)
-  assert.strictEqual(length[value], rows.size, `${where}: length`)
+  sameRows(new Map([...pAll].filter(([, r]) => numericA(r))), entries(filtered[value]), `${where}: filter`)
+  sameRows(new Map([...pAll.keys()].map((k) => [k, k])), entries(keys[value]), `${where}: keys`)
+  assert.strictEqual(length[value], pAll.size, `${where}: length`)
+  return after
 }
 
 const numericA = (r: any): boolean => r !== null && typeof r === 'object' && typeof r.a === 'number' && r.a > 0
 
+const SHAPES: readonly Shape[] = ['empty', 'again', 'late']
+
 test(`C2: a backed source over the reference backing reads and tells as a plain source (${SEEDS} seeds x ${TAKES} takes)`, () => {
   for (let seed = 1; seed <= SEEDS; seed++) {
     const r = new Rand(seed * 0x9e3779b1)
-    const w = new World(seed)
-    let at = ''
+    const shape = SHAPES[seed % 3]
+    const w = new World(seed, shape)
+    if (shape === 'late') {
+      // the backing runs before data binds: its takes tell no one
+      for (let i = 1 + r.int(4); i > 0; i--) {
+        writes(r, w)
+        w.take()
+      }
+    }
+    w.bind()
+    let at = `seed ${seed} at bind`
     const where = (): string => at
+    let reads = entries(w.B[value])
+    sameRows(entries(w.P[value]), reads, at)
     const pc = watch(w.P, false, where)
     const bc = watch(w.B, true, where)
     conform(w.B[node])
@@ -442,13 +525,22 @@ test(`C2: a backed source over the reference backing reads and tells as a plain 
     conform(views[1][node])
     conformScalar(views[2][node])
     for (let t = 0; t < TAKES; t++) {
-      at = `seed ${seed} take ${t}`
+      at = `seed ${seed} (${shape}) take ${t}`
       pc.length = 0
       bc.length = 0
       writes(r, w)
-      w.take()
-      check(w, at, pc, bc, views)
-      for (const s of bc[0] ?? []) if (contentEqualUpdate(s)) hit.contentEqual++
+      const first = t === 0 && shape !== 'empty'
+      if (first && w.b.windowSize === 0) {
+        const dk = KEYS.find((k) => !w.model.has(k))
+        w.set(dk ?? KEYS[0], row(r))
+      }
+      const report = w.take()
+      if (first) {
+        assert.ok(report.kind === 'again' && report.items > 0, `${at}: the first take after bind is a read-again take with rows (it was ${report.kind}, ${report.items} items)`)
+        hit.againFirst++
+      }
+      if (report.kind === 'again') hit.againRows += report.items
+      reads = check(w, at, pc, bc, views, report, reads)
     }
     for (const v of views) v.dispose()
     w.B.dispose()
@@ -458,11 +550,13 @@ test(`C2: a backed source over the reference backing reads and tells as a plain 
   // (the seeds are fixed, so the counts are too: these are about half of
   // them, so a change to the writes that stops hitting a case fails here)
   const want = {
-    add: 5000, sameWhole: 1000, sameField: 900, nothingRemoved: 1300, absentRemove: 1100,
-    twoOnOneRow: 2500, threeOnOneRow: 1500, toldSame: 3000, toldOut: 4000, contentEqual: 8,
+    add: 5000, sameWhole: 500, sameField: 1100, nothingRemoved: 1600, absentRemove: 1000, onPrimitive: 1600,
+    twoOnOneRow: 3200, threeOnOneRow: 2200, toldSame: 3300, toldOut: 4200, againRows: 96,
   }
   for (const k of Object.keys(want) as (keyof typeof want)[])
     assert.ok(hit[k] >= want[k], `the writes hit ${k} only ${hit[k]} times (want ${want[k]}): ${JSON.stringify(hit)}`)
+  // every seed of the second and third shapes began with a read-again take with rows
+  assert.strictEqual(hit.againFirst, SEEDS - Math.floor(SEEDS / 3)) // seed % 3 is 1 or 2
 })
 
 // ── by hand ─────────────────────────────────────────────────────────────────
