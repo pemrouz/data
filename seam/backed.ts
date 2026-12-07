@@ -44,7 +44,8 @@
 // read-again items (B5, or a window that overflowed) are read again, each
 // row as it is now. A take that began while data did not listen is lean:
 // each notice and item is checked (B3) and skipped, no row is made and
-// nothing read. Each notice's flags, lengths and offsets
+// nothing read, and at its end the key cache is dropped, since a place may
+// have gone to another key unseen. Each notice's flags, lengths and offsets
 // are checked before anything of it is kept (B3): bits 6 and 7 are 0, bit 4
 // is refused unless data asked for a list of fields, and a row's bytes are
 // at least one byte inside the take's.
@@ -580,6 +581,11 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
       take.open = false
       return
     }
+    // A take that began while data did not listen made no change record.
+    // Its window need not have named a row whose place went to another key
+    // (B7), so the key cache is dropped, before the commit: no view is keyed
+    // by these numbers, and the next listener's pass, or a read, fills it.
+    if (!take.listened) this.keys = []
     // A key is read only for a row the take makes a delta for, when the
     // cache does not hold it: here, before the commit, so a number with no
     // key (B6) drops the take whole

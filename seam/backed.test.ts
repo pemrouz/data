@@ -601,6 +601,40 @@ test('backed: a row number given to another key after its remove was told shows 
   assert.deepStrictEqual(h[value], { y: { v: 2 }, w: { v: 3 }, z: { v: 5 }, x: { v: 6 } })
 })
 
+test('backed: a place given to another key over takes while nothing listened shows the new key once a listener comes, never the old one (B7)', () => {
+  // A take that begins while data does not listen is lean: data reads
+  // nothing of it, so its notices cannot drop a number's key from the cache
+  // as a full notice does (B6). A place freed and given to another key over
+  // lean takes must still never show the old key: the cache is dropped at
+  // the end of each lean take (BACKING.md section 5).
+  for (const shape of ['again', 'notices'] as const) {
+    const b = new RefBacking({ reuse: true })
+    const h = backed(b)
+    const s = h.sink({ apply: () => {} })
+    b.take() // the switch: the next take is told in full
+    b.set('a', { v: 1 })
+    b.set('b', { v: 2 })
+    b.take() // data holds a's number, with a as its key
+    const aNum = b.numOf('a')
+    s.dispose() // nothing listens: the takes below are lean
+    b.remove('a')
+    assert.strictEqual(b.take().kind, 'lean')
+    b.set('z', { v: 3 }) // a later take: z takes a's place
+    assert.strictEqual(b.take().kind, 'lean')
+    assert.strictEqual(b.numOf('z'), aNum)
+    // a listener on the new key
+    const recs: any[] = []
+    h.z.connect(recs)
+    assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { v: 3 } }])
+    if (shape === 'notices') assert.strictEqual(b.take().kind, 'none') // the switch: told in full from here
+    b.remove('z')
+    assert.strictEqual(b.take().kind, shape)
+    // told of z's remove, by its own key
+    assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { v: 3 } }, { type: 'remove', key: [], value: { v: 3 } }], shape)
+    assert.deepStrictEqual(h[value], { b: { v: 2 } })
+  }
+})
+
 // A backing that answers keyOf only for a number that held a row in a take
 // it told data (B6 promises a key only while data may hold the number).
 class OnlyHeldKeys extends RefBacking {
