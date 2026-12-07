@@ -1933,6 +1933,28 @@ test('the cascade cap keeps the errors its flush collected before it: a view sto
   assert.strictEqual(c2.z[value], 500) // it counts each commit and each queued write run
 })
 
+test('a write-free batch runs its deferred attaches each isolated: a sink whose init throws does not stop the ones after it, and its error is thrown in clause 4\'s AggregateError (clauses 4 and 7)', () => {
+  // Before the fix the first attach that threw stopped the rest: the second
+  // sink's handle looked live and never attached, so no later write reached it.
+  const rt = new Runtime()
+  const s = $({ a: 1 }, { runtime: rt })
+  const initErr = new Error('the init threw')
+  const inits: unknown[] = []
+  let applied = 0
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        s.sink({ init: () => { throw initErr }, apply: () => {} })
+        s.sink({ init: (m: Map<string, unknown>) => inits.push([...m]), apply: () => void applied++ })
+        s.connect([]) // a third, of another kind
+      }),
+    (e: any) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0] === initErr && e.message === 'data: 1 attach(es) failed when the batch closed',
+  )
+  assert.deepStrictEqual(inits, [[['a', 1]]]) // the second attached, at the batch's close
+  s.set('a', 2)
+  assert.strictEqual(applied, 1)
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)

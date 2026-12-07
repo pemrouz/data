@@ -85,17 +85,17 @@ export class Runtime {
     ;(this.attaches ??= []).push(run)
   }
 
-  private drainAttaches(errors: unknown[] | null): void {
+  // Each deferred attach runs isolated, as an effect does (clause 4): one
+  // that throws does not stop the ones after it; its error is collected.
+  private drainAttaches(errors: unknown[]): void {
     const list = this.attaches!
     this.attaches = null
     for (const run of list) {
-      if (errors === null) run()
-      else
-        try {
-          run()
-        } catch (e) {
-          errors.push(e)
-        }
+      try {
+        run()
+      } catch (e) {
+        errors.push(e)
+      }
     }
   }
 
@@ -209,10 +209,17 @@ export class Runtime {
         if (this.batchDepth === 0 && !this.flushing) {
           if (this.dirty.length > 0) this.flush()
           // A write-free batch never committed: run deferred attaches now,
-          // against the unchanged state. (When this.flushing — a queued
-          // re-entrant batch closing mid-flush — the enclosing flush loop
-          // drains them at the next commit's settle boundary instead.)
-          if (this.attaches !== null) this.drainAttaches(null)
+          // against the unchanged state, each isolated (clause 4), their
+          // errors thrown together, as closeBatch() does. (When
+          // this.flushing — a queued re-entrant batch closing mid-flush —
+          // the enclosing flush loop drains them at the next commit's
+          // settle boundary instead.) Before, the first that threw stopped
+          // the rest: their handles looked live and never attached.
+          if (this.attaches !== null) {
+            const errors: unknown[] = []
+            this.drainAttaches(errors)
+            if (errors.length > 0) throw new AggregateError(errors, `data: ${errors.length} attach(es) failed when the batch closed`)
+          }
         }
       } finally {
         this.currentOrigin = prevOrigin
