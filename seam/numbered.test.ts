@@ -514,3 +514,48 @@ test('numbered: a bucket view over a backed source has no arrival order either: 
   // a plain source's bucket views keep their arrival order
   assert.strictEqual(P.group((r: any) => r.g)[node].noArrival, false)
 })
+
+test('numbered: text order is UTF-16 code units, exactly (not code points, not locale, not numbers)', () => {
+  // astral (two code units from 0xD83D) against fullwidth (one, 0xFF5E);
+  // é as one code point (NFC) and as e and a combining mark (NFD); digits
+  // against letters; upper case before lower
+  const keys = ['～', '\u{1F600}', 'B', 'a', '10', '9', 'é', 'é', 'Z', 'b']
+  const UTF16 = ['10', '9', 'B', 'Z', 'a', 'b', 'é', 'é', '\u{1F600}', '～']
+  const rows: Record<string, unknown> = {}
+  for (const k of keys) rows[k] = { n: 1, g: 'k' + k }
+  const order = (v: any): string[] => {
+    const out: string[] = []
+    v.sink({ init: (_s: unknown, o: string[]) => out.push(...o), apply: () => {} }).dispose()
+    return out
+  }
+  for (const seed of [undefined, 1, 2, 3]) {
+    const { h } = setup(rows, { seed })
+    const at = `numbering ${seed ?? 'arrival'}`
+    // every row ties on n: the ties are the text order
+    assert.deepStrictEqual(order(h.az('n')), UTF16, `${at}: az ties`)
+    assert.deepStrictEqual(order(h.za('n')), UTF16, `${at}: za ties`)
+    assert.deepStrictEqual(order(h.map((r: any) => r.n).top(3)), UTF16.slice(0, 3), `${at}: top ties`)
+    assert.deepStrictEqual(order(h.limit(4)), UTF16.slice(0, 4), `${at}: limit`)
+    assert.deepStrictEqual(order(h.reverse()), UTF16.slice().reverse(), `${at}: reverse`)
+    const f = h.filter(() => true)
+    assert.deepStrictEqual([h.first()[value].g, h.last()[value].g], ['k10', 'k～'], `${at}: the source's ends`)
+    assert.deepStrictEqual([f.first()[value].g, f.last()[value].g], ['k10', 'k～'], `${at}: a view's ends`)
+    // both folds, and distinct's pick: every row holds one distinct value
+    // (an object: its text is '[object Object]'), shown as the smallest
+    // text key's
+    assert.deepStrictEqual(h.reduce((a: string[], _r: unknown, k: string) => [...a, k], [])[value], UTF16, `${at}: reduce`)
+    assert.deepStrictEqual(
+      h.reduce((a: string[], _r: unknown, k: string) => [...a, k], (a: string[], _r: unknown, k: string) => a.filter((x) => x !== k), () => [])[value],
+      UTF16,
+      `${at}: reduce(add, remove)`,
+    )
+    assert.deepStrictEqual(Object.values(h.distinct((r: any) => ({ who: r.g }))[value]), [{ who: 'k10' }], `${at}: distinct`)
+    // a group's members: an object, so integer-like names first, by number
+    // (JavaScript's own rule), then the rest in text order
+    assert.deepStrictEqual(Object.keys(h.group(() => 'all')[value].all), ['9', '10', ...UTF16.slice(2)], `${at}: group members`)
+    // a bucket view over the backing: its own keys, in text order
+    const g = h.group((r: any) => r.g)
+    assert.deepStrictEqual(order(g.limit(3)), ['k10', 'k9', 'kB'], `${at}: limit over a group`)
+    assert.deepStrictEqual([Object.keys(g.first()[value]), Object.keys(g.last()[value])], [['10'], ['～']], `${at}: a group's ends`)
+  }
+})
