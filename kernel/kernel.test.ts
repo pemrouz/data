@@ -1159,3 +1159,33 @@ test('batch consolidation: a same-path write that made a parent never annihilate
   })
   same(kb.length, 0)
 })
+
+test('batch consolidation: a field write, then the row before written back whole, sends nothing (clause 8)', () => {
+  // The two writes have different paths, so the merge is a whole-row update;
+  // but the last write put back the very row the batch began with
+  // (Object.is), and an update whose row is its prev is a phantom.
+  const rt = new Runtime()
+  const o = { a: 1 }
+  const src = new SourceNode<any>(rt, { p: 5, o, q: { a: 1 } })
+  conform(src) // legality: no phantom
+  const batches: CommitBatch<any>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  rt.batch(() => {
+    src.write('p', ['a'], 1) // 5 becomes { a: 1 }
+    src.write('p', [], 5) // and 5 again
+    src.write('o', ['a'], 2)
+    src.write('o', [], o) // the same object as before the batch
+  })
+  same(batches.length, 0)
+  assert.strictEqual(src.get('o'), o)
+  // equal content in a new object is a real update at path [] (clause 8 asks
+  // Object.is at the leaf; a new object is a new row)
+  rt.batch(() => {
+    src.write('q', ['a'], 2)
+    src.write('q', [], { a: 1 })
+  })
+  same(batches.length, 1)
+  same(batches[0].rows.length, 1)
+  same(batches[0].rows[0].op, 'update')
+  same((batches[0].rows[0] as any).path, [])
+})

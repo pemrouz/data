@@ -739,6 +739,13 @@ export class SourceNode<T> extends DataNode<T> {
         this.pending.set(key, { op: 'update', key, row, prev: prior.prev, path: [] })
         return
       }
+      // Diverged paths whose last write put back the row before itself (a
+      // whole-row write of the prev, Object.is): the batch's net effect is
+      // zero, and an update whose row is its prev is a phantom (clause 8).
+      if (!samePath && Object.is(prior.prev, row)) {
+        this.pending.delete(key)
+        return
+      }
       // Merged shape: same path keeps the path (and the LAST op's deletion
       // marker — set-then-delete stays a delete, delete-then-set a write);
       // diverged paths collapse to a whole-row update, where the flag is
