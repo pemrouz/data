@@ -22,8 +22,11 @@ superset of v2's per-write settle, never a replacement.
    - (b) Derived reads mid-batch are consistent: the value returned reflects all writes so
      far (pull recompute of that node's ancestry) — but **no effect fires and no record is
      emitted** by such a read; pending deltas keep buffering. A disposed view, and a view cut
-     off with one (clause 4), gives its last state instead, inside a batch too
-     (SCHEDULE_VERSION 6).
+     off with one (clause 4), gives its last state instead, by every read, inside a batch too,
+     whatever is written after (SCHEDULE_VERSION 6). Over a backed source (data 5) a read of
+     such a view's rows or keys throws instead, naming the view disposed (a backing may have
+     given its row numbers to other keys since: BACKING.md section 5 item 2), while its reads
+     served from its own state (its row count, a scalar view below it) give its last state.
 3. **Flush phase.** At batch close (immediately, for a bare write), consolidated batches
    propagate in topological order by node height (height = 1 + max(parent heights)). Each
    node processes each commit exactly once. No node or sink ever observes a half-applied
@@ -39,17 +42,24 @@ superset of v2's per-write settle, never a replacement.
    view, exactly as if the row did not match, and asks again when that row next changes; any
    other operator that throws mid-settle is stopped (disposed, as if its owner had called
    `dispose()`), because its state can no longer be trusted. A view whose rows come from a
-   disposed or stopped view (through views too: a union's any operand, an intersect's or an
-   except's first; not a mirror, which can be moved) is cut off with it (SCHEDULE_VERSION 6):
-   it keeps its last state, settles in no later commit (nor in the commit in flight, if it
-   has not settled in it yet), none of its functions is called again, and its effects are told
-   nothing more. The same holds whether the view was stopped here or disposed by its owner or
-   by its scope's end. However a commit ends, it leaves nothing behind: the next commit, on
-   any source, starts clean.
+   disposed view or source, or from a stopped view (through views too: a union's any operand,
+   an intersect's or an except's first, and over a backed source any operand of either; not a
+   mirror, which can be moved), is cut off with it (SCHEDULE_VERSION 6): as the disposed view
+   itself, it keeps its last state, settles in no later commit (nor in the commit in flight,
+   if it has not settled in it yet), none of its functions is called again, and its effects
+   are told nothing more (a disposed source still takes writes and gives them to its own
+   reads, as in data 4). The same holds whether the view was stopped here or disposed by its
+   owner or by its scope's end: a scope's end cuts off the views below each view it disposes
+   at that view's dispose, those it disposes later among them, so a cleanup that writes in
+   between reaches none of them. However a commit ends, it leaves nothing behind: the next
+   commit, on any source, starts clean.
 5. **Re-entrancy.** A write issued inside an effect queues as the NEXT commit, drained FIFO
-   after the current flush completes. Cascades are bounded by a cycle cap (dev-mode error). The
-   cap fires between commits and drops the rest of the queued cascade, so every write that ran
-   has committed and a later write, on any source, starts clean (SCHEDULE_VERSION 5).
+   after the current flush completes. A mirror's move (`mirror.set()`) issued there is such a
+   write: the whole move queues, in order, and until it runs the mirror reads the rows it had,
+   as a source read right after a queued write gives the value before it (SCHEDULE_VERSION 6).
+   Cascades are bounded by a cycle cap (dev-mode error). The cap fires between commits and
+   drops the rest of the queued cascade, so every write that ran has committed and a later
+   write, on any source, starts clean (SCHEDULE_VERSION 5).
 6. **Origin tokens.** Every batch carries the `origin` of the commit that produced it. A sink
    declares its origin for suppression — `if (batch.origin === mine) return`, and a declared
    entry origin is suppressed at the kernel — declarative, timing-independent. A re-entrant
@@ -65,7 +75,9 @@ superset of v2's per-write settle, never a replacement.
    state. (An attach from inside an effect keeps the established mid-flush semantics: its
    init already contains the current commit, delivery starts at the next.) An attach on a
    disposed view, or on a view cut off with one (clause 4), gets that view's last state as its
-   first state, inside a batch too, and is told nothing after it (SCHEDULE_VERSION 6).
+   first state, inside a batch too, whatever is written after, and is told nothing after it
+   (SCHEDULE_VERSION 6). Over a backed source such an attach throws instead, as a read of the
+   view's rows does (clause 2b); inside a batch, as the batch commits.
 8. **Emission legality.** Within one batch: at most one row delta per key; `add` only for
    keys not live before the batch; `update`/`remove` only for keys live before the batch;
    no `update` whose written leaf satisfies `Object.is(prevLeaf, nextLeaf)` (no-phantom-events);

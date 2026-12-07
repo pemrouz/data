@@ -21,8 +21,9 @@ import { sum } from '../ops/aggregate.ts'
 import { az } from '../ops/ordered.ts'
 import { intersect } from '../ops/setops.ts'
 import { SCHEDULE_VERSION } from '../contract/index.ts'
-import { $, handleFor, node, value } from '../api/index.ts'
-import { scope, runInScope } from '../kernel/scope.ts'
+import { $, handleFor, node, value, backed } from '../api/index.ts'
+import { scope, runInScope, onCleanup } from '../kernel/scope.ts'
+import { RefBacking } from './backing-ref.ts'
 import type { CommitBatch } from '../contract/delta.ts'
 import { ingest, fromAsync, InMemoryBacking } from '../seam/index.ts'
 
@@ -102,9 +103,11 @@ test('clause 2b: a disposed view, and a view cut off with it, gives its last sta
   same(Z[value], [{ n: 1 }, { n: 5 }])
 })
 
-// A view whose rows are its parents' (an order, a tap) keeps no rows of its
-// own: disposed, it keeps a copy of the rows it had, whatever reads it after.
-test("clause 2b: a disposed view whose rows are its parents' (an order, a tap) gives its last state after later writes, a row removed and inside a batch too, and an except made over it later reads that state", () => {
+//! Clause 2b (SCHEDULE_VERSION 6) — by every read, whatever is written after: a disposed view
+//! whose rows are its parents' (an order, a tap) keeps a copy of the rows it had. Before, one
+//! with no view below it kept none and read its live parents after its dispose: a write after
+//! it showed, and a row removed read as null in the order.
+test('clause 2b: a disposed view whose rows are its parents\' (an order, a tap) gives its last state after later writes, a row removed and inside a batch too, and an except made over it later reads that state', () => {
   const rt = new Runtime()
   const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
   const Z = S.az((x: Row, y: Row) => x.n - y.n)
@@ -136,6 +139,33 @@ test("clause 2b: a disposed view whose rows are its parents' (an order, a tap) g
   same(Object.keys(E[value]), ['c', 'd'])
   S.set('e', { n: 5 })
   same(Object.keys(E[value]), ['c', 'd'])
+})
+
+//! Clause 2b (SCHEDULE_VERSION 6), data 5 — over a backed source a disposed view's rows are
+//! keyed by row numbers a later take may give to other keys (BACKING.md section 5 item 2):
+//! a read of its rows or keys throws, naming the dispose; its own state still reads.
+test('clause 2b: over a backed source, a read of a disposed or cut-off view\'s rows or keys throws, inside a batch too, and its reads served from its own state give its last state', () => {
+  const rt = new Runtime()
+  const b = new RefBacking({ rows: { a: { n: 1 }, b: { n: 5 } } })
+  const X = backed(b, { runtime: rt })
+  const P = X.filter((r: Row) => r.n > 0)
+  const C = P.filter((r: Row) => r.n > 2) // cut off with P
+  const L = C.length() // a scalar view below it
+  b.take()
+  P.dispose()
+  b.set('c', { n: 9 })
+  b.take()
+  for (const h of [P, C] as any[]) {
+    assert.throws(() => h[value], /disposed/)
+    assert.throws(() => h.get('b')[value], /disposed/)
+    assert.throws(() => h.each(() => {}), /disposed/)
+    rt.batch(() => {
+      $({ t: 0 }, { runtime: rt }).set('t', 1)
+      assert.throws(() => h[value], /disposed/)
+    })
+  }
+  same(C[node].rowCount(), 1)
+  same(L[value], 1)
 })
 
 //! Clause 3 — topological flush: exactly-once per node per commit; no sink sees a half-applied graph.
@@ -238,8 +268,8 @@ test('clause 4: a throwing effect or operator never starves siblings or later co
 })
 
 //! Clause 4 (SCHEDULE_VERSION 6) — a view whose rows come from a disposed or stopped view
-//! (through views too; a union's any operand, an intersect's or an except's first; not a
-//! mirror) is cut off with it: it keeps its last state, settles in no later commit (nor in
+//! (through views too; a union's any operand, an intersect's or an except's first, over a
+//! backed source any operand; not a mirror) is cut off with it: it keeps its last state, settles in no later commit (nor in
 //! the one in flight), calls no function again, and tells its effects nothing more. Pre-v6
 //! such a view stayed linked to its other parents (a filter's dependency) and, at their next
 //! change, called its function on the stopped view's stale rows and told its effects so.
@@ -337,6 +367,116 @@ test('clause 4: a view whose rows come from a disposed or stopped view is cut of
   same(M[value], { c: { n: 99 }, e: { n: 7 } })
 })
 
+//! Clause 4 (SCHEDULE_VERSION 6) — a disposed source cuts off the views whose rows come
+//! from it, as a disposed view does; the source itself still takes writes, as in data 4.
+test('clause 4: a view whose rows come from a disposed source is cut off with it, while the source still takes writes and gives them to its own reads', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const F = S.filter((r: Row) => r.n > 2)
+  const Z = S.az((x: Row, y: Row) => x.n - y.n)
+  const told: string[] = []
+  F.sink({ apply: (bt: any) => void told.push(...bt.rows.map((d: any) => `${d.op}:${d.key}`)) })
+  S.dispose()
+  same([F[node].held, Z[node].held], [true, true])
+  rt.batch(() => {
+    S.set('c', { n: 9 })
+    S.get('a').remove()
+    same(Z[value], [{ n: 1 }, { n: 5 }])
+  })
+  same(S[value], { b: { n: 5 }, c: { n: 9 } })
+  same(F[value], { b: { n: 5 } })
+  same(Z[value], [{ n: 1 }, { n: 5 }])
+  same(told, [])
+})
+
+//! Clause 4 (SCHEDULE_VERSION 6), data 5 — over a backed source an except or an intersect is
+//! cut off with any operand: a disposed operand's last rows are keyed by row numbers, and a
+//! later take may give one to a new key, which it would take for the old row.
+test('clause 4: over a backed source, an except or an intersect is cut off with any operand disposed', () => {
+  for (const op of ['except', 'intersect'] as const) {
+    const rt = new Runtime()
+    const b = new RefBacking({ rows: { a: { n: 1 }, b: { n: 5 } }, reuse: true })
+    const X = backed(b, { runtime: rt })
+    const B = X.filter((r: Row) => r.n > 4)
+    const E = op === 'except' ? X.except(B) : X.intersect(B)
+    const L = E.length()
+    const told: string[] = []
+    E.sink({ apply: (bt: any) => void told.push(...bt.rows.map((d: any) => `${d.op}:${d.key}`)) })
+    b.take()
+    B.dispose()
+    same(E[node].held, true, op)
+    b.remove('b')
+    b.take()
+    b.set('c', { n: 5 }) // it gets the row number b had
+    b.take()
+    same(told, [], op)
+    same(L[value], 1, op)
+  }
+})
+
+//! Clause 4 (SCHEDULE_VERSION 6) — a scope's end disposes in the order things were made, and
+//! a child scope's cleanups run as it goes: so the views below a disposed view are cut off at
+//! its dispose, though the same scope disposes them later, and a cleanup's write misses them.
+test('clause 4: a scope\'s end cuts off the views below each view it disposes at that dispose, those it disposes later among them: a cleanup that writes in between reaches none of them', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  const sc = scope()
+  let P: any, C: any, U: any
+  let calls = 0
+  runInScope(sc, () => {
+    P = S.filter((r: Row) => r.n > 0)
+    // a child scope made between P and the views below P: its cleanup runs
+    // after P's dispose and before theirs
+    runInScope(scope(), () =>
+      onCleanup(() => {
+        D.set('t', 3)
+        S.set('q', { n: 200 })
+      }),
+    )
+    C = P.filter((r: Row) => (calls++, r.n > (D.t as any)[value]), D)
+    U = P.union(S.filter((r: Row) => r.n > 100))
+  })
+  const told: string[] = []
+  for (const h of [C, U]) h.sink({ apply: (bt: any) => void told.push(...bt.rows.map((d: any) => `${d.op}:${d.key}`)) })
+  const last = [C[value], U[value]]
+  calls = 0
+  sc.dispose()
+  same(calls, 0)
+  same(told, [])
+  same([C[value], U[value]], last)
+})
+
+//! Clause 4 (SCHEDULE_VERSION 6) — as the views cut off with it, a disposed view settles in
+//! no later commit, nor in the commit in flight if it has not settled in it yet (a view's
+//! function disposed it). Before, it settled there, and gave a state no sink was told.
+test('clause 4: a view disposed while it waits to settle in the commit in flight (from a view\'s function) settles neither in it nor later: it keeps its last state', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const F = S.filter(() => true)
+  const P = F.filter((r: Row) => r.n < 50) // above it: it settles after the view below
+  const T = F.sum('n')
+  let fire = false
+  S.filter((r: Row) => {
+    if (fire && r.n === 77) {
+      fire = false
+      P.dispose()
+      T.dispose()
+    }
+    return true
+  })
+  fire = true
+  rt.batch(() => {
+    S.get('b').set('n', 6)
+    S.set('z', { n: 77 })
+  })
+  same(P[value], { a: { n: 1 }, b: { n: 5 } })
+  same(T[value], 6)
+  S.get('a').set('n', 2)
+  same(P[value], { a: { n: 1 }, b: { n: 5 } })
+  same(T[value], 6)
+})
+
 //! Clause 5 — re-entrancy: a write inside an effect queues as the NEXT commit, FIFO; cycles hit the cap.
 test('clause 5: effect-issued writes drain FIFO as separate next commits', () => {
   const rt = new Runtime()
@@ -385,6 +525,34 @@ test('clause 5: an unbounded write cascade throws at the cycle cap, not an infin
   same(src.snapshot().get('k'), { n: i - 1 }) // the last write that ran committed; the queued one the cap dropped never applied
 })
 
+
+//! Clause 5 (SCHEDULE_VERSION 6) — a mirror's move from an effect is a write: it queues
+//! whole, after the writes queued before it. Before, the mirror moved at once and only its
+//! control write queued, so an earlier queued write reached it below its new view.
+test('clause 5: a mirror\'s move issued inside an effect queues whole, in order: until it runs the mirror reads the rows it had, as a source read right after a queued write gives the value before it', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+  const X = S.filter((r: Row) => r.n < 2)
+  const Y = S.filter((r: Row) => r.n >= 2)
+  const M = X.mirror()
+  conform(M[node])
+  const told: string[] = []
+  M.sink({ apply: (bt: any) => void told.push(bt.rows.map((d: any) => `${d.op}:${d.key}`).join(',')) })
+  const seen: unknown[] = []
+  const T = $({ go: 0 }, { runtime: rt })
+  T.sink({
+    apply: () => {
+      S.get('b').set('n', 3)
+      seen.push(S.get('b')[value])
+      M.set(Y)
+      seen.push(M[value])
+    },
+  })
+  T.set('go', 1)
+  same(seen, [{ n: 2 }, { a: { n: 1 } }])
+  same(told, ['remove:a,add:b']) // the write first (it reaches Y, not M), then the move
+  same(M[value], { b: { n: 3 } })
+})
 //! Clause 6 — origin tokens: batch carries its origin; suppression is a declarative identity compare; issue-time capture for queued writes.
 test('clause 6: same-origin sinks are suppressed (source AND derived); re-entrant writes carry issue-time origin', () => {
   const rt = new Runtime()
@@ -549,9 +717,10 @@ test('clause 7: an attach on a disposed or cut-off view gets its last state as i
   same(told, [])
 })
 
-// The same for a disposed view whose rows are its parents', with no view
-// below it: its copy is the first state of every attach on it.
-test("clause 7: an attach on a disposed view whose rows are its parents' (an order, a tap) gets its last state as its first state after later writes, a row removed and inside a batch too, and nothing after", () => {
+//! Clause 7 (SCHEDULE_VERSION 6) — whatever is written after: an attach on a disposed view
+//! whose rows are its parents' (an order, a tap) gets the rows it had. Before, one with no
+//! view below it gave its live parents' rows.
+test('clause 7: an attach on a disposed view whose rows are its parents\' (an order, a tap) gets its last state as its first state after later writes, a row removed and inside a batch too, and nothing after', () => {
   const rt = new Runtime()
   const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
   const Z = S.az((x: Row, y: Row) => x.n - y.n)
@@ -586,6 +755,29 @@ test("clause 7: an attach on a disposed view whose rows are its parents' (an ord
   S.get('c').remove()
   rt.batch(() => S.set('e', { n: 9 }))
   same(told, [])
+})
+
+//! Clause 7 (SCHEDULE_VERSION 6), data 5 — over a backed source an attach on a disposed or
+//! cut-off view throws, as a read of its rows does (clause 2b).
+test('clause 7: over a backed source, an attach on a disposed or cut-off view throws, as a read of its rows does; inside a batch, as the batch commits', () => {
+  const rt = new Runtime()
+  const b = new RefBacking({ rows: { a: { n: 1 }, b: { n: 5 } } })
+  const X = backed(b, { runtime: rt })
+  const P = X.filter((r: Row) => r.n > 0)
+  const C = P.filter((r: Row) => r.n > 2)
+  b.take()
+  P.dispose()
+  for (const h of [P, C] as any[]) {
+    assert.throws(() => h.sink({ init() {}, apply() {} }), /disposed/)
+    assert.throws(
+      () =>
+        rt.batch(() => {
+          $({ t: 0 }, { runtime: rt }).set('t', 1)
+          h.sink({ init() {}, apply() {} }) // deferred to the commit
+        }),
+      (e: any) => /disposed/.test((e.errors?.[0] ?? e).message),
+    )
+  }
 })
 
 //! Clause 8 — emission legality: consolidation ≤1 delta/key; net-zero flips annihilate to NOTHING.
