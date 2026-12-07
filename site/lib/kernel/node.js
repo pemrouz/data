@@ -182,35 +182,80 @@ function birthOf(p               , shared                             )        {
 //   in the same order, and the same content under each key, read as a get
 //   (a getter runs). A hole in an array is a key that is not there;
 // - two byte views of one kind (a Uint8Array, a DataView, ...) with the
-//   same bytes.
-// Any other object (a Date, a Map, a class's, a function) is the same only
-// by Object.is. Not compared: a key's attributes (enumerable, writable,
-// configurable, a getter in place of a value) and whether an object is
-// frozen. A parent whose read makes its rows again (a map read inside a
-// batch, a backed source, whose every read makes a row from bytes) gives a
-// row of the same content where nothing changed; a write that changes a
-// value under any key, adds or takes out a key, or puts the keys in
-// another order gives one of other content. A row may hold any value
-// (clause 11): a cycle, nesting thousands deep, or one object reached by
-// many paths (a row of 40 objects, each holding the next twice, has 2^40
-// paths). So the walk goes at most SAME_DEPTH arrays and objects down, and
-// into at most SAME_STEPS of them for one row or value; past either, two
-// values that differ by Object.is count as changed, which gives an update
-// (legal, and what a node made in a batch was given before this compare
-// came). It never overflows the stack, and its work is bounded.
+//   same bytes. Their bytes only: a named field set on a byte view, and
+//   which buffer it views at which offset, are not compared (clause 11
+//   makes binary values opaque leaf values).
+// Any other object (a Date, a Map, an ArrayBuffer, a class's, a function)
+// is the same only by Object.is. Not compared: a key's attributes
+// (enumerable, writable, configurable, a getter in place of a value) and
+// whether an object is frozen. The compare reads a row as user code would:
+// it runs getters and a Proxy's traps (getPrototypeOf, ownKeys, get) and
+// compares what they give at the commit. A throw while it reads (a getter or a trap that throws, a revoked Proxy, a
+// strict-mode arguments object's callee, a byte view over a detached
+// buffer) counts as changed, and the error is not kept: no user function
+// was called, data chose to read the value. A parent whose read makes its
+// rows again (a map read inside a batch, a backed source, whose every read
+// makes a row from bytes) gives a row of the same content where nothing
+// changed; a write that changes a value under any key of an array or a
+// plain object, adds or takes out such a key, or puts the keys in another
+// order gives one of other content. A row may hold any value (clause 11):
+// a cycle, nesting thousands deep, or one object reached by many paths (a
+// row of 40 objects, each holding the next twice, has 2^40 paths). So the
+// walk goes at most SAME_DEPTH arrays and objects down, and into at most
+// SAME_STEPS of them for one row or value; past either, two values that
+// differ by Object.is count as changed, which gives an update (legal, and
+// what a node made in a batch was given before this compare came). It
+// never overflows the stack, and its work is bounded. Once one compare has
+// gone into SAME_MEMO of them, it remembers each pair of objects that
+// finished comparing the same, and a pair met again is the same at once,
+// so a row whose objects are reached by many paths costs in proportion to
+// its objects, not its paths (a pair still being compared, met again
+// through a cycle, is walked again, to the depth bound). A row below
+// SAME_MEMO allocates nothing.
 const SAME_DEPTH = 64
 const SAME_STEPS = 10_000
+const SAME_MEMO = 1_000
 let sameSteps = 0
+// the pairs that finished comparing the same once SAME_MEMO steps were
+// taken, by identity (no user code runs): a's first b, and its others;
+// null below SAME_MEMO and between compares
+let samePairs                             = null
+let sameMore                                  = null
 
 function sameContent(a         , b         )          {
   sameSteps = SAME_STEPS
-  return same(a, b, 0)
+  try {
+    return same(a, b, 0)
+  } catch {
+    // a getter or a Proxy trap threw, or a byte view's buffer was detached:
+    // no user function was called, data chose to read the value, so the
+    // error is not kept; the row counts as changed (an update, legal)
+    return false
+  } finally {
+    samePairs = null
+    sameMore = null
+  }
 }
 
 function same(a         , b         , depth        )          {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (samePairs !== null && (samePairs.get(a) === b || sameMore?.get(a)?.has(b) === true)) return true
   if (depth === SAME_DEPTH || --sameSteps < 0) return false
+  if (!sameObject(a, b, depth)) return false
+  if (sameSteps <= SAME_STEPS - SAME_MEMO) {
+    const had = (samePairs ??= new Map()).get(a)
+    if (had === undefined) samePairs.set(a, b)
+    else if (had !== b) {
+      const more = (sameMore ??= new Map()).get(a)
+      if (more === undefined) sameMore.set(a, new Set([b]))
+      else more.add(b)
+    }
+  }
+  return true
+}
+
+function sameObject(a        , b        , depth        )          {
   const pa = Object.getPrototypeOf(a)
   if (pa !== Object.getPrototypeOf(b)) return false
   if (ArrayBuffer.isView(a)) {
@@ -300,6 +345,28 @@ function writtenAbove(parents                          )          {
     for (let i = 0; i < x.parents.length; i++) stack.push(x.parents[i])
     const a = x.args
     if (a !== null) for (let i = 0; i < a.length; i++) stack.push(a[i])
+  }
+  return false
+}
+
+// data 4 (K3): whether p, or any node above it through parents, is
+// disposed. A disposed node takes no batch of its own parents, so the state
+// of every node below it is stale. Each node visited once; walked only at
+// the commit of a node made inside an open batch (rebirth).
+function disposedAbove(p               )          {
+  if (p.disposed) return true
+  const seen = new Set               ([p])
+  const stack                  = [p]
+  while (stack.length > 0) {
+    const x = stack.pop()                 
+    for (let i = 0; i < x.parents.length; i++) {
+      const q = x.parents[i]
+      if (q.disposed) return true
+      if (!seen.has(q)) {
+        seen.add(q)
+        stack.push(q)
+      }
+    }
   }
   return false
 }
@@ -432,9 +499,10 @@ export          class DataNode      {
       const b = birth[i]
       // a mirror that moved since: its control source's change moves it. A
       // parent disposed since takes no batch of its own parents, so what it
-      // gives now is stale: this node keeps what it was made with (reads
-      // below a disposed parent promise nothing)
-      if (b.node.disposed || !this.parents.includes(b.node)) continue
+      // gives now is stale, and so is a parent whose state comes through a
+      // node disposed above it: this node keeps what it was made with
+      // (reads below a disposed node promise nothing)
+      if (!this.parents.includes(b.node) || disposedAbove(b.node)) continue
       const d = sinceBirth(b, seq, origin)
       if (d !== null) {
         this.ingest(b.node, d)
