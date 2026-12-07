@@ -257,7 +257,7 @@ export class BucketNode<T, B> extends DataNode<B> {
   // ── reads ───────────────────────────────────────────────────────────────────
 
   snapshot(): Map<RowKey, B> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Flush-on-read: recompute PURE from the parent (SCHEDULE clause 2b).
       const members = new Map<string, Map<RowKey, T>>()
       for (const [k, row] of this.parents[0].snapshot() as Map<RowKey, T>) {
@@ -285,22 +285,22 @@ export class BucketNode<T, B> extends DataNode<B> {
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): B | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
   }
 
   each(fn: (key: RowKey, row: B) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     for (const [k, v] of this.view) fn(k, v)
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.size
   }
 

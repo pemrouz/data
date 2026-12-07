@@ -149,6 +149,8 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
       onChange(current() as T)
     },
   })
+  // dropped if the owner is cut off below a disposed node (DataNode.cutBelow)
+  ;(owner.argSubs ??= []).push(handle)
   const ownerDispose = owner.dispose.bind(owner)
   owner.dispose = function () {
     handle.dispose()
@@ -161,7 +163,7 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
   // (a change then is written as the next commit, as from the effect).
   if (argNode.runtime.midBatch)
     argNode.runtime.attachWhenSettled(() => {
-      if (!owner.disposed) onChange(current() as T)
+      if (!owner.held) onChange(current() as T)
     })
   return current() as T
 }
@@ -298,7 +300,7 @@ export class CompareRNode<T> extends FilterNode<T> {
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Flush-on-read against the post-write TARGET threshold (clause 2b).
       const saved = this.box.t
       this.box.t = this.target()
@@ -402,7 +404,7 @@ export class OrderedRNode<T> extends OrderedView<T> {
   }
 
   currentOrder(): readonly RowKey[] {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const saved = this.n
       this.n = normN(this.target())
       try {
@@ -415,7 +417,7 @@ export class OrderedRNode<T> extends OrderedView<T> {
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const saved = this.n
       this.n = normN(this.target())
       try {
@@ -499,7 +501,7 @@ export class SumRNode<T> extends SumNode<T> {
   }
 
   value(): unknown {
-    if (!this.runtime.midBatch) return this.cur
+    if (!this.pulls) return this.cur
     const saved = this.col
     this.col = normCol(this.target())
     try {
@@ -561,7 +563,7 @@ export class AvgRNode<T> extends AvgNode<T> {
   }
 
   value(): unknown {
-    if (!this.runtime.midBatch) return this.cur
+    if (!this.pulls) return this.cur
     const saved = this.col
     this.col = normCol(this.target())
     try {
@@ -646,7 +648,7 @@ function extremumRebuild(node: any): void {
 }
 
 function extremumValue(node: any): unknown {
-  if (!node.runtime.midBatch) return node.cur
+  if (!node.pulls) return node.cur
   const savedCol = node.col
   const savedProj = node.projFn
   reprojected(node, normCol(node.target()))

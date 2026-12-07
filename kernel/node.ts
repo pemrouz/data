@@ -446,6 +446,14 @@ export abstract class DataNode<Out> {
   // that write in its first state: writtenAbove walks these as it walks
   // parents. null for a node with no reactive argument.
   args: DataNode<any>[] | null = null
+  // the subscriptions on those nodes (bindParam), which write this node's
+  // hidden param sources: dropped when this node is cut off (cutBelow)
+  argSubs: SubscriptionHandle[] | null = null
+  // true once this node is disposed, or cut off below a disposed node
+  // (cutBelow): it keeps its last state, every read gives that state (in an
+  // open batch too: pulls), it is told nothing more, and none of its
+  // functions is called again. It never turns back.
+  held = false
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -505,9 +513,19 @@ export abstract class DataNode<Out> {
         const b = backedOf(parents[i])
         if (b !== null) b.nodeCame(this, reads)
       }
+    // a view made over a node that is held (disposed, or cut off below a
+    // disposed node), whose rows it takes, is cut off as it is made: its
+    // first state is that node's last state, and it is told nothing more
+    // (cutBelow). A mirror is not: it can be moved.
+    if (!this.disposed && !this.moves())
+      for (let i = 0; i < parents.length; i++)
+        if (parents[i].held && this.takesRowsFrom(parents[i])) {
+          holdOff(this)
+          break
+        }
     // data 4 (K3): made inside an open batch after a write above it: what
     // its parents give now, kept for the batch's commit (rebirth)
-    if (runtime.midBatch && !this.disposed && parents.length > 0 && writtenAbove(parents)) {
+    if (runtime.midBatch && !this.held && parents.length > 0 && writtenAbove(parents)) {
       const shared = (runtime.sharedBirths ??= new Map())
       this.birth = parents.map((p) => birthOf(p, shared))
       runtime.bornIn(this)
@@ -529,8 +547,10 @@ export abstract class DataNode<Out> {
       // a mirror that moved since: its control source's change moves it. A
       // parent disposed since takes no batch of its own parents, so what it
       // gives now is stale, and so is a parent whose state comes through a
-      // node disposed above it: this node keeps what it was made with
-      // (reads below a disposed node promise nothing)
+      // node disposed above it: this node keeps what it was made with. (A
+      // node whose rows come from a disposed node is cut off, cutBelow, and
+      // has no birth left; this skip is for a parent that only makes it run
+      // again, a filter's dependency or a reactive argument's source.)
       if (!this.parents.includes(b.node) || disposedAbove(b.node)) continue
       const d = sinceBirth(b, seq, origin)
       if (d !== null) {
@@ -622,6 +642,20 @@ export abstract class DataNode<Out> {
     return false
   }
 
+  // Whether this node can be pointed at another view (a mirror): a dispose
+  // above it does not cut it off (cutBelow), since it can be moved.
+  moves(): boolean {
+    return false
+  }
+
+  // Whether a read makes this node's state from its parents now (inside an
+  // open batch, clause 2) rather than give the state it holds. Not once it
+  // is held (disposed, or cut off below a disposed node): its reads give
+  // its last state, and call none of its functions.
+  get pulls(): boolean {
+    return this.runtime.midBatch && !this.held
+  }
+
   // A node that can no longer be kept right throws here, so no view (in the
   // constructor above, for each parent) and no subscription (connect) is
   // made on it: a broken backed source (data 5, BACKING.md section 4, its
@@ -656,6 +690,7 @@ export abstract class DataNode<Out> {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.held = true
     for (const p of this.parents) {
       const i = p.children.indexOf(this)
       if (i >= 0) {
@@ -663,6 +698,9 @@ export abstract class DataNode<Out> {
         backedOf(p)?.nodeLeft(this) // data 5: a backed source's listener left
       }
     }
+    // every view whose rows come from this node is cut off (cutBelow), before
+    // the links to it go: its functions are never called on rows that are gone
+    this.runtime.cutHere(cutBelow(this))
     this.children.length = 0
     this.birth = null
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations
@@ -703,6 +741,56 @@ export function cutOff(src: DataNode<any>): DataNode<any>[] {
     }
   }
   return over
+}
+
+// A node was disposed (by its owner, by a scope's end, or by data: SCHEDULE
+// clause 4 stops a view that throws). Every view whose rows come from it,
+// or from a view over it (takesRowsFrom, the reach cutOff uses), is cut off:
+// taken out of every parent's children (a backed source is told its
+// listener left: nodeLeft), its births and the subscriptions of its
+// reactive arguments dropped, and held: it keeps its last state, which its
+// reads give, is told nothing more, and none of its functions is called
+// again. Before this, such a view stayed a child of its other parents (a
+// filter's dependency, the hidden source of a reactive argument or of
+// between's bounds), and at their next change called its function with the
+// disposed node's stale rows, rows that were gone. A mirror is not cut off,
+// nor the views below it (it can be moved; until then it reads its last
+// state). Gives the views cut off, for the commit in flight (Runtime.cutHere).
+export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
+  let over: DataNode<any>[] | null = null
+  const stack: DataNode<any>[] = [gone]
+  while (stack.length > 0) {
+    const x = stack.pop() as DataNode<any>
+    // a copy: holdOff takes each child out of x.children
+    for (const c of x.children.slice())
+      if (!c.held && !c.moves() && c.takesRowsFrom(x)) {
+        holdOff(c) // held now: met again through another path, it is skipped
+        ;(over ??= []).push(c)
+        stack.push(c)
+      }
+  }
+  return over ?? NO_NODES
+}
+
+const NO_NODES: DataNode<any>[] = []
+
+// Cut n off (cutBelow): held, out of each parent's children, told nothing
+// more. Its own children stay linked to it (it gives them nothing more).
+function holdOff(n: DataNode<any>): void {
+  n.held = true
+  n.birth = null // told nothing more: not even the commit it was made in
+  for (const p of n.parents) {
+    const i = p.children.indexOf(n)
+    if (i >= 0) {
+      p.children.splice(i, 1)
+      backedOf(p)?.nodeLeft(n) // data 5: a backed source's listener left
+    }
+  }
+  const subs = n.argSubs
+  if (subs !== null) {
+    n.argSubs = null
+    for (let i = 0; i < subs.length; i++) subs[i].dispose()
+  }
 }
 
 // Clause-7 wrapper for every public snapshot-then-connect site (api sink()/

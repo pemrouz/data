@@ -232,12 +232,12 @@ export class OrderedView<T> extends DataNode<T> {
   }
 
   currentOrder(): readonly RowKey[] {
-    if (this.runtime.midBatch) return this.pureOrder().keys
+    if (this.pulls) return this.pureOrder().keys
     return this.window
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const { keys, rows } = this.pureOrder()
       const m = new Map<RowKey, T>()
       for (const k of keys) m.set(k, rows.get(k) as T)
@@ -250,23 +250,23 @@ export class OrderedView<T> extends DataNode<T> {
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     const p = this.parents[0] as DataNode<T>
     for (const k of this.window) fn(k, p.rowAt(k) as T)
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.window.length
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.winSet.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.winSet.has(key) ? (this.parents[0] as DataNode<T>).rowAt(key) : undefined
   }
 

@@ -30,7 +30,7 @@ export class FilterNode<T> extends DataNode<T> {
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // A row the predicate throws on is left out here too, as settle leaves
       // it out — and settle is what reports it, when the batch commits. A
       // backed source's fault met inside it (BACKING.md section 4) is not
@@ -50,22 +50,22 @@ export class FilterNode<T> extends DataNode<T> {
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     for (const [k, v] of this.view) fn(k, v)
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.size
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
   }
 
@@ -223,7 +223,7 @@ export class MapNode<T, Out> extends DataNode<Out> {
   }
 
   snapshot(): Map<RowKey, Out> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // A row fn throws on is left out, as settle leaves it out (and reports
       // it); a backed source's fault met inside fn is thrown (as above).
       const m = new Map<RowKey, Out>()
@@ -240,22 +240,22 @@ export class MapNode<T, Out> extends DataNode<Out> {
   }
 
   each(fn: (key: RowKey, row: Out) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     for (const [k, v] of this.view) fn(k, v)
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.size
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): Out | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
   }
 

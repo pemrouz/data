@@ -2345,7 +2345,7 @@ export class DistinctNode<T> extends DataNode<unknown> {
   }
 
   snapshot(): Map<RowKey, unknown> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Pure recompute: first-seen per distinct key in parent snapshot order —
       // the parent Map's insertion order coincides with our arrival counters
       // (updates keep a key's slot; remove + re-add appends in both).
@@ -2624,7 +2624,7 @@ export class KeysNode<T> extends DataNode<string> {
   }
 
   snapshot(): Map<RowKey, string> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const m = new Map<RowKey, string>()
       for (const k of this.parents[0].snapshot().keys()) m.set(k, this.str(k))
       return m

@@ -2705,3 +2705,179 @@ test('a mirror over a mirror, or over a tap of one, reads what a mirror made now
   same(fails, [])
   same(cases, 40)
 })
+
+// data 4's own: a view that outlived a parent its owner disposed, or one
+// data stopped (clause 4), stayed a child of its other parents (a filter's
+// dependency, the hidden source of a reactive argument or of between's
+// bounds), and at their next change called its function with the disposed
+// parent's stale rows, rows that were gone. Now every view whose rows come
+// from a disposed node (through views of it too) is cut off: it keeps its
+// last state, which its reads give, in a batch too, is told nothing more,
+// and its functions are never called again.
+test('a view whose parent is disposed is cut off: a filter with a dependency keeps its last state and its function is never called again (counted), in a batch, made over the disposed node after, and made in a batch before the dispose', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  const P = S.filter((r: any) => r.n > 0)
+  let calls = 0
+  const C = P.filter((r: any) => (calls++, r.n > D.t[value]), D)
+  conform(C[node])
+  const told: unknown[] = []
+  C.sink({ init() {}, apply: (b: unknown) => void told.push(b) })
+  // made in a batch, then its parent disposed in the same batch
+  let bornCalls = 0
+  let born: any = null
+  rt.batch(() => {
+    S.get('c').set('n', 8)
+    born = P.filter((r: any) => (bornCalls++, r.n > D.t[value] + 1), D)
+    P.dispose()
+    D.set('t', 2)
+  })
+  const bornState = { b: { n: 5 }, c: { n: 8 } } // its first state, with the batch's write so far
+  same(born[value], bornState, 'made in the batch: it keeps the state it was made with')
+  const last = C[value]
+  same(last, { a: { n: 1 }, b: { n: 5 }, c: { n: 9 } })
+  // made over the disposed node after the dispose: its first state is the
+  // node's last state, and it is cut off at once
+  let lateCalls = 0
+  const late = P.filter((r: any) => (lateCalls++, r.n > D.t[value] + 2), D)
+  const lateState = late[value]
+  const was = [calls, bornCalls, lateCalls]
+  S.get('a').remove()
+  D.set('t', 4)
+  rt.batch(() => {
+    D.set('t', 6)
+    same(C[value], last, 'a read in a batch gives its last state')
+    same(late[value], lateState)
+    S.set('d', { n: 7 })
+  })
+  same([calls, bornCalls, lateCalls], was, 'no function called after the dispose')
+  same(C[value], last)
+  same(born[value], bornState)
+  same(late[value], lateState)
+  same(told, [], 'told nothing more')
+  same([C[node].held, born[node].held, late[node].held, C[node].disposed], [true, true, true, false])
+  same(D[node].children.filter((c: any) => [C[node], born[node], late[node]].includes(c)), [], 'off the dependency')
+})
+
+test('a view cut off below a view data stopped (a sort whose comparator throws) is not settled in that commit or any later one: its function is never called again (counted)', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  const Z = S.az((x: any, y: any) => {
+    if (x.n === 99 || y.n === 99) throw new Error('no 99')
+    return x.n - y.n
+  })
+  let calls = 0
+  const C = Z.filter((r: any) => (calls++, r.n > D.t[value]), D)
+  const two = C.map((r: any) => (calls++, { m: r.n })) // a chain below it too
+  conform(C[node])
+  const last = [C[value], two[value]]
+  const was = calls
+  // the dependency changes in the commit where the sort is stopped
+  assert.throws(
+    () => rt.batch(() => {
+      S.set('c', { n: 99 })
+      D.set('t', 1)
+    }),
+    (e: any) => e instanceof AggregateError && e.errors.length === 1 && /az view threw during a commit and is stopped/.test(e.errors[0].message),
+  )
+  same(Z[node].disposed, true)
+  same(calls, was, 'not settled in the commit that stopped the sort')
+  S.get('a').remove()
+  D.set('t', 3) // no error: before, the filter threw on the row the sort no longer had
+  same(calls, was, 'nor at a later change')
+  same([C[value], two[value]], last)
+})
+
+test('a reactive between over a disposed parent keeps its last state when its bounds move, and its argument is no longer read', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
+  const W = $({ w: [0, 6] }, { runtime: rt })
+  const P = S.filter((r: any) => r.n > 0)
+  const B = P.between('n', W.get('w'))
+  const deep = P.filter(() => true).between('n', W.get('w')) // two deep
+  conformScalar(B.length()[node])
+  same(B[value], { a: { n: 1 }, b: { n: 5 } })
+  const fx = W[node].effects.length
+  P.dispose()
+  S.get('a').remove()
+  W.set('w', [0, 10])
+  same(B[value], { a: { n: 1 }, b: { n: 5 } }, 'not the disposed parent\'s stale rows within the new bounds')
+  same(deep[value], { a: { n: 1 }, b: { n: 5 } })
+  same(W[node].effects.length, fx - 2, 'the reactive arguments of both are dropped')
+})
+
+test('a chain two deep below a disposed node is cut off: the dependency of the lower view, and a reactive argument, call nothing (counted)', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  const P = S.filter((r: any) => r.n > 0)
+  let calls = 0
+  const Q = P.map((r: any) => (calls++, { n: r.n * 2 }))
+  const C = Q.filter((r: any) => (calls++, r.n > D.t[value]), D)
+  const G = Q.gt('n', D.get('t'))
+  const total = C.sum('n')
+  const last = [Q[value], C[value], G[value], total[value]]
+  const was = calls
+  P.dispose()
+  S.set('d', { n: 20 })
+  D.set('t', 3)
+  rt.batch(() => {
+    D.set('t', 11)
+    same([Q[value], C[value], G[value], total[value]], last, 'reads in a batch')
+  })
+  same(calls, was)
+  same([Q[value], C[value], G[value], total[value]], last)
+  same([Q, C, G, total].map((h) => h[node].held), [true, true, true, true])
+})
+
+test('a mirror pointed at a disposed node is not cut off: until it is moved it reads the rows that node held when disposed, and nothing reaches it; moved, it reads its new view', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const P = S.filter((r: any) => r.n > 0)
+  const M = P.mirror()
+  const below = M.filter((r: any) => r.n > 2) // a view below the mirror stays live
+  conform(M[node])
+  conform(below[node])
+  const told: unknown[] = []
+  M.sink({ init() {}, apply: (b: unknown) => void told.push(b) })
+  P.dispose()
+  S.get('a').remove()
+  S.set('c', { n: 7 })
+  same(M[value], { a: { n: 1 }, b: { n: 5 } }, 'the rows the disposed node held')
+  rt.batch(() => same(M[value], { a: { n: 1 }, b: { n: 5 } }, 'in a batch too'))
+  same(told.length, 0)
+  same([M[node].held, below[node].held], [false, false])
+  M.set(S.filter((r: any) => r.n > 4))
+  same(M[value], { b: { n: 5 }, c: { n: 7 } })
+  same(below[value], { b: { n: 5 }, c: { n: 7 } })
+  same(told.length, 1)
+  S.set('d', { n: 9 })
+  same(below[value], { b: { n: 5 }, c: { n: 7 }, d: { n: 9 } })
+})
+
+test('data 5: a view over a backed source cut off below a disposed view is no longer a listener: the source listens for the fields of the views left (listen() counted), and the view\'s function is never called again', () => {
+  const rt = new Runtime()
+  const b = new RefBacking({ rows: { a: { n: 1, v: 1 }, b: { n: 5, v: 2 } } })
+  const X = backed(b, { runtime: rt })
+  const total = X.sum('v')
+  const P = X.filter((r: any) => r.n > 0)
+  let calls = 0
+  const C = P.filter((r: any) => (calls++, r.n > 1), X) // the source itself as its dependency
+  const mid = P.map((r: any) => r).filter(() => (calls++, true), X) // two deep
+  b.take()
+  same(b.listening.asked, true)
+  same(b.listening.fields, null, 'the filters read whole rows')
+  const listens = b.calls.listen
+  P.dispose()
+  same(b.calls.listen, listens + 1, 'told once, when the last whole-row listener left')
+  same(b.listening, { asked: true, fields: ['v'], lastTake: true }, 'only sum(\'v\') listens')
+  same(X[node].children.map((n: any) => n.opName), ['sum'])
+  const was = calls
+  b.set('c', { n: 3, v: 3 })
+  b.take()
+  same(calls, was)
+  same(total[value], 6)
+  same([C[node].held, mid[node].held], [true, true])
+})

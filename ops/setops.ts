@@ -234,29 +234,29 @@ export class SetOpNode<T> extends DataNode<T> {
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) return this.recomputePure()
+    if (this.pulls) return this.recomputePure()
     const m = new Map<RowKey, T>()
     this.view.eachKey((k) => m.set(k, this.exposed(k) as T))
     return m
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.has(key) ? this.exposed(key) : undefined
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     this.view.eachKey((k) => fn(k, this.exposed(k) as T))
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.memberCount()
   }
 

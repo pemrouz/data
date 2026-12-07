@@ -1088,32 +1088,32 @@ export class MirrorNode<T> extends DataNode<T> {
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) return this.parents[0].snapshot() as Map<RowKey, T>
+    if (this.pulls) return this.parents[0].snapshot() as Map<RowKey, T>
     return new Map(this.view)
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     for (const [k, v] of this.view) fn(k, v)
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.size
   }
 
   currentOrder(): readonly RowKey[] | null {
-    if (this.runtime.midBatch) return this.parents[0].currentOrder()
+    if (this.pulls) return this.parents[0].currentOrder()
     return this.order
   }
 
@@ -1123,6 +1123,12 @@ export class MirrorNode<T> extends DataNode<T> {
 
   keepsOrderOf(p: DataNode<any>): boolean {
     return this.parents[0] === p
+  }
+
+  // a dispose above it does not cut it off (DataNode.cutBelow): it reads its
+  // last state until it is moved
+  moves(): boolean {
+    return true
   }
 
   // Re-point at another view. The swap re-parents this node (children/height

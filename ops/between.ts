@@ -138,7 +138,7 @@ export class BetweenNode<T> extends DataNode<T> {
   }
 
   snapshot(): Map<RowKey, T> {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Flush-on-read: recompute PURE from parents (SCHEDULE clause 2b) using
       // the post-write TARGET bounds (source reads see post-write values).
       const [lo, hi] = this.boundsSrc.get(BKEY) ?? [this.lo, this.hi]
@@ -157,23 +157,23 @@ export class BetweenNode<T> extends DataNode<T> {
   }
 
   hasRow(key: RowKey): boolean {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key: RowKey): T | undefined {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.has(key) ? this.parents[0].rowAt(key) : undefined
   }
 
   each(fn: (key: RowKey, row: T) => void): void {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     const p = this.parents[0]
     this.view.eachKey((k) => fn(k, p.rowAt(k) as T))
   }
 
   rowCount(): number {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.memberCount()
   }
 
