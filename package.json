@@ -69,7 +69,7 @@
     "build": "node build.mjs",
     "test": "node --experimental-strip-types --no-warnings --test api/*.test.ts kernel/*.test.ts ops/*.test.ts seam/*.test.ts conformance/*.test.ts render/*.test.ts jsx/*.test.ts devtools/*.test.ts",
     "typecheck": "tsc -p types && tsc -p types/tsconfig.jsx.json && tsc -p types/tsconfig.auto.json && tsc -p types/tsconfig.public.json",
-    "perf": "node --experimental-strip-types --no-warnings perf/m1-gate.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m2-gate.ts && node --experimental-strip-types --no-warnings perf/m3-replication.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m4-budgets.ts",
+    "perf": "node --experimental-strip-types --no-warnings perf/m1-gate.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m2-gate.ts && node --experimental-strip-types --no-warnings perf/m3-replication.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m4-budgets.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m5-dispose.ts",
     "bench:commit": "node --experimental-strip-types --no-warnings perf/commit.bench.ts",
     "bench:backing": "node --experimental-strip-types --no-warnings --expose-gc perf/backing.bench.ts",
     "test:all": "npm test && npm run typecheck && npm run perf",
