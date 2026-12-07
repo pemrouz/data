@@ -230,10 +230,14 @@ the bullets below and in the log.
   (B2 to B6), or the shell's `abort()`, drops the take, closes data's batch
   and marks the source broken: from then on every read, take, view and
   sink made on it throws, naming the first fault. The runtime and other
-  sources go on. Views and sinks made on it before the fault keep their
-  last state, read without throwing and are told nothing more; the shell,
-  which has the error, must treat the source and all made on it as gone
-  (no check is added to every node's read). A `begin()` told from inside a
+  sources go on. Views and sinks made on it before the fault are told
+  nothing more; the shell, which has the error, must treat the source and
+  all made on it as gone. *(Changed at step 2's review: this said such
+  views keep their last state and read without throwing, with no check
+  added to every node's read. A read of their rows or keys throws, naming
+  the fault; a read served from a view's own state gives its last state,
+  and since step 3's review only outside an open batch: inside a batch or
+  a take on that runtime it throws too. BACKING.md section 4.)* A `begin()` told from inside a
   data call, or while another backed source's take is open on the same
   runtime (one take at a time on a runtime), is refused and breaks the
   source, since the backing's reads may already show the refused take. A call from inside the take's own commit
@@ -627,7 +631,11 @@ which forms declare a field, the list's form, how a row is cut (section
   whole. C3's and C4's setup now makes its empty first take after the
   first listener (it turned listening on at bind before; nothing they
   check changed, and both pass with that order on the code before). C2
-  and C5 are unchanged. Planted in scratch copies, each turns C6 red: no
+  and C5 are unchanged *(corrected at step 3's review: C2's code was, but
+  not what it ran: its first shape made its empty take before any
+  listener, so its first take with rows was read again, as in its second
+  shape; that shape and twelve hand tests were re-pointed, below)*.
+  Planted in scratch copies, each turns C6 red: no
   `listen(false)` at the last leave; a cut row given to a sink; B5's
   read-again ignored; the fields not widened when a whole-row listener
   joins; the key cache kept across a lean take *(checked)*.
@@ -664,10 +672,85 @@ which forms declare a field, the list's form, how a row is cut (section
   null check per decode), not exported from the api.
 - A cut keeps an own `__proto__` field as the whole decode does.
 
+**Step 3's review, fixed** (2026-12-07; BACKING.md changed first, each
+change stricter; with it, the points step 2's recheck had left):
+
+- **The key cache** is dropped whenever listening turns on, as well as at
+  the end of a lean take: a backing may tell a lean window with `begin`
+  and `end` alone, or not at all, and then a place given to another key
+  went out under its old key. The reference backing gains `lean: 'told' |
+  'unnamed' | 'silent'` for B7's three ways; the B7 hand test and C6's
+  key-cache test run under each.
+- **Read-again items** may come in any take, beside notices for other
+  rows (the reference backing's `overflow: n` tells some rows of every
+  n-th take with rows so, by text key, alike on two numberings); a row
+  told both ways, or twice, breaks the source; a read-again item's key
+  comes from its read. C2 runs its seeds again with overflow on, C4 one
+  seed in four, C6's seeded run half its runs; a lean take with read-again
+  items reads none of them (by hand). The reference backing reads again
+  after any moment of not listening, between two takes or inside one, not
+  only at the take that turns listening on (B5).
+- **Breaks:** a `listen()` that throws breaks the source, naming its
+  error, and does not leave the call that made it half done; a fault
+  found inside a take drops the take at its next call, so the runtime is
+  not left mid-batch; a key at two row numbers in one take breaks it (B6's
+  converse; before, one text key had two deltas in one batch); a key that
+  is not text, from `read()` or `pass()` (or a read-again item's read),
+  breaks it (before, a key 42 left data as a key); a take's dropped commit
+  breaks it before the attaches deferred into the take run, through
+  `closeBatch`'s on-drop callback (before, such a sink attached with the
+  dropped take's rows in its first state).
+- **The checks:** C6's counted calls cover the DOM's text and attribute
+  bindings, `connectRecords`, `tap` and scopes of nodes only (a scope's end
+  that told no node's leave passed every test); its seeded run holds two
+  of a kind now and then (a field aggregate's second is a dedup hit) and
+  runs each lean mode. C4 reads each output once where it read it twice
+  (about 14 s alone, from about 16). C2's first shape and twelve hand
+  tests make their empty take after their first listener again, and
+  assert the kind of the take they are about: three of them had stopped
+  catching the mistake they were written for (the clause-8 phantom, an
+  attach not deferred, a second notice dropping the row before).
+
+Each fix ships a test that fails on the code before it; each planted
+mistake the reviews named turns the suite red *(checked, in a scratch
+copy)*, dropping only the cache entries a lean take names by the hand
+tests alone (C6's seeded run, under every lean mode, still misses it).
+- **Tests:** 496 before, 509 after, all passing; the four type programs
+  pass. The suite took 18.4 to 19.2 s at db25ec9 and 17.0 to 17.3 s here,
+  C4 alone 15.3 to 16.5 s and 13.6 to 13.8 s *(measured, turn about)*.
+- **fero's suite** against this code: the same 29 of 1216 fail as at
+  db25ec9, by name; `test:contract` 18/18 *(checked)*.
+- **Perf after the review:** the four gates pass, no ceiling widened;
+  three runs of each, turn about, against db25ec9 (there, then here): m1
+  bare 0.672 to 0.946 µs, 0.949 to 1.026; chain 1.443 to 1.494, 1.365 to
+  1.683; ratio 1.509 to 2.153, 1.397 to 1.557; m2 brush 0.254 to 0.268 ms,
+  0.207 to 0.234; batch 0.036 to 0.046, 0.038 to 0.050; m3 frame-16 best
+  0.463 to 0.671 µs, 0.487 to 0.553; m4 B3 best 0.914 to 1.115, 1.097 to
+  1.587; B4 best 0.640 to 0.742, 0.613 to 0.718; B5 best 0.313 to 0.616,
+  0.485 to 0.610. m1's bare sat higher here in those three, so m1 ran six
+  more times each (bare 0.622 to 1.178 there, 0.645 to 1.112 here) and
+  three times in one process with both trees loaded, in both orders: the
+  tree loaded second was the faster, whichever it was, and the means of
+  each tree's bare and chain were within 5 % of each other. The only
+  change on m1's path is `closeBatch`'s callback, an argument the write
+  path does not pass *(measured, on a shared box)*.
+
 **Left open after step 3:**
 
-- fero's suite was not run against this branch (its v2 checkout is not on
-  this box).
+- fero's suite (fero's main at 3e3fa799, data beside it), run at step 3's
+  review: against db25ec9, 1216 tests, 29 fail; the files holding them,
+  against 0e87b92, fail the same 29 by name, so none comes from step 3.
+  21 are bound to this box (IPv6, containers, lease threads, the leave
+  sweeps); 8 expect data messages for per-row view faults that no data
+  branch here has, and fail against data 4 too. `test:contract` passes
+  18/18, and `exportContract()` is the same at both commits.
+- m1's chain/bare ratio sat 2 to 10 % higher at db25ec9 than at 0e87b92
+  in five of six in-process runs, while each median went both ways;
+  nothing step 3 added is on its path. Step 4's pins look at it once more
+  *(measured, on a shared box)*.
+- `keys()` makes the source listen to the whole row though it reads no
+  field; it could declare none, as `length()` does (BACKING.md section
+  12).
 - A view made inside an open batch applies the batch twice, over a plain
   source as over a backed one (data 4's own, left open after step 1); C6
   makes no view inside a take.
@@ -675,7 +758,8 @@ which forms declare a field, the list's form, how a row is cut (section
   from whole bytes.
 - A view's first state reads whole rows, a `sum('price')` too (section
   12).
-- C6's seeded run does not meet the key cache plant (its hand tests do).
+- C6's seeded run does not meet the key cache plant, under any lean mode
+  (its hand tests do).
 - Step 4: the pins' bench (section 11), STATUS, README, the version,
   `npm run pack:check`.
 
@@ -911,3 +995,18 @@ million rows read at fero's batch line or over it.
   makes a delta, two dead lines removed and two paths pinned, and the
   two-argument `reduce`'s numbered fold in its own method. Suite 471/471,
   the four type programs clean, the four perf gates green.
+- 2026-12-07 — STEP 3'S REVIEW FIXED (see "data 5" above). BACKING.md
+  changed first; then, each in its own commit: the reference backing
+  tells a lean take in B7's three ways, reads again after any moment of
+  not listening and overflows on request (read-again items beside
+  notices); the key cache is dropped when listening turns on; a lean
+  take's read-again items are not read (by hand); a `listen()` that throws
+  breaks the source; a key at two numbers in one take, a key that is not
+  text, and a take's dropped commit (before its deferred attaches) break
+  it; C2 runs with overflow, C4 one seed in four and reads each output
+  once, C6 counts more forms and holds two of a kind under every lean
+  mode, and the tests step 3 had turned into read-again or lean takes are
+  re-pointed. fero's suite, first run against data 5 at the review: the
+  same 29 of 1216 fail at 0e87b92 and db25ec9, none from step 3, and the
+  same at this round's code. Suite 509/509, the four type programs clean,
+  the four perf gates green.

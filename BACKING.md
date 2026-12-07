@@ -872,9 +872,10 @@ planted in a scratch copy (a reviewer shows it).
   asked for inside a take whose commit is dropped is refused, naming the
   fault. The tests that step 3 turned into read-again or lean takes by
   accident (the clause-7 and clause-8 hand tests, C2's field write on a
-  primitive row and its read after a take, and four more) make their empty
-  take after the first listener again, and so catch again the mistakes they
-  were written for.
+  primitive row and its read after a take, and eight more) make their
+  empty take after the first listener again, or gain a listener, and
+  assert the kind of the take they are about, and so catch again the
+  mistakes they were written for.
 
 ## 11. The pins
 
