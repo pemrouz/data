@@ -4,7 +4,7 @@
 // half lives in check.negative.ts. Never executed — compile-only, like the
 // v2 types/check.ts idiom this carries over.
 
-import { typedDollar as $, typedBacked as backed, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, value } from './surface.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import type {
   ChangeRecordV2,
@@ -28,6 +28,7 @@ import type {
   RowRead,
   Teller,
   SurfaceRuntime,
+  SurfaceDataNode,
   SourceOpts,
 } from './surface.ts'
 
@@ -184,7 +185,16 @@ const sopts: SourceOpts = { name: 'orders' }
 const namedOnly: Data<Rows> = $(rows, sopts)
 onOwn.set('a', rows.a)
 
+// ── rowOf (data 5): one row by key, no handle kept ───────────────────────────
+const rowOfA: Row | undefined = rowOf(onOwn, 'a') // expect: a source's row, or undefined
+const rowOfPrice: number | undefined = rowOf($([1, 2]), 0) // expect: an array-born source by its minted int key
+const rowOfView: Row | undefined = rowOf(bkBig, 'a') // expect: a view's row, by any key
+const rowOfBacked: Row | undefined = rowOf(bk, 'a') // expect: a backed row by its text key
+const rawRows = null as unknown as SurfaceDataNode<Row> // a raw node, as handle[node] gives one
+const rowOfNode: Row | undefined = rowOf(rawRows, 'a') // expect: a raw node's row
+
 void bkRow; void bkVal; void bkBig; void bkSum; void bkOn; void namedOnly
+void rowOfA; void rowOfPrice; void rowOfView; void rowOfBacked; void rowOfNode
 void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
 void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter

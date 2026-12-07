@@ -6,7 +6,7 @@
 // and how a type that silently widens to `any` gets caught). v2 idiom
 // (types/check.negative.ts) carried over to v3.
 
-import { typedDollar as $, typedBacked as backed, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, value } from './surface.ts'
 import type { RowBacking, RowNumber, SourceOpts } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -154,4 +154,22 @@ $({ a: 1 }, { name: 'x', origin: Symbol('o') })
 // @ts-expect-error — the name is text
 const badOpts: SourceOpts = { name: 1 }
 
-void north; void prices; void rn; void badOpts
+// ── rowOf (data 5) ──────────────────────────────────────────────────────────
+// @ts-expect-error — the row may be missing: undefined is part of the result
+const rowOfSure: Row = rowOf(d, 'a')
+// @ts-expect-error — an array-born source's keys are numbers
+rowOf(prices, 'first')
+// @ts-expect-error — an object-born source's keys are text
+rowOf(d, 0)
+// @ts-expect-error — a key the source's type does not have
+rowOf(fixed, 'c')
+// @ts-expect-error — a view's row is its row type, never any
+const rowOfNum: number | undefined = rowOf(north, 'a')
+// @ts-expect-error — a scalar has no rows
+rowOf(d.sum('val'), 'a')
+// @ts-expect-error — a child handle is a path, not a view
+rowOf(d.a, 'val')
+// @ts-expect-error — the target is a handle or a node
+rowOf({ a: 1 }, 'a')
+
+void north; void prices; void rn; void badOpts; void rowOfSure; void rowOfNum

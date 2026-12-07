@@ -4,9 +4,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, value, node, batch, lane, ingest, HOT, versionOf, runtime, Runtime, backed } from './index.ts'
+import { $, value, node, batch, lane, ingest, HOT, versionOf, runtime, Runtime, backed, rowOf, handleFor } from './index.ts'
 import { conform, conformScalar } from '../conformance/harness.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
+import { deeplyFrozen } from '../conformance/value-kit.ts'
+import type { Teller } from '../seam/backing.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -2144,4 +2146,280 @@ test('a view whose function throws while it is built fails loudly and leaves not
   same(cats[node].children.length, 0)
   lane(cats)([{ type: 0, key: ['nori'], value: null }]) // nothing hidden runs those functions again
   same(cats[value], { mochi: null, pip: null, nori: null })
+})
+
+// ── rowOf (data 5): one row by key, no handle kept ───────────────────────────
+//
+// fero's client reads its rows by key on every delta. get(key) keeps a child
+// handle per key for the source's life; rowOf(target, key) gives what
+// get(key)[value] gives and keeps nothing.
+
+// Counts the handles made (every handle is a Proxy) and the writes to any
+// Map (a handle's child cache is a Map, and grows only by set) while fn runs.
+function counted(fn: () => void): { handles: number; mapSets: number } {
+  const RealProxy = globalThis.Proxy
+  const realSet = Map.prototype.set
+  const n = { handles: 0, mapSets: 0 }
+  globalThis.Proxy = new RealProxy(RealProxy, {
+    construct(t, args) {
+      n.handles++
+      return Reflect.construct(t, args)
+    },
+  })
+  Map.prototype.set = function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
+    n.mapSets++
+    return realSet.call(this, k, v)
+  } as typeof Map.prototype.set
+  try {
+    fn()
+  } finally {
+    globalThis.Proxy = RealProxy
+    Map.prototype.set = realSet
+  }
+  return n
+}
+
+test('data 5: rowOf(d, k) is the row d.get(k)[value] gives, by reference; a missing key gives undefined; a raw node reads the same', () => {
+  const r = rows()
+  const d = $(r)
+  for (const k of ['a', 'b', 'c']) {
+    assert.strictEqual(rowOf(d, k), d.get(k)[value])
+    assert.strictEqual(rowOf(d, k), r[k]) // the row itself, never a copy
+    assert.strictEqual(rowOf(d[node], k), r[k])
+    assert.strictEqual(rowOf(handleFor(d[node]), k), r[k])
+  }
+  assert.strictEqual(rowOf(d, 'nope'), undefined)
+  assert.strictEqual(rowOf(d, 'nope'), d.get('nope')[value])
+  // a key named as a builtin or an operator is a row like any other
+  const odd = $({ get: { n: 1 }, filter: { n: 2 }, then: { n: 3 } } as Record<string, { n: number }>)
+  same([rowOf(odd, 'get'), rowOf(odd, 'filter'), rowOf(odd, 'then')], [{ n: 1 }, { n: 2 }, { n: 3 }])
+  // after a write, the row the write made
+  d.get('a').set('val', 11)
+  assert.strictEqual(rowOf(d, 'a'), d.get('a')[value])
+  same(rowOf(d, 'a'), { region: 'north', val: 11 })
+})
+
+test('data 5: ten thousand rowOf reads of distinct keys make no handle and leave the child cache empty; get(k) makes and keeps one a key', () => {
+  const init: Record<string, { n: number }> = {}
+  for (let i = 0; i < 10_000; i++) init['k' + i] = { n: i }
+  const d = $(init)
+  const nodes = runtime().graph().length
+  let sum = 0
+  const byRowOf = counted(() => {
+    for (let i = 0; i < 10_000; i++) sum += (rowOf(d, 'k' + i) as { n: number }).n
+  })
+  assert.strictEqual(sum, (9_999 * 10_000) / 2)
+  same(byRowOf, { handles: 0, mapSets: 0 }) // no handle made, nothing cached
+  assert.strictEqual(runtime().graph().length, nodes) // no node made
+  same(d[node].children, []) // nothing subscribed
+  // the instrument bites: get(k) makes a handle a key and keeps it
+  const byGet = counted(() => {
+    for (let i = 0; i < 10; i++) void d.get('k' + i)[value]
+  })
+  same(byGet, { handles: 10, mapSets: 10 })
+  // and keeps it: the same handle the next time, made by nothing new
+  const h0 = d.get('k0')
+  same(counted(() => assert.strictEqual(d.get('k0'), h0)), { handles: 0, mapSets: 0 })
+})
+
+test('data 5: rowOf gives undefined for a removed row once it is removed, and the row a batch wrote while the batch is open', () => {
+  const d = $(rows())
+  const north = d.filter((r: Row) => r.region === 'north')
+  d.get('a').remove()
+  assert.strictEqual(rowOf(d, 'a'), undefined)
+  assert.strictEqual(rowOf(north, 'a'), undefined)
+  const row = { region: 'north', val: 5 }
+  batch(() => {
+    d.set('z', row)
+    d.get('c').remove()
+    d.get('b').set('region', 'north')
+    // a source reads its writes; a view gives what get(k)[value] gives in a batch
+    assert.strictEqual(rowOf(d, 'z'), row)
+    assert.strictEqual(rowOf(d, 'c'), undefined)
+    for (const k of ['z', 'c', 'b', 'a']) assert.strictEqual(rowOf(north, k), north.get(k)[value], k)
+    assert.strictEqual(rowOf(north, 'z'), row)
+    assert.strictEqual(rowOf(north, 'c'), undefined)
+    same(rowOf(north, 'b'), { region: 'north', val: 20 })
+  })
+  assert.strictEqual(rowOf(north, 'z'), row)
+  same(rowOf(north, 'b'), { region: 'north', val: 20 })
+})
+
+test('data 5: rowOf takes keys as get() does: minted int keys as numbers or their text, an object-born source\'s keys as text', () => {
+  const r = [{ v: 1 }, { v: 2 }, { v: 3 }]
+  const arr = $(r)
+  for (const k of [0, 1, 2, '0', '1', '2', 3, '3', -1, '-1', 1.5, '1.5', '', '01', 'x', NaN, 2 ** 32 + 1])
+    assert.strictEqual(rowOf(arr, k as any), arr.get(k as any)[value], `array-born, key ${String(k)} (${typeof k})`)
+  assert.strictEqual(rowOf(arr, 1), r[1])
+  assert.strictEqual(rowOf(arr, '2'), r[2])
+  assert.strictEqual(rowOf(arr, '01'), r[1]) // digits, as get() reads them
+  const k = arr.insert({ v: 4 }) // a minted key
+  assert.strictEqual(typeof k, 'number')
+  same([rowOf(arr, k), rowOf(arr, String(k))], [{ v: 4 }, { v: 4 }])
+  arr.get(0).remove() // the order is real now; keys stay
+  assert.strictEqual(rowOf(arr, 0), undefined)
+  assert.strictEqual(rowOf(arr, 1), r[1])
+  // an object-born source: its keys are text, and a number reads as its text
+  const obj = $({ '7': { v: 7 }, a: { v: 0 } } as Record<string, { v: number }>)
+  const k2 = obj.insert({ v: 8 }) // text, on an object-born source
+  for (const key of [7, '7', k2, Number(k2), 'a', 8, 'nope'])
+    assert.strictEqual(rowOf(obj, key as any), obj.get(key as any)[value], `object-born, key ${String(key)} (${typeof key})`)
+  same(rowOf(obj, 7), { v: 7 })
+  // an array-born source's order stays virtual: a read makes nothing real
+  const fresh = $([{ v: 1 }, { v: 2 }])
+  void rowOf(fresh, 1)
+  void rowOf(fresh, '1')
+  assert.strictEqual(fresh[node].order, null)
+})
+
+test('data 5: rowOf over a filter view, and over every collection view, gives what get(k)[value] gives, outside a batch and inside one', () => {
+  type V = { v: number; g: string }
+  const arr = $([{ v: 1, g: 'x' }, { v: 2, g: 'y' }, { v: 3, g: 'x' }, { v: 4, g: 'y' }] as V[])
+  const obj = $({ a: { v: 1, g: 'x' }, b: { v: 2, g: 'y' }, c: { v: 3, g: 'x' } } as Record<string, V>)
+  const f = arr.filter((r: V) => r.v > 1)
+  // a filter view: by reference, its keys as numbers or text
+  assert.strictEqual(rowOf(f, 1), arr.get(1)[value])
+  assert.strictEqual(rowOf(f, '1'), arr.get(1)[value])
+  assert.strictEqual(rowOf(f, 0), undefined) // filtered out
+  assert.strictEqual(rowOf(f[node], 2), arr.get(2)[value]) // a raw view node
+  const views = (s: any): [string, any][] => [
+    ['filter', s.filter((r: V) => r.v > 1)],
+    ['map', s.map((r: V) => ({ w: r.v * 2 }))],
+    ['gt', s.gt('v', 1)],
+    ['between', s.between('v', [2, 3])],
+    ['az', s.az('v')],
+    ['za, 2', s.za('v', 2)],
+    ['top', s.top(2)],
+    ['limit', s.limit(2)],
+    ['reverse', s.reverse()],
+    ['union', s.filter((r: V) => r.v < 2).union(s.filter((r: V) => r.v > 3))],
+    ['intersect', s.filter((r: V) => r.v > 1).intersect(s.filter((r: V) => r.v < 4))],
+    ['except', s.filter((r: V) => r.v > 1).except(s.filter((r: V) => r.v > 3))],
+    ['group', s.group((r: V) => r.g)],
+    ['length(fn)', s.length((r: V) => r.g)],
+    ['distinct', s.distinct((r: V) => r.g)],
+    ['keys', s.keys()],
+    ['values', s.values()],
+    ['tap', s.tap(() => {})],
+    ['mirror', s.filter((r: V) => r.v > 1).mirror()],
+  ]
+  const check = (where: string, list: [string, any][]): void => {
+    for (const [name, h] of list) {
+      const keys: unknown[] = [...h[node].snapshot().keys()]
+      for (const k of [...keys, ...keys.map(String), 'nope', 99, '', 'x', 'y']) {
+        const got = rowOf(h, k as any)
+        const want = h.get(k as any)[value]
+        // by reference, where get(k)[value] gives one row; inside a batch a
+        // map or a bucket view makes its rows again at each read
+        if (want === h.get(k as any)[value]) assert.strictEqual(got, want, `${where}: ${name}, key ${String(k)} (${typeof k})`)
+        else assert.deepStrictEqual(got, want, `${where}: ${name}, key ${String(k)} (${typeof k})`)
+      }
+    }
+  }
+  for (const [label, s] of [['array-born', arr], ['object-born', obj]] as const) {
+    const list = views(s)
+    check(`${label}, outside a batch`, list)
+    batch(() => {
+      if (s === arr) {
+        arr.get(0).set('v', 5)
+        arr.insert({ v: 2, g: 'z' })
+      } else {
+        obj.get('a').set('v', 5)
+        obj.set('d', { v: 2, g: 'z' })
+      }
+      check(`${label}, inside a batch after a write`, list)
+    })
+    check(`${label}, after the batch`, list)
+  }
+})
+
+test('data 5: rowOf over a backed source and a view of it: text keys, a new frozen value, one backing call a read; nothing listens', () => {
+  const b = new RefBacking({ rows: { a: { v: 1, list: [1, { y: 2 }] }, b: { v: 2 }, c: { v: 3 } } })
+  const bk = backed(b)
+  b.take()
+  // the source: one find(), a new frozen value equal to get(k)[value]
+  let before = { ...b.calls }
+  const one = rowOf(bk, 'a') as any
+  same(b.calls, { ...before, find: before.find + 1 })
+  const two = rowOf(bk, 'a') as any
+  same(one, { v: 1, list: [1, { y: 2 }] })
+  same(one, bk.get('a')[value])
+  assert.notStrictEqual(one, two) // a new value each read
+  ok(deeplyFrozen(one))
+  same(rowOf(bk[node], 'b'), { v: 2 }) // the raw node
+  before = { ...b.calls }
+  assert.strictEqual(rowOf(bk, 'nope'), undefined)
+  assert.strictEqual(rowOf(bk, 0), undefined) // a number reads as its text: no row '0'
+  same(b.calls, { ...before, find: before.find + 2 })
+  same(b.listens, []) // nothing listens: rowOf on the source changes no listening
+  // a view over it: its keys are text; one numOf() a read, the row the view holds
+  const f = bk.filter((r: any) => r.v > 1)
+  const listens = JSON.stringify(b.listens)
+  before = { ...b.calls }
+  const rb = rowOf(f, 'b')
+  same(b.calls, { ...before, numOf: before.numOf + 1 })
+  same(rb, { v: 2 })
+  assert.strictEqual(rb, f.get('b')[value])
+  ok(deeplyFrozen(rb))
+  assert.strictEqual(rowOf(f, 'a'), undefined) // filtered out
+  // never a row number: the number data holds for 'b' does not read 'b'
+  const num = bk[node].numOfText('b')
+  assert.strictEqual(typeof num, 'number')
+  assert.strictEqual(rowOf(f, num), f.get(num)[value])
+  if (num !== 2) assert.strictEqual(rowOf(f, num), undefined) // ('2' is no key here)
+  assert.strictEqual(JSON.stringify(b.listens), listens, 'rowOf changes no listening')
+  // a take moves them both
+  b.set('b', { v: 20 })
+  b.remove('c')
+  b.take()
+  same(rowOf(bk, 'b'), { v: 20 })
+  same(rowOf(f, 'b'), { v: 20 })
+  assert.strictEqual(rowOf(bk, 'c'), undefined)
+  assert.strictEqual(rowOf(f, 'c'), undefined)
+})
+
+test('data 5: rowOf over a broken backed source, or a view of it, throws naming the fault and asks the backing nothing; over a disposed view of one it throws as other reads do', () => {
+  const b = new RefBacking({ rows: { a: { v: 1 }, c: { v: 3 } } })
+  let teller: Teller | null = null
+  const bk = backed({
+    bind: (t: Teller) => {
+      teller = t
+      b.bind(t)
+    },
+    size: () => b.size(),
+    find: (k, o) => b.find(k, o),
+    read: (n, o) => b.read(n, o),
+    numOf: (k) => b.numOf(k),
+    keyOf: (n) => b.keyOf(n),
+    pass: (o, v) => b.pass(o, v),
+    listen: (on, fl) => b.listen(on, fl),
+  })
+  b.take()
+  const f = bk.filter((r: any) => r.v > 0)
+  const gone = bk.filter((r: any) => r.v > 1)
+  same(rowOf(f, 'a'), { v: 1 })
+  gone.dispose()
+  assert.throws(() => rowOf(gone, 'c'), /a read of a view over a backed source that was disposed \(the view itself\)/)
+  assert.throws(() => gone.get('c')[value], /a read of a view over a backed source that was disposed \(the view itself\)/)
+  ;(teller as unknown as Teller).begin(new Uint8Array(4))
+  ;(teller as unknown as Teller).abort('the kernel take failed')
+  const calls = JSON.stringify(b.calls)
+  const named = (e: Error): boolean => /is broken, since: the shell aborted a take.*the kernel take failed/.test(e.message)
+  assert.throws(() => rowOf(bk, 'a'), named, 'the source')
+  assert.throws(() => rowOf(bk[node], 'a'), named, 'the raw source')
+  assert.throws(() => rowOf(f, 'a'), named, 'a view made before the fault')
+  assert.throws(() => f.get('a')[value], named) // as get(k)[value] does
+  assert.strictEqual(JSON.stringify(b.calls), calls, 'no read asked the backing')
+})
+
+test('data 5: rowOf refuses a target that is not a view, a scalar, and a child path, naming what to pass', () => {
+  const d = $(rows())
+  for (const t of [{}, null, undefined, 42, 'a', [], () => {}, Symbol('s')])
+    assert.throws(() => rowOf(t as any, 'a'), /data: rowOf\(\) target must be a view — pass the api handle of a \$\(\) or backed\(\) source or of any collection view, or a raw node/)
+  assert.throws(() => rowOf({}, 'a'), /\(got an object that is not a handle\)/)
+  assert.throws(() => rowOf(null as any, 'a'), /\(got null\)/)
+  assert.throws(() => rowOf(d.sum('val'), 'a'), /data: rowOf\(\) reads a row of a collection view — a scalar view has no rows/)
+  assert.throws(() => rowOf(d.sum('val')[node], 'a'), /a scalar view has no rows/)
+  assert.throws(() => rowOf(d.get('a'), 'val'), /data: rowOf\(\) reads a row of a view, not of a child path/)
+  assert.throws(() => rowOf(d.a, 'val'), /not of a child path/)
 })

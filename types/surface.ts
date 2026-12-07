@@ -54,8 +54,11 @@ import type { ChangeRecordV2, WireRecord, RowKey } from '../contract/index.ts'
 // cone, the kernel and the contract, type-checks in this program, where the
 // api's does not (see the typedDollar note below).
 import type { Runtime as SurfaceRuntime } from '../kernel/runtime.ts'
+// The kernel's node class, by type only (rowOf()'s raw-node target); its
+// module is in this program already, as the Runtime's.
+import type { DataNode as SurfaceDataNode } from '../kernel/node.ts'
 
-export type { ChangeRecordV2, WireRecord, RowKey, SurfaceRuntime }
+export type { ChangeRecordV2, WireRecord, RowKey, SurfaceRuntime, SurfaceDataNode }
 
 // The handle's symbols. Minted via Symbol.for against the SAME global
 // registry keys api/index.ts uses, so these are the identical runtime
@@ -381,9 +384,10 @@ export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
 // Once those two fixes land (listed in the layer's integration notes), flip
 // this to the static import.
 const API: string = '../api/index.ts'
-const { $: runtime$, backed: runtimeBacked } = (await import(API)) as {
+const { $: runtime$, backed: runtimeBacked, rowOf: runtimeRowOf } = (await import(API)) as {
   $: (v: unknown, opts?: SourceOpts) => unknown
   backed: (backing: RowBacking, opts?: BackedOpts) => unknown
+  rowOf: (target: unknown, key: RowKey) => unknown
 }
 
 // The twin of public.d.ts's SourceOpts: $(value, { runtime, name }), a plain
@@ -448,4 +452,18 @@ export interface BackedOpts {
 
 export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>> {
   return runtimeBacked(backing, opts) as ReadonlyData<Record<string, R>>
+}
+
+// ── rowOf (data 5): one row by key, no handle kept ───────────────────────────
+//
+// The twin of public.d.ts's rowOf: the row target.get(key)[value] gives, or
+// undefined, with no child handle kept. A source's key is typed as its get()
+// takes it; a $() handle has insert() and a view's never, so a source's key
+// of the wrong kind is refused by the first form and not taken by the
+// second. A scalar or a child handle is no target (the runtime throws too).
+export function typedRowOf<T extends object, K extends KeyOf<T>>(target: Data<T>, key: K): MemberOf<T, K> | undefined
+export function typedRowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
+export function typedRowOf<T>(target: SurfaceDataNode<T>, key: RowKey): T | undefined
+export function typedRowOf(target: object, key: RowKey): unknown {
+  return runtimeRowOf(target, key)
 }

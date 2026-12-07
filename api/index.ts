@@ -733,6 +733,91 @@ export function handleFor(n: DataNode<any>): any {
   return wrap({ node: n, source, path: [], children: null, dedup: null, methods: null })
 }
 
+// ── rowOf (data 5): one row by key, no handle kept ───────────────────────────
+//
+// rowOf(target, key) gives the row at key, as target.get(key)[value] gives
+// it at that moment: by reference on a plain source and on a view, one
+// backing call and a new frozen value on a backed source, undefined when
+// there is no such row. get(key) makes a child handle and keeps it in the
+// handle's child cache for the source's life, so a reader of many keys
+// (fero's client reads its rows by key on every delta) grows without bound.
+// rowOf keeps no handle, makes no node, subscribes nothing and changes no
+// listening. Target: the api handle of a $() or backed() source or of any
+// collection view, or a raw node. Key: as get() takes it there. A free
+// function, not a method: a method's name would be reserved, and a row
+// keyed by it could no longer be read by property sugar.
+export function rowOf(target: unknown, key: RowKey): unknown {
+  const st = target !== null && typeof target === 'object' ? ((target as any)[HANDLE] as HandleState | undefined) : undefined
+  const n = st === undefined ? target : st.path.length === 0 ? st.node : childPathRefused()
+  // The hot path first, kept small so that it inlines: a plain source's
+  // handle, one store probe (d[node].get(key)'s cost). A handle's node is a
+  // DataNode; of kind 'source' it is a SourceNode or a backed source, which
+  // is its own domain. Two field reads tell them apart, a few ns a read
+  // cheaper here than instanceof.
+  if (st !== undefined && (n as DataNode<any>).kind === 'source' && (n as DataNode<any>).domain === null)
+    return plainRow(n as SourceNode<any>, key)
+  return rowOfOther(n, key, target)
+}
+
+function rowOfOther(n: unknown, key: RowKey, target: unknown): unknown {
+  if (n instanceof SourceNode) return plainRow(n, key) // a raw SourceNode
+  // a backed source: one find() and a new frozen value; a broken one throws
+  if (n instanceof BackedSource) return n.get(typeof key === 'string' ? key : String(key))
+  if (n instanceof DataNode) {
+    if (n.kind === 'scalar') throw new Error('data: rowOf() reads a row of a collection view — a scalar view has no rows; read it with [value]')
+    return viewRow(n, typeof key === 'string' ? key : String(key))
+  }
+  throw new Error(
+    `data: rowOf() target must be a view — pass the api handle of a $() or backed() source or of any collection view, or a raw node (got ${target === null ? 'null' : Array.isArray(target) ? 'an array' : typeof target === 'object' ? 'an object that is not a handle' : typeof target})`,
+  )
+}
+
+// A plain source's row: a key already in the store's form (text on an
+// object-born source, a whole number on an array-born one) is probed as it
+// is; any other goes through sourceKey.
+function plainRow(src: SourceNode<any>, k: RowKey): unknown {
+  return src.get((src.ordered ? (k as number) >>> 0 === k : typeof k === 'string') ? k : sourceKey(src, k))
+}
+
+function childPathRefused(): never {
+  throw new Error("data: rowOf() reads a row of a view, not of a child path — pass the view's handle (a child reads with [value])")
+}
+
+// A key as get() takes it on a plain source (childHandle's String(k), then
+// coerceKey): text on an object-born source; on an array-born one, digits
+// become its minted int key. Read off `ordered`, never currentOrder(), which
+// would make an array-born source's order real: a read changes nothing.
+const DIGITS = /^\d+$/
+function sourceKey(src: SourceNode<any>, k: RowKey): RowKey {
+  if (typeof k === 'string') return src.ordered && DIGITS.test(k) ? Number(k) : k
+  if (!src.ordered) return String(k)
+  if (Number.isSafeInteger(k) && k >= 0) return k // its text is its digits
+  const s = String(k)
+  return DIGITS.test(s) ? Number(s) : s
+}
+
+// A view's row by key (k is text, as a child handle's key is), as childRead
+// reads it: a view with no arrival order is checked first (readable); a
+// numbered view turns the text key into a row number and reads that row;
+// any other view reads the row at the key, or else at the key as a number
+// (a minted int key given as text). Inside a batch it reads the snapshot
+// childRead reads; outside one, the view's per-key reads, which give the
+// same rows without copying a materialized view.
+function viewRow(n: DataNode<any>, k: string): unknown {
+  if (n.noArrival) readable(n)
+  if (n.domain !== null) {
+    const num = keyIn(n, k)
+    return num === -1 ? undefined : n.rowAt(num)
+  }
+  if (n.runtime.midBatch) {
+    const snap = n.snapshot()
+    return snap.has(k) ? snap.get(k) : snap.get(Number(k))
+  }
+  const row = n.rowAt(k)
+  if (row !== undefined || n.hasRow(k)) return row
+  return n.rowAt(Number(k))
+}
+
 // ── backed (data 5) ──────────────────────────────────────────────────────────
 //
 // backed(backing) makes a source whose rows live in a backing (BACKING.md):

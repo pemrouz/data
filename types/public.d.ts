@@ -1220,6 +1220,19 @@ export declare function lane(target: object, opts?: IngestOpts): HotLane
 // or a backed() handle, whose rows' versions come from the backing (NaN
 // there, "none", is undefined here).
 export declare function versionOf(target: object, key: RowKey): number | undefined
+// data 5: one row by key, as target.get(key)[value] gives it at that moment,
+// or undefined when there is no such row — and no handle kept: get(key)
+// keeps a child handle per key for the source's life, rowOf keeps none, and
+// makes no node and subscribes nothing. By reference on a plain source and
+// on a view; on a backed source, or a view of one, by text key, one backing
+// call and a new frozen value. Target: a $() or backed() handle, the handle
+// of any collection view, or a raw node; a scalar or a child handle is
+// refused (at run time too). A source's key is typed as its get() takes it
+// (a $() handle has insert(), a view's never: so a source's key of the wrong
+// kind is refused by the first form and not taken by the second).
+export declare function rowOf<T extends object, K extends KeyOf<T>>(target: Data<T>, key: K): MemberOf<T, K> | undefined
+export declare function rowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
+export declare function rowOf<T>(target: DataNode<T>, key: RowKey): T | undefined
 
 // ── backed (data 5): a source whose rows live in a backing ───────────────────
 // (BACKING.md; the twins of seam/backing.ts.) The handle reads and builds

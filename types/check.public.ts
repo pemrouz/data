@@ -13,7 +13,7 @@ import {
   HTML, SVG, normChildren,
   h, Fragment, For, ErrorBoundary, jsx, jsxs, jsxDEV,
   fromAsync, exportContract, InMemoryBacking,
-  ingest, lane, HOT, mount, versionOf, backed,
+  ingest, lane, HOT, mount, versionOf, backed, rowOf,
   DataNode, Runtime, handleFor, materialize, domLinks, liveLists,
 } from 'data'
 import type {
@@ -223,6 +223,37 @@ const backing2 = new InMemoryBacking<Row>(new Runtime(), rows)
 const mounted: MountHandle<Row> = mount(new Runtime(), backing2)
 mounted.apply([{ t: 'update', k: 'a', path: ['val'], v: 12 }])
 mounted.dispose()
+// data 5: rowOf(target, key) — one row by key, no handle kept; the row type
+// or undefined, from the handle's type.
+const rowA: Row | undefined = rowOf(d, 'a') // expect: a source's row by its key
+const priceAt: number | undefined = rowOf(prices, 0) // expect: an array-born source by its minted int key
+const northA: Row | undefined = rowOf(north, 'a') // expect: a view's row
+const northN: Row | undefined = rowOf(north, 0) // expect: a view takes any key (its keys may be minted ints)
+const rankedA: Row | undefined = rowOf(d.az('val'), 'a') // expect: an ordered view's row
+const mountedA: Row | undefined = rowOf(mounted.source, 'a') // expect: a raw node's row
+const mirroredA: Row | undefined = rowOf(north.mirror(), 'a') // expect: a mirror's row
+const fixed = $({ x: 1, y: 'two' })
+const fixedY: string | undefined = rowOf(fixed, 'y') // expect: the member's own type
+// @ts-expect-error — the row may be missing: undefined is part of the result
+const rowA2: Row = rowOf(d, 'a')
+// @ts-expect-error — a view's row is its row type (Row), never any
+const northNum: number | undefined = rowOf(north, 'a')
+// @ts-expect-error — an array-born source's row is its element type, never any
+const priceText: string | undefined = rowOf(prices, 0)
+// @ts-expect-error — an array-born source's keys are numbers
+rowOf(prices, 'first')
+// @ts-expect-error — an object-born source's keys are text
+rowOf(d, 0)
+// @ts-expect-error — a key the source's type does not have
+rowOf(fixed, 'z')
+// @ts-expect-error — a key is text or a number
+rowOf(north, true)
+// @ts-expect-error — a scalar has no rows (the runtime throws too)
+rowOf(d.sum('val'), 'a')
+// @ts-expect-error — a child handle is a path, not a view (the runtime throws too)
+rowOf(d.a, 'val')
+// @ts-expect-error — the target is a handle or a node
+rowOf({ a: rows.a }, 'a')
 
 // data 5: backed(backing) — a source whose rows live in a backing. A
 // backing implements RowBacking; row numbers are branded RowNumbers.
@@ -252,6 +283,10 @@ bk.sink({ apply: () => {} }) // expect: sinks attach to a backed handle
 bk.each((k: RowKey, r: Row) => void [k, r]) // expect: each() visits rows
 const bkCount: number = bk.rowCount()
 const bkVer: number | undefined = versionOf(bk, 'a') // expect: versionOf reads the backing's version
+const bkRowOf: Row | undefined = rowOf(bk, 'a') // expect: rowOf reads a backed row by its text key
+const bkViewRowOf: Row | undefined = rowOf(bk.filter((r) => r.val > 0), 'a') // expect: and a view of it
+// @ts-expect-error — a backed row is the backed() row type, never any
+const bkRowNum: number | undefined = rowOf(bk, 'a')
 const bkAny = backed(myBacking) // expect: the row type defaults to unknown
 const bkFirst: unknown = bkAny.first()[value]
 told?.begin(new Uint8Array(1))
@@ -321,6 +356,8 @@ $(rows, null)
 void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst; void bkRead
 void onItsOwn; void onDefault; void namedOnly; void viaOpts
 void ver; void verNum
+void rowA; void priceAt; void northA; void northN; void rankedA; void mountedA; void fixedY; void rowA2
+void northNum; void priceText; void bkRowOf; void bkViewRowOf; void bkRowNum; void mirroredA
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
 void bp; void normed; void bn; void Comp2; void fr; void fo; void eb; void jv; void js2
