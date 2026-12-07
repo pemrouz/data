@@ -439,6 +439,28 @@ test('data 5: versions through the public entry — lane(handle)(records, versio
   same(versionOf(d, 'a'), undefined)
 })
 
+test('data 5: versionOf refuses a child handle, naming what to pass (as rowOf refuses one), on a plain and on a backed source', () => {
+  // A child handle's node is its source's: before the fix versionOf(d.get('a'),
+  // 'z') answered for the source's row z, whatever the child's path.
+  const said = (k: string) =>
+    (e: Error): boolean =>
+      e.message ===
+      `data: versionOf() reads the version of a source's row, not of a child path — pass the source's handle and the row's key (versionOf(d, "${k}"), not versionOf(d.get("${k}"), key))`
+  const d = $(rows())
+  lane(d)([{ type: HOT.insert, key: ['z'], value: { region: 'x', val: 1 } }], [6])
+  same(versionOf(d, 'z'), 6)
+  assert.throws(() => versionOf(d.get('a'), 'z'), said('a'))
+  assert.throws(() => versionOf(d.get('a').get('region'), 'z'), said('a'))
+  same(versionOf(d[node], 'z'), 6) // a raw SourceNode, as before
+  const ref = new RefBacking({ rows: { a: { v: 1 }, z: { v: 2 } } })
+  const h = backed(ref)
+  ref.take()
+  same(typeof versionOf(h, 'z'), 'number')
+  assert.throws(() => versionOf(h.get('a'), 'z'), said('a'))
+  // a view is refused as before
+  assert.throws(() => versionOf(d.filter(() => true), 'z'), /versionOf\(\) target must be a source/)
+})
+
 test('data 5: $(value, { runtime, name }) commits only on that runtime; lane() and ingest() on it too; batch() stays on the default', () => {
   const rt = new Runtime()
   const d = $({ a: { val: 1 }, b: { val: 2 } }, { runtime: rt, name: 'client-1' })

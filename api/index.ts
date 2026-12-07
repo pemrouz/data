@@ -28,7 +28,7 @@ import { V2RecordSink, materialize, type V2SinkOpts } from '../compat/v2-records
 import { currentScope } from '../kernel/scope.ts'
 import { installReactive } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
-import { ingest as seamIngest } from '../seam/index.ts'
+import { ingest as seamIngest, versionOf as sourceVersionOf, type IngestTarget } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
 import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable, type Outward } from '../kernel/textkeys.ts'
 import type { RowBacking } from '../seam/backing.ts'
@@ -50,7 +50,7 @@ export { onCleanup } from '../kernel/scope.ts'
 // module, so classic/automatic interop shares one module instance — and dist
 // mirrors the tree file-for-file (build.mjs), so that holds on npm as well.
 export { jsx, jsxs, jsxDEV } from '../jsx/runtime.ts'
-export { ingest, fromAsync, exportContract, InMemoryBacking, lane, HOT, wireSink, mount, versionOf } from '../seam/index.ts'
+export { ingest, fromAsync, exportContract, InMemoryBacking, lane, HOT, wireSink, mount } from '../seam/index.ts'
 // Devtools-support re-exports: the devtools layer and its consumers need these
 // BY VALUE (instanceof DataNode, the Runtime class), reachable from the main
 // entry so nobody imports kernel paths of their own — one module instance,
@@ -761,6 +761,27 @@ export function rowOf(target: unknown, key: RowKey): unknown {
   if (st !== undefined && (n as DataNode<any>).kind === 'source' && (n as DataNode<any>).domain === null)
     return plainRow(n as SourceNode<any>, key)
   return rowOfOther(n, key, target)
+}
+
+// versionOf(target, key) (seam/index.ts), on the public entry: a child
+// handle is refused, as rowOf() refuses one. Its node is its source's, so
+// it answered for the source's row `key`, whatever the child's path. The
+// plain source's handle stays the hot path: one read of the handle, as
+// before (a guard's per-write cost).
+export function versionOf(target: IngestTarget, key: RowKey): number | undefined {
+  if (target instanceof SourceNode) return target.versionOf(key) // a raw SourceNode
+  const st = target !== null && typeof target === 'object' ? ((target as any)[HANDLE] as HandleState | undefined) : undefined
+  if (st === undefined) return sourceVersionOf(target, key) // a raw backed source, or refused there
+  if (st.path.length > 0) childVersionRefused(st.path)
+  const n = st.node
+  if (n instanceof SourceNode) return n.versionOf(key)
+  return sourceVersionOf(n as IngestTarget, key)
+}
+
+function childVersionRefused(path: Path): never {
+  throw new Error(
+    `data: versionOf() reads the version of a source's row, not of a child path — pass the source's handle and the row's key (versionOf(d, ${JSON.stringify(String(path[0]))}), not versionOf(d.get(${JSON.stringify(String(path[0]))}), key))`,
+  )
 }
 
 function rowOfOther(n: unknown, key: RowKey, target: unknown): unknown {

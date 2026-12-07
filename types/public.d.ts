@@ -1220,7 +1220,8 @@ export declare function lane(target: object, opts?: IngestOpts): HotLane
 // the row is not live, no write named one, or its last change named none.
 // Never a field of the row. Target: a $() source handle or a raw SourceNode,
 // or a backed() handle, whose rows' versions come from the backing (NaN
-// there, "none", is undefined here).
+// there, "none", is undefined here). A child handle (d.get('a')) is refused
+// at run time, naming what to pass: versionOf(d, 'a').
 export declare function versionOf(target: object, key: RowKey): number | undefined
 // data 5: one row by key, as target.get(key)[value] gives it at that moment,
 // or undefined when there is no such row — and no handle kept: get(key)
