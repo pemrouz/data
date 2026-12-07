@@ -23,10 +23,18 @@
 //   the node's, with text keys) and connects through.
 // - Reads (the helpers below) turn keys into text keys as they read and make
 //   no listener. A text key coming in goes through the domain's numOfText.
+// - One order for every output (BACKING.md section 5 item 6): over a node
+//   with no arrival order (every numbered node, and a view whose rows came
+//   from one), an ordered view's outputs come in its order and every other
+//   output in its keys' text order (UTF-16 code units, JavaScript's <): the
+//   reads below, each subscription's first state, and the rows of each
+//   commit, which the translator sorts once for all of the node's
+//   subscriptions (a view with no arrival order whose keys are its own has
+//   a translator too). The order is made where it is given out.
 //
-// On a node with no domain (every data 4 node) outward() is the node itself
-// and the helpers are the plain reads: one branch per subscription or read,
-// nothing per delta.
+// On a node with an arrival order (every data 4 node) outward() is the node
+// itself and the helpers are the plain reads: one field check per
+// subscription or read, nothing per delta.
 
 import type { CommitBatch, OrderDelta, RowDelta, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, RowDomain, SubscriptionHandle } from './node.ts'
@@ -44,8 +52,9 @@ export interface Outward<T> {
   connect(entry: EffectEntry<T>): SubscriptionHandle
 }
 
-// A numbered node as its subscriptions see it: its reads with text keys,
-// and connect() through its translator. Keeps nothing of its own.
+// A node with no arrival order as its subscriptions see it: its reads with
+// text keys in one order, and connect() through its translator. Keeps
+// nothing of its own.
 class TextView<T> implements Outward<T> {
   readonly node: DataNode<T>
   constructor(node: DataNode<T>) {
@@ -76,21 +85,23 @@ class TextView<T> implements Outward<T> {
   }
 }
 
-// One per numbered node with subscriptions: the batch of the commit in
-// flight, translated once (keyed by its seq: a node gives one batch a
-// commit) and handed to every subscription of the node.
+// One per node with no arrival order with subscriptions: the batch of the
+// commit in flight, translated once (keyed by its seq: a node gives one
+// batch a commit) and handed to every subscription of the node: text keys
+// and made rows (a numbered node's), its rows in text-key order (stable: a
+// key's deltas keep their order), its order deltas as they came.
 const translators = new WeakMap<DataNode<any>, Translator<any>>()
 
 class Translator<T> {
   readonly node: DataNode<T>
-  readonly dom: RowDomain
+  readonly dom: RowDomain | null // null: a view whose keys are its own
   users = 0
   private seq = 0 // a commit's seq is 1 or more
   private out: CommitBatch<T> | null = null
 
   constructor(node: DataNode<T>) {
     this.node = node
-    this.dom = node.domain as RowDomain
+    this.dom = node.domain
   }
 
   translate(input: CommitBatch<T>): CommitBatch<T> {
@@ -98,20 +109,32 @@ class Translator<T> {
     const dom = this.dom
     const rows = input.rows as readonly RowDelta<T>[]
     const out: RowDelta<T>[] = new Array(rows.length)
-    for (let i = 0; i < rows.length; i++) {
-      const d = rows[i]
-      const key = dom.textOf(d.key)
-      out[i] =
-        d.op === 'add'
-          ? { op: 'add', key, row: d.row }
-          : d.op === 'remove'
-            ? { op: 'remove', key, prev: d.prev }
-            : d.deleted === true
-              ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true }
-              : { op: 'update', key, row: d.row, prev: d.prev, path: d.path }
+    if (dom === null) {
+      for (let i = 0; i < rows.length; i++) out[i] = rows[i]
+      if (out.length > 1) out.sort((a, b) => cmpText(String(a.key), String(b.key)))
+    } else {
+      const ts: { t: string; d: RowDelta<T> }[] = new Array(rows.length)
+      for (let i = 0; i < rows.length; i++) {
+        const d = rows[i]
+        const key = dom.textOf(d.key)
+        ts[i] = {
+          t: key,
+          d:
+            d.op === 'add'
+              ? { op: 'add', key, row: d.row }
+              : d.op === 'remove'
+                ? { op: 'remove', key, prev: d.prev }
+                : d.deleted === true
+                  ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true }
+                  : { op: 'update', key, row: d.row, prev: d.prev, path: d.path },
+        }
+      }
+      if (ts.length > 1) ts.sort((a, b) => cmpText(a.t, b.t))
+      for (let i = 0; i < ts.length; i++) out[i] = ts[i].d
     }
     let order: OrderDelta[] | undefined
-    if (input.order !== undefined) {
+    if (dom === null) order = input.order as OrderDelta[] | undefined
+    else if (input.order !== undefined) {
       order = new Array(input.order.length)
       for (let i = 0; i < input.order.length; i++) {
         const o = input.order[i]
@@ -172,10 +195,11 @@ function connectTranslated<T>(n: DataNode<T>, entry: EffectEntry<T>): Subscripti
   return handle
 }
 
-// What a subscription on n reads and connects through: n itself when its
-// keys are its own, else a TextView of it.
+// What a subscription on n reads and connects through: n itself when it has
+// an arrival order (every data 4 node), else a TextView of it. (A numbered
+// node never has one, so the one check covers both.)
 export function outward<T>(n: DataNode<T>): Outward<T> {
-  return n.domain === null ? n : new TextView<T>(n)
+  return n.noArrival ? new TextView<T>(n) : n
 }
 
 // The translator of a numbered node, while it has subscriptions (for tests:
@@ -205,10 +229,35 @@ export function keyIn(n: DataNode<any>, k: RowKey): RowKey | -1 {
   return typeof k === 'string' ? d.numOfText(k) : -1
 }
 
+// Every row of n, keys as they go out: in n's order when it has one, else in
+// arrival order (data 4) or, with no arrival order, text-key order.
 export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T) => void): void {
+  if (!n.noArrival) {
+    n.each(fn)
+    return
+  }
   const d = n.domain
-  if (d === null) n.each(fn)
-  else n.each((k, row) => fn(d.textOf(k), row))
+  const order = n.currentOrder()
+  if (order !== null) {
+    // its order (a mirror's own rows may sit in another)
+    const snap = n.snapshot()
+    for (let i = 0; i < order.length; i++) fn(d === null ? order[i] : d.textOf(order[i]), snap.get(order[i]) as T)
+    return
+  }
+  const xs: { t: string; k: RowKey; r: T }[] = []
+  if (d === null) n.each((k, r) => xs.push({ t: String(k), k, r }))
+  else
+    n.each((k, r) => {
+      const t = d.textOf(k)
+      xs.push({ t, k: t, r })
+    })
+  xs.sort((a, b) => cmpText(a.t, b.t))
+  for (let i = 0; i < xs.length; i++) fn(xs[i].k, xs[i].r)
+}
+
+// Two text keys in UTF-16 code units, as JavaScript's < does.
+function cmpText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 export function orderOut(n: DataNode<any>): readonly RowKey[] | null {
@@ -219,7 +268,7 @@ export function orderOut(n: DataNode<any>): readonly RowKey[] | null {
 
 // The plain value of a collection node (compat's materialize, with text
 // keys): an ordered node's rows in order (no keys show), an unordered
-// node's rows as an object by key.
+// node's rows as an object by key, filled as eachOut gives them.
 export function materializeOut(n: DataNode<any>): unknown {
   const order = n.currentOrder()
   if (order !== null) {
@@ -292,11 +341,12 @@ export function inTextOrder<T>(text: (k: RowKey) => string, rows: Iterable<reado
 }
 
 // compat's materialize, with text keys for a numbered node's snapshot: an
-// ordered snapshot's rows in order, else an object by (text) key.
+// ordered snapshot's rows in order, else an object by (text) key, filled in
+// text-key order when n has no arrival order.
 export function plainOf(n: DataNode<any>, snap: Map<RowKey, unknown>, order: readonly RowKey[] | null): unknown {
   if (order) return order.map((k) => snap.get(k))
   const str = keyText(n)
   const o: Record<string, unknown> = {}
-  for (const [k, v] of snap) o[str(k)] = v
+  for (const [k, v] of n.noArrival ? inTextOrder(str, snap) : snap) o[str(k)] = v
   return o
 }

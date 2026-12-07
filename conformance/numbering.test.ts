@@ -6,19 +6,23 @@
 // key), every read of section 5 item 2 and every subscription of item 1 is
 // built on each, and after the first state and after every take:
 //
-// - A against B: byte-equal, where a value with no order is a set (a
-//   snapshot object of an unordered view, the object to() and reduce make,
-//   the rows of one commit, the records and wire records one commit gives
-//   on an unordered view, a list's rows for an unordered view), and what
-//   has an order is compared in order (an ordered view's reads, every
-//   commit's order deltas, an ordered view's insert/remove/move records and
-//   wireSink's moves and positioned adds, a list's rows for an ordered view).
+// - A against B: byte-equal, every output exactly, in the order it is
+//   given: every read (an unordered view's keys too, so its JSON), every
+//   subscription's first state, the rows of each commit as each consumer is
+//   given them, records and wire records. Over a backing every output has
+//   one order (BACKING.md section 5 item 6): an ordered view's, else the
+//   text keys'. B's takes tell their rows in number order and A's in the
+//   order they changed, so the rows of one commit come to data in two
+//   orders. A DOM list over an unordered view is refused on A and B (the
+//   refusal is checked); on P it is made.
 // - Every side: what each subscription's consumer holds, folded from what it
 //   was given, is what the view reads.
 // - A against P: the state of each output, as sets, leaving out rows that
 //   tie in an ordered view (in limit and reverse, every row), first() and
-//   last() of an unordered view or where the end row ties, and a fold whose
-//   steps do not commute (on a plain source it folds in arrival order).
+//   last() of an unordered view or where the end row ties, a fold whose
+//   steps do not commute (on a plain source it folds in arrival order), and
+//   a distinct whose holders of one value differ (a plain source shows the
+//   first to arrive).
 // - Every output runs under conform() (A and B: the view itself, inside, and
 //   what its subscriptions are given, through its translator, outside).
 // - The reads are made three times: after each take (and the first state),
@@ -158,7 +162,7 @@ const ALL_TIE = (): number => 0
 
 const bracket = (k: string): string => '[' + k + ']'
 
-function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any[] }): Out[] {
+function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any[]; group: any[] }): Out[] {
   const kf = (r: Row, k: string): boolean => (k.length + r.n) % 3 !== 0
   const gt2 = X.gt('n', 2)
   const azn = X.az('n')
@@ -188,6 +192,9 @@ function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any
     // bucket operators: their keys are their own, their members text keys
     { name: 'group(fn)', h: X.group((r: Row, k: string) => r.g + (k.length % 2)), ops: ['group'] },
     { name: 'group over lte', h: X.lte('n', 6).group((r: Row) => r.g), ops: ['group'] },
+    // a control write moves many rows in one commit, in the parent's order
+    { name: 'group over gte(reactive)', h: X.gte('n', ctl.get('t')).group((r: Row) => r.s), ops: ['group'] },
+    { name: 'distinct over gte(reactive)', h: X.gte('n', ctl.get('t')).distinct((r: Row) => r.s), ops: ['distinct'] },
     { name: 'length(fn)', h: X.length((r: Row, k: string) => r.g + (k < 'm' ? '<' : '>')), ops: ['lengthBuckets'] },
     { name: 'distinct', h: X.distinct((r: Row) => r.g), ops: ['distinct'] },
     { name: 'distinct(n % 4)', h: X.distinct((r: Row) => r.n % 4), ops: ['distinct'] },
@@ -253,6 +260,7 @@ function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any
     // over a group view
     { name: 'group(s)', h: G, ops: ['group'] },
     { name: 'limit over group', h: G.limit(3), ops: ['limit'], parent: G, tie: ALL_TIE },
+    { name: 'tap over group', h: G.tap((c: unknown) => taps.group.push(c)), ops: ['tap'] },
     { name: 'reverse over group', h: G.reverse(), ops: ['reverse'], parent: G, tie: ALL_TIE },
     { name: 'az over group (ties)', h: G.az((a: object, b: object) => size(a) - size(b)), ops: ['az'], parent: G, tie: size },
     { name: 'reduce over group', h: G.reduce((acc: string, b: object, k: string) => acc + k + ':' + Object.keys(b).join('|') + ',', ''), ops: ['reduce'], plain: false },
@@ -287,7 +295,7 @@ interface Side {
   X: any
   ctl: any
   outs: Out[]
-  taps: { rows: any[]; ordered: any[] }
+  taps: { rows: any[]; ordered: any[]; group: any[] }
   subs: Sub[] // every subscription, in the order made
   run(step: Step, after: () => void): void // the step's actions, after() past each one
   inBatch(t: number, read: () => void): void // read() inside an open batch that writes ctl's t
@@ -352,7 +360,7 @@ function sinkSub(o: Out): Sub {
         rows.set(k, v)
       }
       order = ord ? ord.slice() : null
-      log.push('init ' + (ord ? J(ord.map((k) => [k, snap.get(k)])) : sorted([...snap].map((p) => J(p)))))
+      log.push('init ' + J(ord ? ord.map((k) => [k, snap.get(k)]) : [...snap]))
     },
     apply(b: any) {
       const ds: string[] = []
@@ -374,7 +382,7 @@ function sinkSub(o: Out): Sub {
           }
         }
       }
-      log.push(`seq ${b.seq} rows ${sorted(ds)} order ${J(b.order ?? null)}`)
+      log.push(`seq ${b.seq} rows ${J(ds)} order ${J(b.order ?? null)}`)
     },
   })
   return {
@@ -424,19 +432,12 @@ function recordsSub(name: string, o: Out, recs: any[], ordered: () => boolean): 
       if (recs.length === seen) return
       const part = recs.slice(seen)
       seen = recs.length
-      const positional: string[] = []
-      const rest: string[] = []
       for (const r of part) {
         if (r.type === 'insert' && !ordered()) keys.push(r.at)
         else if (r.type !== 'move' && r.key.length > 0 && !ordered()) keys.push(r.key[0])
         fold(r)
-        if (ordered() && (r.type === 'insert' || r.type === 'move' || (r.type === 'remove' && r.key.length === 1))) positional.push(J(r))
-        // a whole value with no order (an unordered view's, to()'s object): a set
-        else if (r.type === 'update' && r.key.length === 0 && !Array.isArray(r.value) && (o.kind !== 'scalar' || o.set))
-          rest.push(J({ ...r, value: asSet(r.value) }))
-        else rest.push(J(r))
       }
-      log.push(`${J(positional)} ${sorted(rest)}`)
+      log.push(J(part)) // exactly: the records' order and every value's key order
     },
     held: () => (o.kind === 'scalar' ? (o.set ? asSet(held) : J(held)) : ordered() ? J(held) : asSet(held)),
   }
@@ -449,8 +450,6 @@ function wireSub(o: Out): Sub {
   const rows = new Map<string, unknown>()
   let order: string[] | null = null
   wireSink(o.h, (w: any) => {
-    const positional: string[] = []
-    const rest: string[] = []
     for (const r of w.records) {
       keys.push(r.k)
       if (r.t === 'add') {
@@ -465,10 +464,8 @@ function wireSub(o: Out): Sub {
         order!.splice(r.from, 1)
         order!.splice(r.to, 0, r.k)
       }
-      if (r.t === 'move' || (r.t === 'add' && r.at !== undefined)) positional.push(J(r))
-      else rest.push(J(r))
     }
-    log.push(`${w.keyDomain} seq ${w.seq} ${J(positional)} ${sorted(rest)}`)
+    log.push(`${w.keyDomain} seq ${w.seq} ${J(w.records)}`)
   })
   return {
     name: o.name + ' wireSink',
@@ -481,17 +478,30 @@ function wireSub(o: Out): Sub {
   }
 }
 
-function listSub(o: Out): Sub {
+// A list over an unordered view on A or B is refused when made, and leaves
+// nothing in its host (BACKING.md section 5 item 6): null, no subscription.
+function listSub(o: Out, backedSide: boolean): Sub | null {
   const host = dom.document.createElement('ul') as El
   const keys: unknown[] = []
-  render(host, list(o.h, (row: unknown, key: string) => (keys.push(key), el('li', null, J([key, row])))))
+  const make = (): void => {
+    render(host, list(o.h, (row: unknown, key: string) => (keys.push(key), el('li', null, J([key, row])))))
+  }
+  if (backedSide && o.kind !== 'ordered') {
+    assert.throws(make, /list\(\) over an unordered view whose rows came from a backed source .* order the view first \(az or za\)/, `${o.name}: a list over it is refused`)
+    assert.strictEqual(host.children.length, 0, `${o.name}: a refused list leaves nothing`)
+    return null
+  }
+  make()
   const texts = (): string[] => host.children.filter((c) => c.tag === 'li').map((c) => c.text)
+  const log: string[] = []
   return {
     name: o.name + ' list',
     form: 'list',
     out: o,
-    log: [],
-    cut() {},
+    log,
+    cut() {
+      log.push(J(texts()))
+    },
     keys,
     held: () => (o.kind === 'ordered' ? `[${texts().join(',')}]` : sorted(texts())),
   }
@@ -514,7 +524,7 @@ function objSub(o: Out): Sub {
     get: () => cur,
     set: (x: unknown) => {
       cur = x
-      log.push(valueCanon(o, x))
+      log.push(J(x))
     },
   })
   o.h.connect(obj, 'v')
@@ -535,7 +545,7 @@ function textSub(o: Out): Sub {
     out: o,
     log,
     cut() {
-      log.push(valueCanon(o, now()))
+      log.push(J(now()))
     },
     keys: [],
     held: () => valueCanon(o, now()),
@@ -605,6 +615,9 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
       numbering: name === 'A' ? { seed: seed * 2 + 1 } : seed % 3 === 0 ? 'arrival' : { seed: seed * 2 + 2 },
       reuse: seed % 2 === 1,
       nodeBuffers: seed % 4 >= 2,
+      // B's takes tell their rows in number order, A's in the order they
+      // changed: the rows of one commit come in two orders
+      tell: name === 'B' ? 'number' : 'change',
     })
     const rt = new Runtime()
     X = backed(hooked(backing, hook), { runtime: rt })
@@ -616,7 +629,7 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
       read()
     })
   }
-  const taps = { rows: [] as any[], ordered: [] as any[] }
+  const taps = { rows: [] as any[], ordered: [] as any[], group: [] as any[] }
   const outs = outputs(X, ctl, other, taps)
   const subs: Sub[] = []
   for (const o of outs) {
@@ -644,12 +657,14 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     o.h.connect({}, (r: unknown) => fnRecs.push(r))
     subs.push(recordsSub(o.name + ' connect(anchor, fn)', o, fnRecs, () => o.kind === 'ordered'))
     subs.push(wireSub(o))
-    subs.push(listSub(o))
+    const l = listSub(o, name !== 'P')
+    if (l !== null) subs.push(l)
   }
   const tapOut = outs.find((o) => o.name === 'tap') as Out
   const tapAz = outs.find((o) => o.name === 'tap of az') as Out
   subs.push(recordsSub('tap records', tapOut, taps.rows, () => false))
   subs.push(recordsSub('tap of az records', tapAz, taps.ordered, () => true))
+  subs.push(recordsSub('tap over group records', outs.find((o) => o.name === 'tap over group') as Out, taps.group, () => false))
   for (const k of PROBES) subs.push(pathSub(X, k))
   const mirror = (outs.find((o) => o.name === 'mirror') as Out).h
 
@@ -734,10 +749,11 @@ function show(side: Side): Shown {
       if (p !== null && o.plain !== false) plain.set(`${o.name} ${what}`, p)
     }
     if (o.kind === 'scalar') {
-      const c = o.set ? asSet(h[value]) : J(h[value])
-      const i = o.set ? asSet(inspect(h).value) : J(inspect(h).value)
-      at('[value]', c, o.plain === false ? null : c)
-      at('inspect', i, o.plain === false ? null : i)
+      // A against B exactly; against P, a value with no order as a set
+      const c = J(h[value])
+      const i = J(inspect(h).value)
+      at('[value]', c, o.set ? asSet(h[value]) : c)
+      at('inspect', i, o.set ? asSet(inspect(h).value) : i)
       continue
     }
     const ordered = o.kind === 'ordered'
@@ -745,12 +761,11 @@ function show(side: Side): Shown {
     const out = ordered ? tied(o) : new Set<string>()
     const fair = (ps: [string, unknown][]): string => sorted(ps.filter(([k]) => !out.has(k)).map((p) => J(p)))
     const v = h[value]
-    at('[value]', ordered ? J(v) : asSet(v), ordered ? null : asSet(v))
-    const snap = h.snapshot()
-    at('snapshot()', ordered ? J(snap) : asSet(snap), null)
-    at('each', pairsCanon(pairs, ordered), fair(pairs))
+    at('[value]', J(v), ordered ? null : asSet(v))
+    at('snapshot()', J(h.snapshot()), null)
+    at('each', J(pairs), fair(pairs))
     at('rowCount', String(h.rowCount()))
-    at('inspect', ordered ? J(inspect(h).value) : asSet(inspect(h).value), null)
+    at('inspect', J(inspect(h).value), null)
     // first() and last(): an ordered view's ends; an unordered view's
     // smallest and largest text key (left out against P, as is an end that ties)
     const ends = ordered ? [pairs[0], pairs[pairs.length - 1]] : [undefined, undefined]

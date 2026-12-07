@@ -10,6 +10,7 @@ import { $, backed, node, value, wireSink, render, list, el } from '../api/index
 import { translatorOf } from '../kernel/textkeys.ts'
 import { Scope, runInScope } from '../kernel/scope.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
+import { inspect } from '../devtools/index.ts'
 
 // A backing bound to data, listening, with rows already taken.
 function setup(rows: Record<string, unknown> = {}, opts: { seed?: number; reuse?: boolean } = {}): { b: RefBacking; h: any } {
@@ -513,6 +514,66 @@ test('numbered: a bucket view over a backed source has no arrival order either: 
   assert.doesNotThrow(() => am.set(h.length((r: any) => r.g)))
   // a plain source's bucket views keep their arrival order
   assert.strictEqual(P.group((r: any) => r.g)[node].noArrival, false)
+})
+
+test('numbered: every output with no order of its own comes in text-key order, never the row numbers\' (section 5 item 6)', () => {
+  // numbered in arrival: m 0, b 1, z 2, a 3; text order a b m z
+  const { b, h } = setup({ m: { g: 'y', n: 1 }, b: { g: 'x', n: 2 }, z: { g: 'y', n: 3 }, a: { g: 'x', n: 4 } })
+  assert.deepStrictEqual(['m', 'b', 'z', 'a'].map((k) => b.numOf(k)), [0, 1, 2, 3])
+  const f = h.filter(() => true)
+  const g = h.group((_r: any, k: string) => k) // bucket keys came in row-number order
+  const views: [string, any][] = [['source', h], ['filter', f], ['values', h.values()], ['mirror', h.mirror()], ['keys', h.keys()], ['group', g]]
+  const keysOf = (v: any): string => {
+    const ks: string[] = []
+    v.each((k: string) => ks.push(k))
+    return ks.join('')
+  }
+  for (const [name, v] of views) {
+    assert.strictEqual(keysOf(v), 'abmz', `${name}: each`)
+    assert.strictEqual(Object.keys(v[value]).join(''), 'abmz', `${name}: [value]`)
+    assert.strictEqual(Object.keys(v.snapshot()).join(''), 'abmz', `${name}: snapshot()`)
+    assert.strictEqual(Object.keys(inspect(v).value as object).join(''), 'abmz', `${name}: inspect`)
+  }
+  assert.strictEqual(JSON.stringify(h.keys()[value]), '{"a":"a","b":"b","m":"m","z":"z"}')
+  const to = h.to((o: object) => o)
+  assert.strictEqual(Object.keys(to[value]).join(''), 'abmz', 'to()')
+  // a subscription's first state, and the rows of each commit
+  const inits: string[] = []
+  const commits: string[] = []
+  const gcommits: string[] = []
+  f.sink({ init: (snap: Map<string, unknown>) => inits.push([...snap.keys()].join('')), apply: (x: any) => commits.push(x.rows.map((d: any) => d.op[0] + d.key).join(' ')) })
+  g.sink({ init: (snap: Map<string, unknown>) => inits.push([...snap.keys()].join('')), apply: (x: any) => gcommits.push(x.rows.map((d: any) => d.op[0] + d.key).join(' ')) })
+  const wire: string[] = []
+  wireSink(f, (w: any) => wire.push(w.records.map((r: any) => r.t[0] + r.k).join(' ')))
+  const recs: any[] = []
+  f.connect(recs)
+  const taps: any[] = []
+  g.tap((c: any) => taps.push(c))
+  assert.deepStrictEqual(inits, ['abmz', 'abmz'])
+  assert.deepStrictEqual(wire, ['aa ab am az'])
+  assert.strictEqual(Object.keys(recs[0].value).join(''), 'abmz')
+  assert.strictEqual(Object.keys(taps[0].value).join(''), 'abmz')
+  // the take tells c, then aa, then m's remove, then b's write: numbers 4, 5
+  b.set('c', { g: 'x', n: 5 })
+  b.set('aa', { g: 'y', n: 6 })
+  b.remove('m')
+  b.write('b', ['n'], 7)
+  b.take()
+  assert.deepStrictEqual(commits, ['aaa ub ac rm'])
+  assert.deepStrictEqual(gcommits, ['aaa ub ac rm'])
+  assert.deepStrictEqual(wire.slice(1), ['rm aaa ac ub']) // removes, adds, updates: text order inside each
+  assert.deepStrictEqual(recs.slice(1).map((r: any) => r.type[0] + (r.type === 'insert' ? r.at : r.key[0])), ['iaa', 'ub', 'ic', 'rm'])
+  assert.deepStrictEqual(taps.slice(1).map((r: any) => r.type[0] + (r.type === 'insert' ? r.at : r.key[0])), ['iaa', 'ub', 'ic', 'rm'])
+  for (const [name, v] of views) assert.strictEqual(keysOf(v), 'aaabcz', `${name}: each after the take`)
+  assert.strictEqual(Object.keys(to[value]).join(''), 'aaabcz', 'to() after the take')
+  assert.strictEqual(Object.keys(f[value]).join(''), 'aaabcz')
+  // a DOM list over an unordered view is refused when made; ordered, it shows its order
+  const doc = installMockDom().document
+  const host = doc.createElement('ul')
+  assert.throws(() => render(host, list(f, (_r: unknown, k: string) => el('li', null, k))), /order the view first \(az or za\)/)
+  assert.strictEqual(host.children.length, 0)
+  render(host, list(f.az('n'), (_r: unknown, k: string) => el('li', null, k)))
+  assert.deepStrictEqual(host.children.filter((c: any) => c.tag === 'li').map((c: any) => c.text), ['z', 'a', 'c', 'aa', 'b'])
 })
 
 test('numbered: text order is UTF-16 code units, exactly (not code points, not locale, not numbers)', () => {

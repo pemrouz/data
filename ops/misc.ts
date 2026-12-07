@@ -373,6 +373,9 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   declare removeFn: (acc: any, row: In, key: RowKey) => any
   declare init: any
   declare acc: any
+  // a parent with no arrival order: its keys as text, for the fold's order
+  // where the parent has no order of its own; null on every data 4 parent
+  declare text: ((k: RowKey) => string) | null
 
   constructor(
     runtime: Runtime,
@@ -388,9 +391,9 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.init = init
     let acc = this.seed()
     // a parent with no arrival order (numbered) folds its first state in
-    // text-key order (BACKING.md section 5 item 5); each commit's rows then
-    // come in the commit's order
-    const text = keyOrderOf(parent)
+    // text-key order (BACKING.md section 5 item 5), and so each commit's
+    // rows where the parent has no order of its own (settle)
+    const text = (this.text = keyOrderOf(parent))
     if (text !== null) for (const [k, row] of inTextOrder(text, parent.snapshot())) acc = addFn(acc, row as In, k)
     else parent.each((k, row) => { acc = addFn(acc, row as In, k) })
     this.acc = acc
@@ -434,7 +437,14 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
   settle(seq: number, origin: OriginToken): CommitBatch<never> | null {
     const input = this.in0
     if (input === null) return null
-    for (const d of input.rows as readonly RowDelta<In>[]) this.applyDelta(d)
+    const rows = input.rows as readonly RowDelta<In>[]
+    const text = this.text
+    if (text !== null && rows.length > 1 && this.parents[0].currentOrder() === null) {
+      // the commit's rows in text-key order (stable: a key's deltas keep theirs)
+      const xs = rows.map((d) => ({ t: text(d.key), d }))
+      xs.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
+      for (const x of xs) this.applyDelta(x.d)
+    } else for (const d of rows) this.applyDelta(d)
     const next = this.publishable()
     if (deepEq(this.cur, next)) return null // deep cut-off (clone ≠ ref equality)
     const prev = this.cur
@@ -664,7 +674,7 @@ export function tapHasParam(fn: any): boolean {
 //   genuinely parameterless fn → called ONCE per batch, no allocation
 //     (and once at construction, matching v2 TapBareValue's XU0).
 export class TapNode<T> extends DataNode<T> {
-  declare recSub: SubscriptionHandle | null // records on a numbered view: through its translator
+  declare recSub: SubscriptionHandle | null // records on a view with no arrival order: through its translator
 
   constructor(runtime: Runtime, parent: DataNode<T>, fn: (change?: any) => void) {
     super(runtime, 'operator', 'tap', [parent])
@@ -673,9 +683,10 @@ export class TapNode<T> extends DataNode<T> {
     if (tapHasParam(fn)) {
       // V2RecordSink's constructor emits the initial whole-value update
       // record ({type:'update', key:[], value: snapshot}) exactly like v2.
-      // A numbered view's records come through its translator (text keys);
-      // either way the sink is on this node, so it runs at its place.
-      if (this.domain === null) this.connect(new V2RecordSink<T>(this, (r) => fn(r)))
+      // A view with no arrival order gives its records through its
+      // translator (text keys, in text-key order); either way the sink is
+      // on this node, so it runs at its place.
+      if (!this.noArrival) this.connect(new V2RecordSink<T>(this, (r) => fn(r)))
       else {
         const e = outward<T>(this)
         this.recSub = e.connect(new V2RecordSink<T>(e, (r) => fn(r)))
@@ -725,17 +736,52 @@ export class TapNode<T> extends DataNode<T> {
 // mirror is maintained through ordered phases too, because a mirror() parent
 // can repoint between ordered and unordered views — the read path is chosen
 // per read, and repoints emit honest per-row diffs so the mirror stays exact.
+function hasAdd(b: CommitBatch<unknown> | null): boolean {
+  if (b === null) return false
+  for (const d of b.rows) if (d.op === 'add') return true
+  return false
+}
+
+// An object's names put back in text order (UTF-16 code units), in place.
+// JavaScript lists integer-like names first whatever the order they are set
+// in, so only the others move.
+const INDEX_NAME = /^(0|[1-9][0-9]*)$/
+function inTextOrderInPlace(o: Record<string, unknown>): void {
+  const names = Object.keys(o)
+  let prev: string | null = null
+  let sorted = true
+  for (const k of names) {
+    if (INDEX_NAME.test(k) && Number(k) <= 4294967294) continue
+    if (prev !== null && prev > k) {
+      sorted = false
+      break
+    }
+    prev = k
+  }
+  if (sorted) return
+  names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const vals = names.map((k) => o[k])
+  for (const k of names) delete o[k]
+  for (let i = 0; i < names.length; i++) o[names[i]] = vals[i]
+}
+
 export class ToValueNode<In> extends ScalarNode<In> {
   declare fn: (plain: any, prev?: unknown) => unknown
   declare mirror: Record<string, unknown>
   declare str: (k: RowKey) => string // the mirror's names: String(key), or a numbered parent's text keys
+  // a parent with no arrival order: the mirror's names are kept in text-key
+  // order (BACKING.md section 5 item 6), so fn meets one order on every
+  // server; null on every data 4 parent
+  declare text: ((k: RowKey) => string) | null
 
   constructor(runtime: Runtime, parent: DataNode<In>, fn: (plain: any, prev?: unknown) => unknown) {
     super(runtime, parent, 'to')
     this.fn = fn
     const str = (this.str = keyText(parent))
+    const text = (this.text = keyOrderOf(parent))
     const m: Record<string, unknown> = {}
-    parent.each((k, v) => { m[str(k)] = v })
+    if (text === null) parent.each((k, v) => { m[str(k)] = v })
+    else for (const [k, v] of inTextOrder(text, parent.snapshot())) m[str(k)] = v
     this.mirror = m
     const order = parent.currentOrder()
     this.cur = fn(order === null ? m : materialize(parent.snapshot(), order), undefined)
@@ -747,6 +793,9 @@ export class ToValueNode<In> extends ScalarNode<In> {
   }
 
   protected read(): unknown {
+    // a name added this commit went last: put the mirror back in text-key
+    // order, in place (fn still gets the same object every call)
+    if (this.text !== null && hasAdd(this.in0)) inTextOrderInPlace(this.mirror)
     const p = this.parents[0]
     const order = p.currentOrder()
     if (order === null) return this.fn(this.mirror, this.cur)

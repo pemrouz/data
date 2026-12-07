@@ -103,8 +103,9 @@ function readAt(state: HandleState): unknown {
   if (state.path.length === 0) {
     const n = state.node
     if (n.kind === 'scalar') return (n as any).value()
-    if (n.domain === null) return materialize(n.snapshot(), n.currentOrder())
-    // a numbered node's read has text keys (BACKING.md section 5); a backed
+    if (!n.noArrival) return materialize(n.snapshot(), n.currentOrder())
+    // a numbered node's read has text keys, and a node with no arrival
+    // order gives its keys in one order (BACKING.md section 5); a backed
     // source's read is a new frozen value (section 4): its rows come frozen
     // from their bytes, and so does the container
     const v = materializeOut(n)

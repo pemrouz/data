@@ -97,12 +97,15 @@ test('backed: [value], snapshot(), each, rowCount, first/last; each read new and
   const v1 = h[value]
   const v2 = h[value]
   assert.deepStrictEqual(v1, { m: { v: 1 }, b: { v: 2 }, z: { v: 3 } })
+  // no arrival order: every read gives its keys in text order
+  assert.deepStrictEqual(Object.keys(v1), ['b', 'm', 'z'])
+  assert.deepStrictEqual(Object.keys(h.snapshot()), ['b', 'm', 'z'])
   assert.notStrictEqual(v1, v2)
   assert.notStrictEqual(v1.m, v2.m)
   assert.ok(deeplyFrozen(v1) && deeplyFrozen(h.snapshot()))
   const seen: [unknown, unknown][] = []
   h.each((k: unknown, r: unknown) => seen.push([k, r]))
-  assert.deepStrictEqual(seen, [['m', { v: 1 }], ['b', { v: 2 }], ['z', { v: 3 }]])
+  assert.deepStrictEqual(seen, [['b', { v: 2 }], ['m', { v: 1 }], ['z', { v: 3 }]])
   assert.ok(seen.every(([, r]) => Object.isFrozen(r)))
   assert.strictEqual(h.rowCount(), 3)
   // a backed source has no arrival order: first/last are the smallest and
@@ -567,7 +570,7 @@ test('backed: a row number given to another key after its remove was told shows 
   assert.strictEqual(b.keyOf(xNum), 'z')
   assert.deepStrictEqual(seen.batches, [
     [{ op: 'add', key: 'x', row: { v: 1 } }, { op: 'add', key: 'y', row: { v: 2 } }],
-    [{ op: 'remove', key: 'x', prev: { v: 1 } }, { op: 'add', key: 'w', row: { v: 3 } }],
+    [{ op: 'add', key: 'w', row: { v: 3 } }, { op: 'remove', key: 'x', prev: { v: 1 } }], // a commit's rows in text-key order
     [{ op: 'add', key: 'z', row: { v: 4 } }],
   ])
   assert.deepStrictEqual(h[value], { y: { v: 2 }, w: { v: 3 }, z: { v: 4 } })

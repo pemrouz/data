@@ -797,7 +797,15 @@ class ListBinding {
     this.ns = ctx.ns
     this.rowFn = vnode.rowFn
     this.view = nodeOf(vnode.view)
-    this.src = outward(this.view) // a numbered view's rows come with text keys
+    // A view with no arrival order and no order of its own (an unordered
+    // view whose rows came from a backed source) would show its rows in the
+    // order they came, which differs from server to server (BACKING.md
+    // section 5 item 6): refused, before anything is made.
+    if (this.view.noArrival && this.view.currentOrder() === null)
+      throw new Error(
+        "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view first (az or za)",
+      )
+    this.src = outward(this.view) // text keys, in the view's order
     this.recs = new Map()
     this.boundary = ctx.boundary
     this.disposed = false

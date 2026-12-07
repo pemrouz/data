@@ -68,7 +68,10 @@
 // Row numbers come from a numbering policy: 'arrival' numbers keys 0, 1, 2
 // in the order they first come; { seed } gives the n-th new key the n-th
 // number of a seeded permutation, so two backings can number the same rows
-// in two orders (BACKING.md C4). A pass visits rows in number order.
+// in two orders (BACKING.md C4). A pass visits rows in number order. A take
+// tells its rows in the order they first changed, or with { tell: 'number' }
+// in their numbers' order, so the rows of one commit can come in two orders
+// too (C4 gives B that).
 //
 // To catch a reader that keeps bytes too long, the backing reuses its
 // buffers: each read copies the row into one shared read buffer, at an
@@ -97,6 +100,11 @@ export interface RefBackingOpts {
   // give a removed row's number to a new key, once a take has told the
   // remove (B6 with places freed, fero's slice 3)
   readonly reuse?: boolean
+  // the order a take tells its rows in: 'change' (the default) the order
+  // they first changed in the window; 'number' their numbers' order, as a
+  // server that walks its rows by number may (a row's own records keep
+  // their order either way)
+  readonly tell?: 'change' | 'number'
 }
 
 // One record of the open window.
@@ -131,6 +139,7 @@ export class RefBacking implements RowBacking {
   private readonly keyNum = new Map<string, number>()
   private readonly numKey: (string | undefined)[] = []
   private readonly reuse: boolean
+  private readonly byNumber: boolean
   // numbers whose remove a take has told, in that order: a new key takes
   // the first (reuse only)
   private readonly freed = new Set<number>()
@@ -158,6 +167,7 @@ export class RefBacking implements RowBacking {
     this.rand = n === 'arrival' ? null : new Rand(n.seed)
     this.alloc = opts.nodeBuffers === true ? (size) => Buffer.alloc(size) : (size) => new Uint8Array(size)
     this.reuse = opts.reuse === true
+    this.byNumber = opts.tell === 'number'
     this.takeBuf = this.alloc(256)
     this.readBuf = this.alloc(256)
     if (opts.rows) {
@@ -278,13 +288,14 @@ export class RefBacking implements RowBacking {
   take(): TakeReport {
     if (this.passing > 0) throw new Error('ref backing: a take during a pass (B1: a pass is whole and of one take)')
     if (this.telling) throw new Error('ref backing: a take while a take is being told (B2)')
-    const win = this.window
+    // a stable sort: one row's records keep their order
+    const win = this.byNumber ? this.window.slice().sort((a, b) => a.num - b.num) : this.window
     this.window = []
     const listenNow = this.wantOn
     const wasOn = this.on
     this.on = listenNow
-    // the rows the window changed, in first-change order, each with the row
-    // as the last take left it (the row data was last told)
+    // the rows the window changed, in first-change order (or number order),
+    // each with the row as the last take left it (the row data was last told)
     const before = new Map<number, Uint8Array | null>()
     for (const r of win) if (!before.has(r.num)) before.set(r.num, this.taken[r.num] ?? null)
 
