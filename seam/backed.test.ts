@@ -3,7 +3,7 @@
 // takes for the broken promises. The seeded check against a plain source
 // (C2) is conformance/backed.test.ts.
 
-import { test } from 'node:test'
+import { test, afterEach } from 'node:test'
 import assert from 'node:assert'
 import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor, Runtime, runtime } from '../api/index.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
@@ -32,6 +32,23 @@ function record(h: any): { batches: Delta[][]; raw: any[] } {
   })
   return { batches, raw }
 }
+
+// A test that fails, or forgets, between a take's begin and its end leaves
+// that take open on the module's runtime, and every later test in this file
+// would fail on it. Close it after each test (abort), and fail a test that
+// left one open; a test that failed already keeps its own error.
+afterEach(() => {
+  const rt = runtime()
+  const owner = rt.spanOwner as BackedSource | null
+  if (owner === null && !rt.midBatch) return
+  try {
+    if (owner !== null) owner.takeAbort('the test ended with its take open')
+    else rt.closeBatch()
+  } catch {
+    // an attach deferred into the take failed: the batch is closed all the same
+  }
+  throw new Error(`the test left ${owner === null ? 'a batch' : `a take on ${JSON.stringify(owner.opName)}`} open; it was closed`)
+})
 
 // A backing bound to data, listening, with rows already taken.
 function setup(rows: Record<string, unknown> = {}): { b: RefBacking; h: any } {
