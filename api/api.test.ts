@@ -3223,6 +3223,35 @@ test('a view asked for again over a cut-off view is made again, not handed back 
   same(G2[node].held, true)
 })
 
+// A mirror pointed at a disposed view is not cut off, and inside a batch a
+// mirror reads its view (clause 2b). A disposed view whose rows are its
+// parents' (values, tap, an order, between, a set operator) gives the copy
+// it keeps, so the mirror reads its last state there too, not its live
+// parent's rows with the batch's writes.
+test('a mirror over a disposed read-through view (values, tap, an order, a between, a union) reads that view\'s last state inside a batch after a write, and after it', () => {
+  const kinds: [string, (s: any) => any][] = [
+    ['values', (s) => s.values()],
+    ['tap', (s) => s.tap(() => {})],
+    ['az', (s) => s.az('n')],
+    ['between', (s) => s.between('n', [0, 100])],
+    ['union', (s) => s.union(s.filter((r: any) => r.n > 1))],
+  ]
+  for (const [name, make] of kinds) {
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+    const V = make(S)
+    const M = V.mirror()
+    const was = JSON.stringify(M[value])
+    V.dispose()
+    rt.batch(() => {
+      S.set('c', { n: 3 })
+      S.get('a').set('n', 4)
+      same(JSON.stringify(M[value]), was, `${name}: in the batch`)
+    })
+    same(JSON.stringify(M[value]), was, `${name}: after it`)
+  }
+})
+
 // A view made over a cut-off view after the cut is cut off as it is made. A
 // reactive one linked itself after that, as its constructor returned: it
 // became its hidden param source's child and subscribed to its argument. At
