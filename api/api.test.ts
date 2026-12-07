@@ -3518,8 +3518,18 @@ test('an except or an intersect whose other operand is disposed reads it at its 
     same(E[node].held, true)
     const E2 = A.except(B) // its other operand is disposed: live
     same(E2[node].held, false)
+    // made after, a union is cut off with a disposed operand in any place
+    // (the check runs while the view is made, before its own fields are set)
+    const U2 = A.union(B)
+    same(U2[node].held, true, 'a union made after with its second operand disposed')
+    same(B.union(A)[node].held, true, 'a union made after with its first operand disposed')
+    const I2 = A.intersect(B)
+    same(I2[node].held, false, 'an intersect made after with its second operand disposed')
+    const u2 = JSON.stringify(U2[value])
     S.set('c', { n: 9 })
     same(Object.keys(E2[value]), ['a', 'c'])
+    same(JSON.stringify(U2[value]), u2, 'the union made after keeps its making state')
+    same(Object.keys(I2[value]), ['b'])
   }
 })
 

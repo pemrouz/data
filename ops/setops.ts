@@ -147,9 +147,10 @@ export class SetOpNode<T> extends DataNode<T> {
   // cut off with a disposed operand whose rows it gives (DataNode.cutWith):
   // a union's any operand; an intersect's or an except's first, whose rows
   // are the only ones it gives (its other operands, disposed, are read at
-  // their last state, as a dependency is)
+  // their last state, as a dependency is). It reads opName, not variant:
+  // DataNode's constructor asks it before this constructor sets variant.
   cutWith(p: DataNode<any>): boolean {
-    return this.variant === 'union' ? this.parents.includes(p) : this.parents[0] === p
+    return this.opName === 'union' ? this.parents.includes(p) : this.parents[0] === p
   }
 
   constructor(runtime: Runtime, variant: SetVariant, primary: DataNode<T>, others: readonly DataNode<T>[]) {
