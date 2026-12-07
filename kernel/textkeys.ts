@@ -86,18 +86,20 @@ class TextView<T> implements Outward<T> {
 }
 
 // One per node with no arrival order with subscriptions: the batch of the
-// commit in flight, translated once (keyed by its seq: a node gives one
-// batch a commit) and handed to every subscription of the node: text keys
-// and made rows (a numbered node's), its rows in text-key order (stable: a
-// key's deltas keep their order), its order deltas as they came.
+// commit in flight, translated once and handed to every subscription of the
+// node: text keys and made rows (a numbered node's), its rows in text-key
+// order (stable: a key's deltas keep their order), its order deltas as they
+// came. The translated batch is kept by the node's own batch object, weakly:
+// every subscription of the node is given that one object in a commit, and
+// the runtime lets go of it when the commit ends, so the translator holds no
+// batch, and no row made for one, after its commit.
 const translators = new WeakMap<DataNode<any>, Translator<any>>()
 
 class Translator<T> {
   readonly node: DataNode<T>
   readonly dom: RowDomain | null // null: a view whose keys are its own
   users = 0
-  private seq = 0 // a commit's seq is 1 or more
-  private out: CommitBatch<T> | null = null
+  private readonly done = new WeakMap<CommitBatch<T>, CommitBatch<T>>()
 
   constructor(node: DataNode<T>) {
     this.node = node
@@ -105,7 +107,8 @@ class Translator<T> {
   }
 
   translate(input: CommitBatch<T>): CommitBatch<T> {
-    if (input.seq === this.seq && this.out !== null) return this.out
+    const hit = this.done.get(input)
+    if (hit !== undefined) return hit
     const dom = this.dom
     const rows = input.rows as readonly RowDelta<T>[]
     const out: RowDelta<T>[] = new Array(rows.length)
@@ -143,14 +146,12 @@ class Translator<T> {
       }
     }
     const batch: CommitBatch<T> = { seq: input.seq, origin: input.origin, rows: out, order, scalar: undefined }
-    this.seq = input.seq
-    this.out = batch
+    this.done.set(input, batch)
     return batch
   }
 
   leave(): void {
     if (--this.users > 0) return
-    this.out = null
     if (translators.get(this.node) === this) translators.delete(this.node)
   }
 }

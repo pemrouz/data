@@ -4,6 +4,8 @@
 // (C4) is conformance/numbering.test.ts.
 
 import { test } from 'node:test'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import assert from 'node:assert'
 import { installMockDom } from '../render/mock-dom.ts'
 import { $, backed, batch, node, value, wireSink, render, list, el, handleFor } from '../api/index.ts'
@@ -302,6 +304,42 @@ test('numbered: 100,000 subscribe and dispose cycles leave the registry and the 
   b.take()
   assert.deepStrictEqual(got, ['c'])
   s.dispose()
+})
+
+test('numbered: the translator holds no batch, and no row made for one, after its commit (counted)', async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  const alive = (refs: WeakRef<object>[]): number => refs.filter((r) => r.deref() !== undefined).length
+  const b = new RefBacking()
+  const h = backed(b)
+  const batches: WeakRef<object>[] = []
+  const rows: WeakRef<object>[] = []
+  const keep = (bt: any): void => {
+    batches.push(new WeakRef(bt))
+    for (const d of bt.rows) rows.push(new WeakRef(d.row))
+  }
+  const s = h.sink({ apply: keep }) // the only listener: no view holds a row
+  b.take() // listening is on from here: every take is told in full
+  for (let i = 0; i < 2000; i++) b.set('k' + i, { n: i, s: 'x'.repeat(i % 7) })
+  assert.strictEqual(b.take().kind, 'notices')
+  assert.deepStrictEqual([batches.length, rows.length], [1, 2000])
+  await new Promise((r) => setTimeout(r, 0)) // a WeakRef holds its target until the job ends
+  gc()
+  assert.deepStrictEqual([alive(batches), alive(rows)], [0, 0], 'the translator kept the batch, or the rows made for it')
+  // a view's translator too; and every subscription goes on as before
+  const f = h.filter((r: any) => r.n % 2 === 0)
+  const keys: string[] = []
+  const t = f.sink({ apply: (bt: any) => { batches.push(new WeakRef(bt)); for (const d of bt.rows) keys.push(d.key) } })
+  for (let i = 0; i < 10; i++) b.write('k' + i, ['n'], 100 + i)
+  b.take()
+  assert.strictEqual(batches.length, 3)
+  assert.deepStrictEqual(keys, ['k0', 'k2', 'k4', 'k6', 'k8'])
+  assert.deepStrictEqual([translatorOf(h[node])?.users, translatorOf(f[node])?.users], [1, 1])
+  await new Promise((r) => setTimeout(r, 0))
+  gc()
+  assert.strictEqual(alive(batches), 0, 'a view\'s translator kept its batch')
+  s.dispose()
+  t.dispose()
 })
 
 test('numbered: a subscription belongs to its own scope; another\'s end leaves it be', () => {
