@@ -41,6 +41,30 @@
 // throws, as data's does. Each record's version is the counter's next
 // number (nextVersion), or the one passed with the write.
 //
+// Where it differs from fero's kernel as built (its step B8). It follows
+// data's laws and data's asks, so a check over it shows what data does with
+// a backing that keeps every promise; where the kernel differs, C2's writes
+// keep out of the case or the case is data's ask of fero:
+// - Floats. It encodes every number that is not a whole i32 as a float
+//   (tag 6) and compares a whole-row set by Object.is. The kernel refuses
+//   tag 6 until its step B11.
+// - Bit 2 (the row before, B4, with plen 0 for "no row") and B5's
+//   read-again take are data's asks of fero (BACKING.md section 13), not
+//   built in the kernel; it sends both.
+// - A field write on a row that is not there throws here, as data's own
+//   write does; the kernel's judge refuses the record instead.
+// - Below an array it keeps data's law (pathCopy keeps the array and sets
+//   the name on its copy), where the kernel makes a clean {}. So C2 writes
+//   no field below an array.
+// - Inherited names: data's leafAt reads a name a row inherits (such as
+//   'constructor' or 'toString') when it judges a write the same; the
+//   kernel's rows inherit nothing. So C2 writes no field with such a name.
+// - Change type 1: insert() sends it for any whole set, over a live row
+//   too, only so that data is seen not to read add or update from the
+//   change type; the kernel gives type 1 to a row it makes.
+// - Versions are a counter here (or the number a write passes); the
+//   kernel's is a record's place in its log. data treats both as opaque.
+//
 // Row numbers come from a numbering policy: 'arrival' numbers keys 0, 1, 2
 // in the order they first come; { seed } gives the n-th new key the n-th
 // number of a seeded permutation, so two backings can number the same rows
