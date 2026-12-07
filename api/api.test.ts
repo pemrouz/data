@@ -672,6 +672,27 @@ test('data 5: a view over a broken backed source is told nothing more from any p
   assert.deepStrictEqual(commits, ['t', 'col', 'w', 'k', 'z'])
 })
 
+test('data 5: mirror.set() to a broken backed source, or to a view over one, throws, naming the fault, and links nothing', () => {
+  const b = new RefBacking({ rows: { a: { n: 1 }, c: { n: 3 } } })
+  const X = backed(b)
+  const f = X.filter(() => true)
+  const g = X.group((r: any) => (r.n > 2 ? 'big' : 'small'))
+  const g2 = X.group((r: any) => (r.n % 2 ? 'odd' : 'even'))
+  const m = X.filter((r: any) => r.n > 0).mirror() // a mirror over a view of X
+  const mg = g.mirror() // a mirror over a bucket view of X (its keys are its own)
+  b.take()
+  const teller = (b as any).teller
+  teller.begin(new Uint8Array(4))
+  teller.abort('the kernel take failed')
+  const named = /is broken, since: the shell aborted a take.*the kernel take failed/
+  const linked = () => [X[node].children.length, f[node].children.length, g2[node].children.length]
+  const was = linked()
+  assert.throws(() => m.set(X), named)
+  assert.throws(() => m.set(f), named)
+  assert.throws(() => mg.set(g2), named)
+  assert.deepStrictEqual(linked(), was)
+})
+
 // data 4 (K3): a view made inside an open batch() makes its first state with
 // the batch's writes so far in it (clause 2); the batch's commit, which runs
 // from before the batch, must not give it those writes a second time (clause

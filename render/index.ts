@@ -1141,6 +1141,13 @@ export class MirrorNode<T> extends DataNode<T> {
       throw new Error('data: mirror.set() expects a collection view, got a scalar node')
     if (nextNode.runtime !== this.runtime)
       throw new Error('data: mirror.set() to a view on another runtime — every node of a view\'s graph commits on one Runtime')
+    // data 5: a broken backed source, and every view over it, is told
+    // nothing more (BACKING.md section 4): a mirror moved to one would be
+    // linked below it for good. Refused, naming the fault, as a view made on
+    // the source is. The views with no arrival order a node reads from
+    // (ups) hold the backed source its rows come from.
+    nextNode.assertUsable()
+    for (const u of nextNode.ups) u.assertUsable()
     // data 5: a mirror keeps its target's keys, so it stays in one key
     // domain (BACKING.md section 5): a backed source's row numbers are its
     // own, and the views below the mirror keep them.
