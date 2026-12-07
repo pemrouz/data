@@ -158,36 +158,98 @@ export function reup(n               )       {
 
 const EMPTY_PATH       = Object.freeze([])
 
-function birthOf(p               )        {
-  if (p.kind === 'scalar') return { node: p, rows: null, order: null, value: (p       ).value() }
-  const o = p.currentOrder()
-  return { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
+// What p gives now. Nodes made over p while no write comes between share one
+// copy (Runtime.sharedBirths: a write drops it), at the commit too
+// (Runtime.sharedNow, once p's state is settled).
+function birthOf(p               , shared                             )        {
+  const had = shared.get(p)                     
+  if (had !== undefined) return had
+  let b       
+  if (p.kind === 'scalar') b = { node: p, rows: null, order: null, value: (p       ).value() }
+  else {
+    const o = p.currentOrder()
+    b = { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
+  }
+  shared.set(p, b)
+  return b
+}
+
+// data 4 (K3): whether two values hold the same content. The same value by
+// Object.is; or two arrays, two plain objects or two byte arrays (of one
+// kind) whose items, fields or bytes hold the same content, objects with the
+// same keys in the same order. Any other object (a Date, a Map, a class's)
+// only by Object.is. A parent whose read makes its rows again (a map read
+// inside a batch, a backed source, whose every read makes a row from bytes)
+// gives a row of the same content where nothing changed; any change a write
+// can make (a leaf not Object.is the one before, a field added or taken
+// out) gives one of other content.
+function sameContent(a         , b         )          {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  const pa = Object.getPrototypeOf(a)
+  if (pa !== Object.getPrototypeOf(b)) return false
+  if (pa === Array.prototype) {
+    const x = a             
+    const y = b             
+    if (x.length !== y.length) return false
+    for (let i = 0; i < x.length; i++) if (!sameContent(x[i], y[i])) return false
+    return true
+  }
+  if (ArrayBuffer.isView(a)) {
+    const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+    const v = b                   
+    const y = new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
+    if (x.length !== y.length) return false
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
+    return true
+  }
+  if (pa !== Object.prototype && pa !== null) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i]
+    if (k !== kb[i] || !sameContent((a       )[k], (b       )[k])) return false
+  }
+  return true
 }
 
 // A parent's change since a node was made, as one batch, legal from what
 // the parent gave then (clause 8): removes, then adds and updates (a row
-// that is not the same value by Object.is, whole), in the parent's order
-// now; the order's change as diffOrder gives it. null: no change.
+// whose content is not the same, whole: sameContent, so a row the parent
+// made again unchanged gives nothing, as it gives nothing to a node made
+// after the batch), in the parent's order now; the order's change as
+// diffOrder gives it. A scalar parent: its value, by the same rule. null:
+// no change.
 function sinceBirth(b       , seq        , origin             )                          {
   const p = b.node
+  const shared = (p.runtime.sharedNow ??= new Map())
+  // nodes that share a birth share its change too: one batch, as a parent's
+  if (shared.has(b)) return shared.get(b)                           
+  const d = changeSince(b, birthOf(p, shared), seq, origin)
+  shared.set(b, d)
+  return d
+}
+
+function changeSince(b       , at       , seq        , origin             )                          {
   if (b.rows === null) {
-    const next = (p       ).value()
-    if (Object.is(b.value, next)) return null
+    const next = at.value
+    if (sameContent(b.value, next)) return null
     return { seq, origin, rows: [], order: undefined, scalar: { prev: b.value, next } }
   }
   const was = b.rows
-  const now = p.snapshot()
+  const now = at.rows                        
   const rows                  = []
   for (const [k, prev] of was) if (!now.has(k)) rows.push({ op: 'remove', key: k, prev })
   for (const [k, row] of now) {
     if (!was.has(k)) rows.push({ op: 'add', key: k, row })
     else {
       const prev = was.get(k)
-      if (!Object.is(prev, row)) rows.push({ op: 'update', key: k, row, prev, path: EMPTY_PATH })
+      if (!sameContent(prev, row)) rows.push({ op: 'update', key: k, row, prev, path: EMPTY_PATH })
     }
   }
   let order                          
-  const o = p.currentOrder()
+  const o = at.order
   if (b.order !== null || o !== null) {
     const d = diffOrder(b.order ?? [], o ?? [])
     if (d.length > 0) order = d
@@ -196,8 +258,11 @@ function sinceBirth(b       , seq        , origin             )                 
   return { seq, origin, rows, order, scalar: undefined }
 }
 
-// data 4 (K3): whether a source a node reads from, through any parent, was
-// written in the open batch (it waits in the runtime's dirty list), or is a
+// data 4 (K3): whether a source a node reads from, through any parent or
+// any reactive argument of a node above it (DataNode.args), was written in
+// the open batch (it waits in the runtime's dirty list), has a write
+// waiting in the runtime's queue (a reactive view's param source, written
+// from an effect, while the view reads the new value already), or is a
 // backed source whose take is open. Walked only for a node made inside an
 // open batch.
 function writtenAbove(parents                          )          {
@@ -208,10 +273,13 @@ function writtenAbove(parents                          )          {
     if (seen.has(x)) continue
     seen.add(x)
     if (x.kind === 'source') {
-      if ((x                         ).inDirty === true || x.runtime.spanOwner === x) return true
+      const q = x                                          
+      if (q.inDirty === true || (q.queued ?? 0) > 0 || x.runtime.spanOwner === x) return true
       continue
     }
     for (let i = 0; i < x.parents.length; i++) stack.push(x.parents[i])
+    const a = x.args
+    if (a !== null) for (let i = 0; i < a.length; i++) stack.push(a[i])
   }
   return false
 }
@@ -254,6 +322,14 @@ export          class DataNode      {
   // parent's change since then in place of the parent's batch (rebirth).
   // null for every other node, and once that commit has come.
   birth                 = null
+  // data 4 (K3): the nodes this node's reactive arguments are read from
+  // (ops/reactive.ts bindParam). Not parents: a change to one reaches this
+  // node through its hidden param source, written at the next commit. But
+  // inside a batch this node reads the argument's new value at once (clause
+  // 2), so a node made over it after a write to the argument's source has
+  // that write in its first state: writtenAbove walks these as it walks
+  // parents. null for a node with no reactive argument.
+  args                         = null
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -316,7 +392,8 @@ export          class DataNode      {
     // data 4 (K3): made inside an open batch after a write above it: what
     // its parents give now, kept for the batch's commit (rebirth)
     if (runtime.midBatch && !this.disposed && parents.length > 0 && writtenAbove(parents)) {
-      this.birth = parents.map(birthOf)
+      const shared = (runtime.sharedBirths ??= new Map())
+      this.birth = parents.map((p) => birthOf(p, shared))
       runtime.bornIn(this)
     }
   }
@@ -728,6 +805,12 @@ export class SourceNode    extends DataNode    {
   // when empty; dropped at settle.
                                                
                            // runtime dirty-list membership flag
+  // data 4 (K3): this source's writes waiting in the runtime's queue (a
+  // write from inside an effect, clause 5), not yet applied. A reactive
+  // view's hidden param source gets its write so, while the view already
+  // reads the argument's new value inside a batch: writtenAbove counts a
+  // source with a write waiting as written.
+                        
 
   constructor(runtime         , value                         , name = 'source') {
     super(runtime, 'source', name, [])
@@ -735,6 +818,7 @@ export class SourceNode    extends DataNode    {
     this.preBatchOrder = null
     this.merged = null
     this.inDirty = false
+    this.queued = 0
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
       // per-row mintKey/Map.set loop — a 231k-row ingest is O(1). Same
@@ -833,7 +917,11 @@ export class SourceNode    extends DataNode    {
   write(key        , path      , value         , at         , ver         )       {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.write(key, path, value, at, ver))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.write(key, path, value, at, ver)
+      })
       return
     }
     const st = this.store
@@ -892,7 +980,11 @@ export class SourceNode    extends DataNode    {
   insert(row   , at         )         {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => void this.insert(row, at))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.insert(row, at)
+      })
       return -1
     }
     const key = this.ordered ? this.store.mintKey() : this.autoObjectKey()
@@ -915,7 +1007,11 @@ export class SourceNode    extends DataNode    {
   remove(key        , path       , ver         )       {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.remove(key, path, ver))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.remove(key, path, ver)
+      })
       return
     }
     if (ver !== undefined && (typeof ver !== 'number' || ver !== ver))
@@ -951,7 +1047,11 @@ export class SourceNode    extends DataNode    {
   move(key        , to        )       {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.move(key, to))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.move(key, to)
+      })
       return
     }
     if (!this.ordered)

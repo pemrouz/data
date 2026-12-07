@@ -138,6 +138,10 @@ export function bindParam   (owner               , arg         , onChange       
       `data: reactive arg (node #${argNode.id}) belongs to a different runtime than the operator it parameterizes`,
     )
   const current = ra.current
+  // data 4 (K3): the owner reads the argument's new value inside a batch
+  // (clause 2), so a node made over it after a write to the argument's
+  // source must keep its birth: writtenAbove walks these (kernel/node.ts)
+  ;(owner.args ??= []).push(argNode)
   const handle = argNode.connect({
     wantsOrder: false,
     origin: null,
