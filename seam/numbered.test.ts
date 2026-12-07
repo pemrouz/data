@@ -331,3 +331,72 @@ test('numbered: reads and the wire give text keys; wireSink\'s keyDomain is stri
   assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { n: 0 } }, { type: 'update', key: [], value: { n: 9 } }])
   assert.deepStrictEqual(wires[2].records.map((r: any) => [r.t, r.k]), [['move', 'c'], ['update', 'c']])
 })
+
+// ── ties and orders by text key ──────────────────────────────────────────────
+
+test('numbered: ties, limit, reverse, distinct and a fold follow text keys, whatever the numbering', () => {
+  // rows arrive in an order that is not their text keys' order; most tie on n
+  const rows = { m: { n: 1, g: 'x' }, b: { n: 1, g: 'x' }, z: { n: 1, g: 'y' }, a: { n: 2, g: 'y' }, k: { n: 1, g: 'x' } }
+  const seen: string[] = []
+  for (const seed of [undefined, 1, 2, 99]) {
+    const { b, h } = setup(rows, { seed })
+    const az = h.az('n')
+    const za = h.za('n')
+    const top = h.map((r: any) => r.n).top(3)
+    const lim = h.limit(2)
+    const rev = h.reverse()
+    const dis = h.distinct((r: any) => r.g + r.n)
+    const cat = h.reduce((acc: string, _r: any, k: string) => acc + k, '')
+    const inc = h.reduce((acc: string, _r: any, k: string) => acc + k, (acc: string, _r: any, k: string) => acc.replace(k, ''), '')
+    const order = (v: any): string => {
+      const out: string[] = []
+      v.sink({ init: (_s: unknown, o: string[]) => out.push(...o), apply: () => {} }).dispose()
+      return out.join('')
+    }
+    // distinct exposes, for each value, its smallest text key's row: the
+    // projection here is the value itself, so name the holder by a lookup
+    const holder = (): string => {
+      const v = dis[value]
+      return Object.keys(v).sort().map((dk) => `${dk}=${v[dk]}`).join(',')
+    }
+    const state = (): string =>
+      [order(az), order(za), order(top), order(lim), order(rev), holder(), cat[value], inc[value], h.first()[value].g + h.last()[value].g].join(' ')
+    const before = state()
+    b.set('c', { n: 1, g: 'y' }) // a new row between existing text keys, tied on n
+    b.remove('b')
+    b.take()
+    seen.push(before + ' | ' + state())
+  }
+  assert.strictEqual(new Set(seen).size, 1, seen.join('\n'))
+  assert.strictEqual(
+    seen[0],
+    // az: the ties b k m z in text order, then a; za: a, then the ties in
+    // text order; top(3): a, then the first two ties; limit(2): the two
+    // smallest text keys; reverse: largest first
+    'bkmza abkmz abk ab zmkba x1=x1,y1=y1,y2=y2 abkmz abkmz yy' +
+      ' | ckmza ackmz ack ac zmkca x1=x1,y1=y1,y2=y2 ackmz akmzc yy',
+  )
+})
+
+test('numbered: distinct exposes, for each value, the row with the smallest text key', () => {
+  // 1 and '1' are one distinct key ('1'); which one shows is the holder's
+  const rows = { m: { p: 1 }, k: { p: '1' }, z: { p: 1 }, c: { p: '1' }, d: { p: 1 } }
+  const seen: string[] = []
+  for (const seed of [undefined, 4, 5]) {
+    const { b, h } = setup(rows, { seed })
+    const dis = h.distinct((r: any) => r.p)
+    const out: unknown[] = [dis[value]['1']] // 'c' holds it: '1'
+    b.remove('c')
+    b.take()
+    out.push(dis[value]['1']) // now 'd': 1
+    b.set('a', { p: '1' })
+    b.take()
+    out.push(dis[value]['1']) // a new smallest text key takes it: '1'
+    b.remove('a')
+    b.remove('d')
+    b.take()
+    out.push(dis[value]['1']) // 'k': '1'
+    seen.push(JSON.stringify(out))
+  }
+  assert.deepStrictEqual(seen, Array(3).fill(JSON.stringify(['1', 1, '1', '1'])))
+})

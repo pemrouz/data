@@ -47,6 +47,10 @@
 // - limit(n) = the first n keys in view-arrival order (for a plain object
 //   source: source key-insertion order). A key removed and re-added arrives
 //   anew, i.e. moves to the end — the same history-dependence v2 documented.
+// - Over a NUMBERED node (a backed source's view, data 5) arrival is the
+//   order of that server's row numbers, so it is never used: ties break by
+//   text key, compared in UTF-16 code units (JavaScript's <), and limit(n)
+//   and reverse() follow the text keys (BACKING.md section 5 item 5).
 
 import type {
   CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey,
@@ -183,11 +187,23 @@ export class OrderedView<T> extends DataNode<T> {
     // removal bisect sees the row each key was RANKED UNDER even though the
     // already-settled parent holds the new one. Outside removals the overlay
     // is empty and this is a straight parent read.
-    this.index = new OrderIndex((a, b) => {
-      const c = this.userCmp(this.rowOf(a) as T, this.rowOf(b) as T)
-      return c !== 0 ? c : ((this.tie.get(a) as number) - (this.tie.get(b) as number)) * this.tieDir
-    })
-    if (cmp === ARRIVAL) {
+    const dom = this.domain
+    this.index = new OrderIndex(
+      dom === null
+        ? (a, b) => {
+            const c = this.userCmp(this.rowOf(a) as T, this.rowOf(b) as T)
+            return c !== 0 ? c : ((this.tie.get(a) as number) - (this.tie.get(b) as number)) * this.tieDir
+          }
+        : (a, b) => {
+            // numbered: the tie breaks by text key, never by arrival
+            const c = this.userCmp(this.rowOf(a) as T, this.rowOf(b) as T)
+            if (c !== 0) return c
+            const ta = dom.textOf(a)
+            const tb = dom.textOf(b)
+            return (ta < tb ? -1 : ta > tb ? 1 : 0) * this.tieDir
+          },
+    )
+    if (cmp === ARRIVAL && dom === null) {
       // Zero comparator (reverse): the order IS arrival order (tie order),
       // possibly reversed — adopt it without a comparator sort.
       if (tieDir === -1) keys.reverse()
@@ -264,9 +280,16 @@ export class OrderedView<T> extends DataNode<T> {
       const t = this.tie.get(k)
       tmpTie.set(k, t === undefined ? next++ : t)
     }
+    const dom = this.domain
     const keys = [...snap.keys()].sort((a, b) => {
       const c = this.userCmp(snap.get(a) as T, snap.get(b) as T)
-      return c !== 0 ? c : ((tmpTie.get(a) as number) - (tmpTie.get(b) as number)) * this.tieDir
+      if (c !== 0) return c
+      if (dom !== null) {
+        const ta = dom.textOf(a)
+        const tb = dom.textOf(b)
+        return (ta < tb ? -1 : ta > tb ? 1 : 0) * this.tieDir
+      }
+      return ((tmpTie.get(a) as number) - (tmpTie.get(b) as number)) * this.tieDir
     })
     return { keys: keys.slice(0, this.winLen(keys.length)), rows: snap }
   }

@@ -18,8 +18,8 @@
 // stable, membership changes are honest add/remove, order is its own channel.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, type SubscriptionHandle } from '../kernel/node.ts'
-import { keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.ts'
+import { DataNode, type RowDomain, type SubscriptionHandle } from '../kernel/node.ts'
+import { inTextOrder, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { ScalarNode } from './aggregate.ts'
 import { defineOperator } from './registry.ts'
@@ -316,6 +316,8 @@ export class ReduceNode<In> extends ScalarNode<In> {
     const p = this.parents[0]
     const order = p.currentOrder()
     if (order !== null) return this.foldOrdered(p.snapshot(), order)
+    // a numbered parent has no arrival order: fold in text-key order
+    if (p.domain !== null) return this.foldRows(inTextOrder(p.domain, p.snapshot()))
     let acc = this.seedAcc()
     p.each((k, row) => {
       acc = this.fn(acc, row as In, k)
@@ -325,6 +327,12 @@ export class ReduceNode<In> extends ScalarNode<In> {
 
   private seedAcc(): unknown {
     return this.init !== null && typeof this.init === 'object' ? structuredClone(this.init) : this.init
+  }
+
+  private foldRows(rows: readonly (readonly [RowKey, unknown])[]): unknown {
+    let acc = this.seedAcc()
+    for (const [k, row] of rows) acc = this.fn(acc, row as In, k)
+    return acc
   }
 
   private foldOrdered(snap: Map<RowKey, unknown>, order: readonly RowKey[]): unknown {
@@ -338,8 +346,10 @@ export class ReduceNode<In> extends ScalarNode<In> {
   }
 
   protected recompute(snap: Map<RowKey, unknown>): unknown {
-    const order = this.parents[0].currentOrder()
+    const p = this.parents[0]
+    const order = p.currentOrder()
     if (order !== null) return this.foldOrdered(snap, order)
+    if (p.domain !== null) return this.foldRows(inTextOrder(p.domain, snap))
     let acc = this.seedAcc()
     for (const [k, row] of snap) acc = this.fn(acc, row as In, k)
     return acc
@@ -375,7 +385,10 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.removeFn = removeFn
     this.init = init
     let acc = this.seed()
-    parent.each((k, row) => { acc = addFn(acc, row as In, k) })
+    // a numbered parent's first state folds in text-key order (BACKING.md
+    // section 5 item 5); each commit's rows then come in the commit's order
+    if (parent.domain !== null) for (const [k, row] of inTextOrder(parent.domain, parent.snapshot())) acc = addFn(acc, row as In, k)
+    else parent.each((k, row) => { acc = addFn(acc, row as In, k) })
     this.acc = acc
     this.cur = this.publishable()
   }
@@ -409,7 +422,8 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
 
   protected recompute(snap: Map<RowKey, unknown>): unknown {
     let acc = this.seed()
-    for (const [k, row] of snap) acc = this.addFn(acc, row as In, k)
+    const d = this.parents[0].domain
+    for (const [k, row] of d === null ? snap : inTextOrder(d, snap)) acc = this.addFn(acc, row as In, k)
     return acc
   }
 
@@ -449,9 +463,13 @@ export class DistinctNode<T> extends DataNode<unknown> {
   declare holders: Map<string, Set<RowKey>> // distinct key → holder source keys
   declare view: Map<string, unknown> // distinct key → exposed value
   declare counter: number
+  // a numbered parent's domain: its representative is the holder with the
+  // smallest text key, never the first to arrive (BACKING.md section 5)
+  declare dom: RowDomain | null
 
   constructor(runtime: Runtime, parent: DataNode<T>, fn?: (row: T) => unknown) {
     super(runtime, 'operator', 'distinct', [parent])
+    this.dom = this.domain
     this.domain = null // distinct keys are this view's own (the values, as text)
     this.fn = fn ?? ((r: T) => r as unknown)
     this.pos = new Map()
@@ -490,6 +508,19 @@ export class DistinctNode<T> extends DataNode<unknown> {
   // The representative's projected value: min arrival position wins.
   private _exposed(dk: string): unknown {
     const set = this.holders.get(dk)!
+    const dom = this.dom
+    if (dom !== null) {
+      let bestK: RowKey | undefined
+      let bestT: string | undefined
+      for (const k of set) {
+        const t = dom.textOf(k)
+        if (bestT === undefined || t < bestT) {
+          bestT = t
+          bestK = k
+        }
+      }
+      return this.projOf.get(bestK!)
+    }
     let bestK: RowKey | undefined
     let bestP = Infinity
     for (const k of set) {
@@ -508,7 +539,9 @@ export class DistinctNode<T> extends DataNode<unknown> {
       // the parent Map's insertion order coincides with our arrival counters
       // (updates keep a key's slot; remove + re-add appends in both).
       const m = new Map<RowKey, unknown>()
-      for (const row of this.parents[0].snapshot().values()) {
+      const snap = this.parents[0].snapshot()
+      const rows = this.dom === null ? snap : inTextOrder(this.dom, snap) // numbered: smallest text key first
+      for (const [, row] of rows) {
         const v = this.fn(row as T)
         const dk = String(v)
         if (!m.has(dk)) m.set(dk, v)
@@ -534,7 +567,9 @@ export class DistinctNode<T> extends DataNode<unknown> {
           // the min-position representative — the exposed value can't change,
           // and phase 2's _exposed rescan is O(holders) per touched key. A
           // same-batch expel/move of a prior holder touches the dk itself.
-          if (this.holders.get(dk)!.size === 1) touched.add(dk)
+          // (numbered: the representative is the smallest text key, so a
+          // new holder may take its place: touch the distinct key)
+          if (this.holders.get(dk)!.size === 1 || this.dom !== null) touched.add(dk)
           break
         }
         case 'remove':
