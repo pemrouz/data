@@ -430,8 +430,11 @@ export abstract class DataNode<Out> {
     let changed = false
     for (let i = 0; i < birth.length; i++) {
       const b = birth[i]
-      // a mirror that moved since: its control source's change moves it
-      if (!this.parents.includes(b.node)) continue
+      // a mirror that moved since: its control source's change moves it. A
+      // parent disposed since takes no batch of its own parents, so what it
+      // gives now is stale: this node keeps what it was made with (reads
+      // below a disposed parent promise nothing)
+      if (b.node.disposed || !this.parents.includes(b.node)) continue
       const d = sinceBirth(b, seq, origin)
       if (d !== null) {
         this.ingest(b.node, d)

@@ -868,6 +868,56 @@ test('a view made inside an open batch applies that batch once: its first state 
   assert.deepStrictEqual(bad, [])
 })
 
+// data 4 (K3): a view made in a batch whose parent is disposed later in
+// that batch. Its parent no longer takes its own parents' batches, so what
+// it gives at the commit is stale: rebirth skips it, as it skips a parent
+// the view no longer reads (a mirror moved), and the view keeps the state
+// it was made with (reads below a disposed parent promise nothing). Before,
+// rebirth read the disposed parent: for a set operator, an ordered view or
+// a between it gave rows that were gone (undefined), the view's function
+// threw, and the whole commit was dropped, views that have nothing to do
+// with it included.
+test('a view made in a batch over a parent disposed later in that batch: the commit completes, and a view that has nothing to do with it is told', () => {
+  type P = (s: any) => any
+  const kinds: [string, P][] = [
+    ['intersect', (s) => s.intersect(s.filter((r: KRow) => r.n > 0))],
+    ['except', (s) => s.except(s.filter((r: KRow) => r.n > 100))],
+    ['union', (s) => s.union(s.filter((r: KRow) => r.n > 100))],
+    ['az', (s) => s.az('n')],
+    ['between', (s) => s.between('n', [0, 100])],
+    ['filter', (s) => s.filter((r: KRow) => r.n > 0)],
+    ['map', (s) => s.map((r: KRow) => ({ n: r.n }))],
+  ]
+  const bad: string[] = []
+  for (const [name, make] of kinds)
+    for (const before of [true, false]) {
+      const rt = new Runtime()
+      const s = $({ a: { n: 3 }, b: { n: 6 }, c: { n: 9 }, d: { n: 1 } }, { runtime: rt })
+      const other = s.filter((r: KRow) => r.n > 0) // nothing to do with p
+      let told = 0
+      other.sink({ apply() { told++ } })
+      let p: any = before ? make(s) : null
+      let x: any
+      try {
+        rt.batch(() => {
+          s.get('d').set('n', 2) // a write above: x keeps a birth
+          if (!before) p = make(s)
+          x = p.filter((r: KRow) => r.n % 3 === 0) // reads r.n
+          p.dispose()
+          s.get('a').remove() // a row of p's parent goes
+          s.get('b').set('n', 12)
+        })
+      } catch (e: any) {
+        bad.push(`${name} (made ${before ? 'before' : 'in'} the batch): ${(e.errors?.[0] ?? e).message}`)
+        continue
+      }
+      if (told !== 1) bad.push(`${name} (made ${before ? 'before' : 'in'} the batch): the other view was told ${told} commits`)
+      if (Object.keys(other[value]).join() !== 'b,c,d') bad.push(`${name}: the other view holds ${Object.keys(other[value])}`)
+      x[value] // still reads
+    }
+  assert.deepStrictEqual(bad, [])
+})
+
 // data 4 (K3): a reactive view made before the batch reads its argument's
 // new value inside the batch (clause 2), but takes it only at the commit
 // after, through its hidden param source. A view made over it after a write
