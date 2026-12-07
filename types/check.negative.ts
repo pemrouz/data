@@ -7,7 +7,7 @@
 // (types/check.negative.ts) carried over to v3.
 
 import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, value } from './surface.ts'
-import type { RowBacking, RowNumber, SourceOpts } from './surface.ts'
+import type { RowBacking, RowNumber, SourceOpts, SurfaceDataNode } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
 const d = $({
@@ -165,6 +165,15 @@ rowOf(d, 0)
 rowOf(fixed, 'c')
 // @ts-expect-error — a view's row is its row type, never any
 const rowOfNum: number | undefined = rowOf(north, 'a')
+// @ts-expect-error — a view's row may be missing too: undefined is part of the result
+const rowOfViewSure: Row = rowOf(north, 'a')
+// @ts-expect-error — a backed row may be missing: undefined is part of the result
+const rowOfBackedSure: Row = rowOf(bk, 'a')
+const rawNode = null as unknown as SurfaceDataNode<Row> // a raw node, as handle[node] gives one
+// @ts-expect-error — a raw node's row may be missing: undefined is part of the result
+const rowOfNodeSure: Row = rowOf(rawNode, 'a')
+// @ts-expect-error — a raw node's row is its row type, never any
+const rowOfNodeNum: number | undefined = rowOf(rawNode, 'a')
 // @ts-expect-error — a scalar has no rows
 rowOf(d.sum('val'), 'a')
 // @ts-expect-error — a child handle is a path, not a view
@@ -173,3 +182,4 @@ rowOf(d.a, 'val')
 rowOf({ a: 1 }, 'a')
 
 void north; void prices; void rn; void badOpts; void rowOfSure; void rowOfNum
+void rowOfViewSure; void rowOfBackedSure; void rowOfNodeSure; void rowOfNodeNum

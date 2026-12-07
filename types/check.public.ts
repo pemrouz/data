@@ -240,6 +240,12 @@ const fixedY: string | undefined = rowOf(fixed, 'y') // expect: the member's own
 const rowA2: Row = rowOf(d, 'a')
 // @ts-expect-error — a view's row is its row type (Row), never any
 const northNum: number | undefined = rowOf(north, 'a')
+// @ts-expect-error — a view's row may be missing too: undefined is part of the result
+const northSure: Row = rowOf(north, 'a')
+// @ts-expect-error — a raw node's row may be missing: undefined is part of the result
+const mountedSure: Row = rowOf(mounted.source, 'a')
+// @ts-expect-error — a raw node's row is its row type (Row), never any
+const mountedNum: number | undefined = rowOf(mounted.source, 'a')
 // @ts-expect-error — an array-born source's row is its element type, never any
 const priceText: string | undefined = rowOf(prices, 0)
 // @ts-expect-error — an array-born source's keys are numbers
@@ -289,6 +295,8 @@ const bkRowOf: Row | undefined = rowOf(bk, 'a') // expect: rowOf reads a backed 
 const bkViewRowOf: Row | undefined = rowOf(bk.filter((r) => r.val > 0), 'a') // expect: and a view of it
 // @ts-expect-error — a backed row is the backed() row type, never any
 const bkRowNum: number | undefined = rowOf(bk, 'a')
+// @ts-expect-error — a backed row may be missing: undefined is part of the result
+const bkRowSure: Row = rowOf(bk, 'a')
 const bkAny = backed(myBacking) // expect: the row type defaults to unknown
 const bkFirst: unknown = bkAny.first()[value]
 told?.begin(new Uint8Array(1))
@@ -360,6 +368,7 @@ void onItsOwn; void onDefault; void namedOnly; void viaOpts
 void ver; void verNum
 void rowA; void priceAt; void northA; void northN; void rankedA; void mountedA; void fixedY; void rowA2
 void northNum; void priceText; void bkRowOf; void bkViewRowOf; void bkRowNum; void mirroredA
+void northSure; void mountedSure; void mountedNum; void bkRowSure
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
 void bp; void normed; void bn; void Comp2; void fr; void fo; void eb; void jv; void js2
