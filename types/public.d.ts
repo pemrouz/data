@@ -277,7 +277,7 @@ export interface CountBucket {
 export interface Ops<T> {
   // row ops (keyed output — no order channel). A row the pred/fn THROWS on is
   // left out of the view until that row changes; the write that brought it
-  // throws an AggregateError naming the row, after the commit (SCHEDULE 4).
+  // throws an AggregateError naming the row, after the commit (SCHEDULE clause 4).
   filter(pred: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<KeyedOf<T>>
   // W10: dep = the explicit re-scope subscription — its commits re-evaluate
   // the predicate over every row (O(moved) deltas, no teardown/rebuild).
@@ -1262,9 +1262,15 @@ export interface RowBacking {
 // applied (or one again per row changed), end. One take is one commit.
 // Never from inside a data call (a batch() or an effect), and one take at a
 // time on a runtime. Every begin is closed, on every path, by end or by
-// abort. end may throw an AggregateError when a sink threw: the commit has
-// then completed. A broken promise or an abort breaks the source: from then
-// on every read, take, view and sink made on it throws, naming the fault.
+// abort. end may throw clause 4's AggregateError when a view or a sink
+// threw: the commit has then completed, and the source stays usable (a
+// view that threw left its rows out, or was stopped). The source breaks
+// on a broken promise (B2 to B6), an abort, a backing call that throws
+// (bind aside: size, find, read, numOf, keyOf, pass, listen), a row or
+// change record whose bytes are not a value, or a take whose commit
+// unwinds (data's own commit work, or a backing's fault met as the commit
+// settles; end then throws the fault). From then on every read, take,
+// view and sink made on it throws, naming the fault.
 export interface Teller {
   begin(bytes: Uint8Array): void // a take starts; the offsets below are into `bytes`
   notice(
