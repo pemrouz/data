@@ -1483,8 +1483,11 @@ test('backed: after a fault, a view made before it throws on a read of the sourc
   assert.strictEqual(JSON.stringify(b.calls), calls, 'no read asked the backing')
 })
 
-test('backed: a begin told from inside the take\'s own commit is refused, and the commit in flight completes', () => {
-  // a sink of the take's commit calls begin() (the reviewers' reenter case)
+test('backed: a begin told from inside the take\'s own commit is refused and breaks the source there: the commit in flight completes, no later sink of the source\'s family is told it, and end() names the fault once (B2, BACKING.md section 4)', () => {
+  // a sink of the take's commit calls begin() (the reviewers' reenter case).
+  // Before the rule that a backed source's fault never unwinds a commit and
+  // stops its family there, the sinks after the fault were told the take
+  // of a source already broken, and end() returned as if nothing broke.
   const b = new RefBacking({ rows: { a: { v: 1 } } })
   let teller: Teller | null = null
   const B = backed({
@@ -1516,13 +1519,21 @@ test('backed: a begin told from inside the take\'s own commit is refused, and th
   const viewSeen = record(view)
   switched(b)
   b.write('a', ['v'], 2)
-  assert.strictEqual(b.take().kind, 'notices') // end() returns: the sink caught its error, and the commit completed
-  assert.strictEqual(seen.length, 2)
+  // end() throws: the sink caught its error, but the source broke in the
+  // commit, which completed, and the flush names the fault once
+  let thrown: unknown = null
+  try {
+    b.take()
+  } catch (e) {
+    thrown = e
+  }
+  namedOnce(thrown, B, /^data: the backing broke B2.*inside a data call.*inside the commit of the take before/, 'end()')
+  assert.strictEqual(seen.length, 1)
   assert.match(seen[0], /^begin refused: data: the backing broke B2.*inside a data call.*inside the commit of the take before/)
-  assert.strictEqual(seen[1], 'second sink: [["update","a",{"v":2},{"v":1}]]')
-  // the views settled the whole take, and their sinks after the fault were
-  // told it too; a read of the view now throws, naming the fault
-  assert.deepStrictEqual(viewSeen.batches, [[{ op: 'update', key: 'a', row: 20, prev: 10, path: [] }]])
+  // no sink of the source's family after the fault was told the take: not
+  // the source's second sink, nor the view's; the view settled it, and a
+  // read of it throws, naming the fault
+  assert.deepStrictEqual(viewSeen.batches, [])
   assert.throws(() => view[value], /is broken, since: the backing broke B2.*inside the commit of the take before/)
   // the source is broken after its commit: the shell's take was refused
   assert.throws(() => B.a[value], /is broken, since: the backing broke B2.*inside the commit of the take before/)
@@ -1943,64 +1954,134 @@ function brokenBy(ref: RefBacking, h: any, named: RegExp, sinks: { batches: unkn
   assert.strictEqual(runtime().midBatch, false)
 }
 
-test('backed: bytes the decoder refuses break the source wherever a take\'s commit meets them, naming the fault once; no view takes it for its own throw, and no sink is told the take (BACKING.md section 4)', () => {
-  // Since the per-view isolation of SCHEDULE 5, a view that read such a
-  // row as the take's commit settled was stopped as if its own function
-  // threw (and a sum froze), the commit went on, and the source did not
-  // break: a sink of the source was told nothing of that take and the next
-  // take's rows after it, its replica wrong for good. A sink alone, whose
-  // rows the translator reads as the sink is told, never broke it.
+// The flush's error when a backed source broke in a commit that went on:
+// clause 4's AggregateError, the source's fault in it once (BACKING.md
+// section 4), and nothing else for it.
+function namedOnce(e: unknown, h: any, named: RegExp, what: string): void {
+  assert.ok(e instanceof AggregateError, `${what}: clause 4's AggregateError`)
+  assert.strictEqual(e.errors.length, 1, `${what}: the fault, once`)
+  assert.strictEqual(e.errors[0], h[node].fault, `${what}: the source's own fault`)
+  assert.match((e.errors[0] as Error).message, named, what)
+  assert.strictEqual(e.message, 'data: 1 error(s) during commit: 1 backed source(s) broke', what)
+}
+
+test('backed: bytes the decoder refuses, wherever a take\'s commit meets them, break the source and never unwind the commit: the fault is named once, no sink of the source\'s family is told the take, a view that settled with part of it is not read, and a plain source written in the take commits (BACKING.md section 4)', () => {
+  // Until this rule the fault unwound the take's commit when a view met it
+  // (a plain source written inside the take lost its write for good), and
+  // when only a sink met it (the translator reads the rows as the sinks are
+  // told) the commit had gone on: sinks on the source's length() and keys()
+  // were told the take, and two translators named the fault twice.
   const named = /the backing gave a row whose bytes are not a value \(BACKING\.md section 4\): value tag 238/
-  for (const shape of ['a filter with a sink', 'sum alone', 'a sink alone'] as const) {
-    const { ref, h, arm } = faultable({ a: { v: 1 }, b: { v: 2 } })
+  const shapes = [
+    'a filter with a sink',
+    'a filter, and a length() made after it',
+    'a map with a sink',
+    'a group with a sink',
+    'sum alone',
+    'a sink alone',
+    'sinks on the source and on its length()',
+    'a sink on its length(), then one on a tap of it',
+    'sinks on the source and on its keys()',
+    'a sink on the source and one on a tap of it',
+    'two taps with records',
+  ] as const
+  for (const shape of shapes) {
+    const { ref, h, arm, hook } = faultable({ a: { v: 1 }, b: { v: 2 } })
     const sinks: { batches: unknown[] }[] = []
-    let f: any = null
-    let s: any = null
+    let spoiled: any = null // a view that settled in the take's commit
+    let waiting: any = null // a view of the source after the fault on the commit's agenda: not settled
+    let lengthRecs: unknown[] | null = null
+    const tapped: unknown[] = []
     if (shape === 'a filter with a sink') {
-      f = h.filter((r: any) => r.v > 0)
-      sinks.push(record(f), record(h))
+      spoiled = h.filter((r: any) => r.v > 0)
+      sinks.push(record(spoiled), record(h))
     }
-    if (shape === 'sum alone') s = h.sum('v')
+    if (shape === 'a filter, and a length() made after it') {
+      sinks.push(record(h.filter((r: any) => r.v > 0)))
+      waiting = h.length()
+    }
+    if (shape === 'a map with a sink') {
+      // it reads both rows (a map leaves out a row its function throws on):
+      // the second's bytes are refused too, and the fault is still named once
+      spoiled = h.map((r: any) => r.v)
+      sinks.push(record(spoiled))
+    }
+    if (shape === 'a group with a sink') {
+      spoiled = h.group((r: any) => (r.v > 2 ? 'big' : 'small'))
+      sinks.push(record(spoiled))
+    }
+    if (shape === 'sum alone') spoiled = h.sum('v')
     if (shape === 'a sink alone') sinks.push(record(h), record(h))
+    if (shape === 'sinks on the source and on its length()') {
+      sinks.push(record(h))
+      spoiled = h.length()
+      lengthRecs = []
+      spoiled.connect(lengthRecs)
+    }
+    if (shape === 'a sink on its length(), then one on a tap of it') {
+      // the length's sink is told before the tap's (they settle in that
+      // order); the tap's translator meets the fault: the batches are made
+      // before any sink is told, so neither is
+      spoiled = h.length()
+      lengthRecs = []
+      spoiled.connect(lengthRecs)
+      sinks.push(record(h.tap(() => {})))
+    }
+    if (shape === 'sinks on the source and on its keys()') sinks.push(record(h), record(h.keys()))
+    if (shape === 'a sink on the source and one on a tap of it') sinks.push(record(h), record(h.tap(() => {})))
+    if (shape === 'two taps with records') {
+      h.tap((r: unknown) => tapped.push(r))
+      h.tap((r: unknown) => tapped.push(r))
+    }
+    const tappedFirst = tapped.length
+    const lengthFirst = lengthRecs?.length ?? 0
+    // a plain source, and a view of it, written inside the take
+    const P = $({ x: 0 }) as any
+    const pm = P.map((x: number) => x * 2)
+    const pSeen = record(P)
+    const pmSeen = record(pm)
     switched(ref)
     ref.set('a', { v: 5 })
     ref.set('c', { v: 7 })
+    hook.fn = () => P.set('x', 1)
     arm.bad = true
-    let thrown: any = null
+    let thrown: unknown = null
     try {
       ref.take()
     } catch (e) {
       thrown = e
     }
     arm.bad = false
-    if (shape === 'a sink alone') {
-      // met as the sinks are told (the translator reads the rows): an
-      // effect's error (clause 4), once for the two sinks, neither told
-      assert.ok(thrown instanceof AggregateError, shape)
-      assert.strictEqual(thrown.errors.length, 1, shape)
-      assert.match(thrown.errors[0].message, named, shape)
-    } else {
-      // met as a view settles: the take's commit unwinds; its error alone,
-      // as it was thrown, and the view is not stopped
-      assert.ok(!(thrown instanceof AggregateError), shape)
-      assert.match(String(thrown?.message), named, shape)
+    assert.strictEqual(hook.fn, null, `${shape}: the write inside the take ran`)
+    namedOnce(thrown, h, named, shape)
+    // the plain source's commit is the take's: it completed
+    assert.deepStrictEqual(pSeen.batches, [[{ op: 'update', key: 'x', row: 1, prev: 0, path: [] }]], shape)
+    assert.deepStrictEqual(pmSeen.batches, [[{ op: 'update', key: 'x', row: 2, prev: 0, path: [] }]], shape)
+    assert.deepStrictEqual(pm[value], { x: 2 }, shape)
+    // no sink of the source's family was told any of the take
+    assert.strictEqual(tapped.length, tappedFirst, `${shape}: a tap's records`)
+    assert.strictEqual(lengthRecs?.length ?? 0, lengthFirst, `${shape}: length()'s records`)
+    // a view that settled in that commit is not read, nor built on: its
+    // state may hold part of the take
+    if (spoiled !== null) {
+      const said = /is broken, since: the backing gave a row whose bytes are not a value/
+      assert.strictEqual(spoiled[node].disposed, false, `${shape}: not stopped`)
+      assert.throws(() => spoiled[value], said, `${shape}: a read of a view that settled in the commit`)
+      if (spoiled[node].kind === 'scalar') assert.throws(() => spoiled.connect([]), said, `${shape}: a subscription to it`)
+      else assert.throws(() => spoiled.filter(() => true), said, `${shape}: a view made on it`)
     }
-    if (f !== null) assert.strictEqual(f[node].disposed, false)
-    if (s !== null) {
-      assert.strictEqual(s[node].disposed, false)
-      assert.strictEqual(s[value], 3) // its last state (section 4)
-    }
+    // a view of the source that the fault kept from settling gives its last state
+    if (waiting !== null) assert.strictEqual(waiting[value], 2, `${shape}: a view that did not settle`)
     brokenBy(ref, h, named, sinks)
   }
 })
 
-test('backed: a backing call that throws as a take\'s commit settles (pass, read, find) breaks the source, naming it; the commit unwinds, and no sink is told the take (BACKING.md section 4)', () => {
+test('backed: a backing call that throws as a take\'s commit settles (pass, read, find) breaks the source, naming it once; the commit completes without the source\'s family: no sink of it is told the take, and a plain source written in the take is (BACKING.md section 4)', () => {
   // pass() and read(): a filter whose dependency moved inside the take
   // sweeps the source at its commit (hasRow reads each row it holds, then
-  // one pass); find(): a filter's function reads a row by key. Since the
-  // per-view isolation of SCHEDULE 5 the filter was stopped as if its own
-  // function threw, its sinks and the source's went on, and the source did
-  // not break.
+  // one pass); find(): a filter's function reads a row by key. Until this
+  // rule the fault unwound the take's commit, and the dependency's own
+  // write, made inside the take, was lost with it.
   for (const call of ['pass', 'read', 'find'] as const) {
     const { ref, h, arm, hook } = faultable({ a: { v: 1 }, b: { v: 2 } })
     const D = $({ t: 0 }) as any
@@ -2012,19 +2093,132 @@ test('backed: a backing call that throws as a take\'s commit settles (pass, read
           })
         : h.filter((r: any) => r.v > D.get('t')[value], D)
     const sinks = [record(f), record(h)]
+    const dSeen = record(D)
     switched(ref)
     hook.fn = () => {
-      if (call !== 'find') D.set('t', 0.5) // inside the take
+      D.set('t', 0.5) // inside the take
       arm[call] = true
     }
     ref.set('a', { v: 5 })
     const named = new RegExp(`the backing's ${call}\\(\\) threw \\(BACKING\\.md section 3\\): the backing failed a ${call}`)
-    assert.throws(() => ref.take(), (e: any) => !(e instanceof AggregateError) && named.test(e.message) && e.cause instanceof Error, call)
+    let thrown: unknown = null
+    try {
+      ref.take()
+    } catch (e) {
+      thrown = e
+    }
     arm[call] = false
+    namedOnce(thrown, h, named, call)
+    assert.ok(((thrown as AggregateError).errors[0] as Error).cause instanceof Error, call)
     assert.strictEqual(f[node].disposed, false, call) // not stopped: the fault is not the filter's
+    assert.deepStrictEqual(dSeen.batches, [[{ op: 'update', key: 't', row: 0.5, prev: 0, path: [] }]], call)
     brokenBy(ref, h, named, sinks)
     D.set('t', 1) // the dependency commits, the filter cut off
     assert.strictEqual(D.get('t')[value], 1)
+    assert.strictEqual(dSeen.batches.length, 2, call)
+  }
+})
+
+test('backed: a backing\'s fault met in a plain source\'s commit, outside any take, breaks the source and never unwinds that commit: the plain source\'s sinks and sibling views are told, a filter that met it leaves the row out, another view is stopped, and the fault is named once (BACKING.md section 4, SCHEDULE clause 4)', () => {
+  // Until this rule the fault unwound the plain source's commit: its sinks,
+  // and the views after the one that met it, lost the write for good, and
+  // the views before it held it (a half-applied graph).
+  const named = /the backing's find\(\) threw \(BACKING\.md section 3\): the backing failed a find/
+  {
+    const { h, arm } = faultable({ a: { v: 1 } })
+    const hs = h.sum('v') // a view of the source that does not settle in this commit
+    const P = $({ x: 1 }) as any
+    const before = P.map((r: number) => r * 10) // settles before the views that meet the fault
+    let reads = false
+    const F1 = P.filter(() => {
+      if (reads) void h.a[value]
+      return true
+    })
+    const F1b = P.filter(() => {
+      if (reads) void h.a[value] // meets it after F1: the same fault
+      return true
+    })
+    const R = P.reduce((acc: number, r: number) => {
+      if (reads) void h.a[value]
+      return acc + r
+    }, 0)
+    const after = P.map((r: number) => r + 1)
+    const total = P.sum()
+    const pSeen = record(P)
+    const bSeen = record(before)
+    const aSeen = record(after)
+    reads = arm.find = true
+    let thrown: unknown = null
+    try {
+      P.set('y', 2)
+    } catch (e) {
+      thrown = e
+    }
+    reads = arm.find = false
+    namedOnce(thrown, h, named, 'a plain commit')
+    assert.deepStrictEqual(P[value], { x: 1, y: 2 })
+    assert.deepStrictEqual(pSeen.batches, [[{ op: 'add', key: 'y', row: 2 }]])
+    assert.deepStrictEqual(bSeen.batches, [[{ op: 'add', key: 'y', row: 20 }]])
+    assert.deepStrictEqual(aSeen.batches, [[{ op: 'add', key: 'y', row: 3 }]])
+    assert.deepStrictEqual(before[value], { x: 10, y: 20 })
+    assert.deepStrictEqual(after[value], { x: 2, y: 3 })
+    assert.strictEqual(total[value], 3)
+    // the filters left the row out (clause 4), with no error of their own
+    assert.strictEqual(F1[node].disposed, false)
+    assert.deepStrictEqual(F1[value], { x: 1 })
+    assert.deepStrictEqual(F1b[value], { x: 1 })
+    // the reduce is stopped, as any other view whose function throws
+    assert.strictEqual(R[node].disposed, true)
+    // a view of the source that did not settle in that commit gives its last state
+    assert.strictEqual(hs[value], 1)
+    assert.strictEqual(h[node].broken, true)
+    // the next write: the source broke before this commit, so a read of it
+    // is the filter's own throw on the row, naming the break
+    reads = true
+    assert.throws(
+      () => P.set('z', 3),
+      (e: any) =>
+        e instanceof AggregateError &&
+        e.errors.length === 2 && // F1 and F1b (the reduce was stopped)
+        e.errors.every(
+          (x: any) =>
+            x.message === 'data: filter threw on row "z" — left out of that view until the row changes' &&
+            /is broken, since: the backing's find\(\) threw/.test(x.cause.message),
+        ),
+    )
+    reads = false
+    assert.deepStrictEqual(after[value], { x: 2, y: 3, z: 4 })
+    assert.deepStrictEqual(pSeen.batches[1], [{ op: 'add', key: 'z', row: 3 }])
+  }
+  // a filter over the source whose dependency is a plain source: the
+  // dependency's commit, outside any take, sweeps the source, and read()
+  // and pass() throw
+  {
+    const { h, arm } = faultable({ a: { v: 1 }, b: { v: 2 } })
+    const D = $({ t: 0 }) as any
+    const f = h.filter((r: any) => r.v > D.get('t')[value], D)
+    const fSeen = record(f)
+    const dSeen = record(D)
+    const g = D.map((x: number) => x + 100) // made after the filter
+    const gSeen = record(g)
+    arm.pass = arm.read = true
+    let thrown: unknown = null
+    try {
+      D.set('t', 1.5)
+    } catch (e) {
+      thrown = e
+    }
+    arm.pass = arm.read = false
+    namedOnce(thrown, h, /the backing's read\(\) threw \(BACKING\.md section 3\): the backing failed a read/, 'a dependency\'s commit')
+    assert.deepStrictEqual(dSeen.batches, [[{ op: 'update', key: 't', row: 1.5, prev: 0, path: [] }]])
+    assert.deepStrictEqual(gSeen.batches, [[{ op: 'update', key: 't', row: 101.5, prev: 100, path: [] }]])
+    assert.deepStrictEqual(g[value], { t: 101.5 })
+    assert.deepStrictEqual(fSeen.batches, [])
+    assert.strictEqual(f[node].disposed, false) // a view of the source: left as it is, not read
+    assert.throws(() => f[value], /is broken, since: the backing's read\(\) threw/)
+    D.set('u', 7) // the dependency goes on, the filter cut off
+    assert.deepStrictEqual(g[value], { t: 101.5, u: 107 })
+    assert.strictEqual(dSeen.batches.length, 2)
   }
 })
 
@@ -2224,7 +2418,7 @@ test('backed: a disposed backed source ignores later takes', () => {
   assert.strictEqual(h.a[value], 3) // reads still go to the backing
 })
 
-test('a row a view left out whose key the backing then fails to give: the source breaks there, and the flush\'s error names the row as one the backing could not name and the break once (BACKING.md section 3)', () => {
+test('a row a view left out whose key the backing then fails to give: the source breaks there, and the flush\'s errors name the row as one the backing could not name, and the break once, by its fault (BACKING.md section 3)', () => {
   // The keys of the rows a commit's views meet are mostly in the key cache
   // when the error names them; a user function can drop the cache as the
   // commit settles (it disposes the source's last listener and makes a new
@@ -2264,9 +2458,12 @@ test('a row a view left out whose key the backing then fails to give: the source
     () => P.set('t', 1),
     (e: any) =>
       e instanceof AggregateError &&
-      e.errors.length === 1 &&
-      e.errors[0].message ===
-        'data: filter(rescope) threw on 2 rows ("b", a row the backing could not name) — left out of that view until they change; naming them, the backed source broke: the backing\'s keyOf() threw (BACKING.md section 3): keyOf failed',
+      e.message === 'data: 2 error(s) during commit: 1 backed source(s) broke, 1 view(s) failed' &&
+      e.errors.length === 2 &&
+      e.errors[0] === h[node].fault &&
+      e.errors[0].message === 'data: the backing\'s keyOf() threw (BACKING.md section 3): keyOf failed' &&
+      e.errors[1].message ===
+        'data: filter(rescope) threw on 2 rows ("b", a row the backing could not name) — left out of that view until they change',
   )
   assert.strictEqual(h[node].broken, true)
   assert.throws(() => h.a[value], /is broken, since: the backing's keyOf\(\) threw/)
@@ -2274,4 +2471,45 @@ test('a row a view left out whose key the backing then fails to give: the source
   const plain = record(p)
   p.set('x', 2)
   assert.strictEqual(plain.batches.length, 1) // a plain source still commits
+  // the same as a commit that unwinds is dropped (data's own commit code
+  // threw after the view left its rows out): the rows are named as the
+  // commit is dropped, and the fault with them, once
+  {
+    const ref2 = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+    let failKey2 = false
+    const h2 = backed({ ...backing, bind: (t: Teller) => ref2.bind(t), find: (k, o) => ref2.find(k, o), read: (n, o) => ref2.read(n, o), numOf: (k) => ref2.numOf(k), pass: (o, v) => ref2.pass(o, v), listen: (on, f) => ref2.listen(on, f), size: () => ref2.size(), keyOf: (n) => {
+      if (failKey2) throw new Error('keyOf failed')
+      return ref2.keyOf(n)
+    } }) as any
+    ref2.take()
+    const P2 = $({ t: 0 }) as any
+    let armed2 = false
+    let V2: any = null
+    V2 = h2.filter((_r: any, k: string) => {
+      if (!armed2) return true
+      if (k === 'a') {
+        V2.dispose()
+        h2.length()
+        throw new Error('the function threw on a')
+      }
+      failKey2 = true
+      throw new Error('the function threw on b')
+    }, P2)
+    const unwound = new Error('the fan-out threw')
+    let fanOut = false
+    faulty(P2.map((x: number) => x), unwound, () => fanOut) // settles after the filter; its child's ingest throws
+    armed2 = fanOut = true
+    assert.throws(
+      () => P2.set('t', 1),
+      (e: any) =>
+        e instanceof AggregateError &&
+        e.message === 'data: 3 error(s) during commit: 1 commit(s) did not complete, 1 backed source(s) broke, 1 view(s) failed' &&
+        e.errors.length === 3 &&
+        e.errors[0] === h2[node].fault &&
+        e.errors[0].message === 'data: the backing\'s keyOf() threw (BACKING.md section 3): keyOf failed' &&
+        e.errors[1].message === 'data: filter(rescope) threw on 2 rows ("b", a row the backing could not name) — left out of that view until they change' &&
+        e.errors[2] === unwound,
+    )
+    assert.strictEqual(h2[node].broken, true)
+  }
 })

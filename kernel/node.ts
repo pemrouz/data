@@ -66,10 +66,10 @@ export function backedOf(n: DataNode<any>): RowDomain | null {
 // backing call that threw, an answer the backing may not give, or bytes
 // the decoder refused break the source where data meets them, and the
 // error is thrown on, marked here. It is the backing's broken promise, not
-// a view's own throw: met while a commit settles it unwinds that commit
-// (Runtime.commitOnce: the view that met it is not stopped), and a row
-// operator does not take it for its function's throw on a row
-// (Runtime.rowThrew).
+// a view's own throw. Met in a commit it never unwinds it
+// (Runtime.sourceBroke): the flush names it once, a view whose rows come
+// from the source is left as it is, and a view whose function met it is
+// not said to have thrown on a row (Runtime.rowThrew, commitOnce).
 const backingFaults = new WeakSet<object>()
 
 export function backingFault(e: Error): Error {
@@ -432,6 +432,12 @@ export abstract class DataNode<Out> {
   // parent's change since then in place of the parent's batch (rebirth).
   // null for every other node, and once that commit has come.
   birth: Birth[] | null = null
+  // data 5 (BACKING.md section 4): the backed source whose fault came in a
+  // commit this node had settled in (or was settling in) when it came:
+  // its state may hold part of that commit's change, so every read of it,
+  // and every view or sink made on it, throws, naming the fault. null for
+  // every other node.
+  spoiledBy: RowDomain | null = null
   // data 4 (K3): the nodes this node's reactive arguments are read from
   // (ops/reactive.ts bindParam). Not parents: a change to one reaches this
   // node through its hidden param source, written at the next commit. But
@@ -615,9 +621,12 @@ export abstract class DataNode<Out> {
 
   // A node that can no longer be kept right throws here, so no view (in the
   // constructor above, for each parent) and no subscription (connect) is
-  // made on it. Only a broken backed source does (data 5, BACKING.md
-  // section 4); every other node can always be built on.
-  assertUsable(): void {}
+  // made on it: a broken backed source (data 5, BACKING.md section 4, its
+  // own override), and a node that a backed source's fault spoiled
+  // (spoiledBy). Every other node can always be built on.
+  assertUsable(): void {
+    if (this.spoiledBy !== null) this.spoiledBy.assertUsable()
+  }
 
   connect(entry: EffectEntry<Out>): SubscriptionHandle {
     this.assertUsable()
@@ -668,8 +677,9 @@ export abstract class DataNode<Out> {
 // dependency, a reactive argument's hidden source) commits as if the view
 // were not there, and the view keeps its last state. A view whose rows come
 // from elsewhere (a plain view with a dependency over the source) stays, and
-// that dependency is told nothing more.
-export function cutOff(src: DataNode<any>): void {
+// that dependency is told nothing more. Gives the views cut off, for the
+// commit in flight (Runtime.sourceBroke).
+export function cutOff(src: DataNode<any>): DataNode<any>[] {
   const over: DataNode<any>[] = []
   const seen = new Set<DataNode<any>>([src])
   const stack: DataNode<any>[] = [src]
@@ -689,6 +699,7 @@ export function cutOff(src: DataNode<any>): void {
       if (i >= 0) p.children.splice(i, 1)
     }
   }
+  return over
 }
 
 // Clause-7 wrapper for every public snapshot-then-connect site (api sink()/

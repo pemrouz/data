@@ -71,9 +71,11 @@
 //
 // A change record makes its row and row before from the take's bytes the
 // first time an operator or the translator reads them, then keeps them, so every
-// listener of the commit shares one value. Reading one after the take's
-// end() throws, loudly: the backing may reuse the bytes. No public consumer
-// meets a change record: the translator makes the rows it passes out.
+// listener of the commit shares one value; a make that fails keeps its
+// fault, and every later read of the record throws that same error.
+// Reading one after the take's end() throws, loudly: the backing may reuse
+// the bytes. No public consumer meets a change record: the translator makes
+// the rows it passes out.
 //
 // A broken promise (B2 to B6), or the shell's abort(), drops the take and
 // breaks the source (BACKING.md section 4): from then on every read, take,
@@ -85,16 +87,22 @@
 // every row made from bytes is the backing's promise too (section 3): a
 // call that throws, a key that is not text or bytes the decoder refuses
 // break the source where data meets them, and the error is thrown on,
-// marked as the backing's (backingFault): as the take's commit settles it
-// unwinds that commit, so no view is stopped or leaves a row out for it,
-// and no sink is told the take. end() may throw clause 4's AggregateError
-// after a completed commit; that does not break it, nor does a user
-// function that throws as the take's commit settles (SCHEDULE clause 4,
-// VERSION 5: a filter, map or compare filter leaves the row out, any other
-// operator is stopped, and the commit completes). A commit that does not
-// complete does break it: one that unwinds, which a backing's fault met as
-// it settles, or a throw from data's own commit code outside a view's
-// settle, can do (BACKING.md B2).
+// marked as the backing's (backingFault). In a commit (the take's, or
+// another source's whose view reads this one) it never unwinds the commit
+// (Runtime.sourceBroke): the flush names the fault once; no view of this
+// source is settled further and no sink of its family is told any of the
+// commit, and a view of it that had settled in that commit is not read; a
+// view of another source that met it in its function leaves the row out
+// (a filter, map or compare filter) or is stopped, its error the fault
+// itself; everything else commits. end() then throws clause 4's
+// AggregateError holding the fault. end() may also throw clause 4's
+// AggregateError after a commit that completed with the source unbroken:
+// a user function that threw as the take's commit settled (SCHEDULE
+// clause 4, VERSION 5: a filter, map or compare filter leaves the row
+// out, any other operator is stopped) or a sink that threw. A commit that
+// does not complete does break it: one that unwinds, which only a throw
+// from data's own commit code outside a view's settle can do (BACKING.md
+// B2).
 
 import { DataNode, cutOff, backingFault, isBackingFault, type RowDomain } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
@@ -178,6 +186,10 @@ class BackedChange {
   pl = 0
   private r: unknown = UNSET
   private p: unknown = UNSET
+  // the fault a make of this record's rows met (bytes the decoder refused,
+  // which broke the source): every later read of the record throws that
+  // same error, so the flush names it once (BACKING.md section 4)
+  private bad: unknown = UNSET
   private readonly take: Take
 
   constructor(key: RowNumber, take: Take) {
@@ -187,14 +199,24 @@ class BackedChange {
 
   get row(): unknown {
     if (!this.take.open) throw stale('row')
-    if (this.r === UNSET) this.r = this.op === 'remove' || this.rb === null ? undefined : this.take.make(this.rb, this.ra, this.rl)
+    if (this.r === UNSET) this.r = this.op === 'remove' || this.rb === null ? undefined : this.made(this.rb, this.ra, this.rl)
     return this.r
   }
 
   get prev(): unknown {
     if (!this.take.open) throw stale('prev')
-    if (this.p === UNSET) this.p = this.op === 'add' || this.pb === null ? undefined : this.take.make(this.pb, this.pa, this.pl)
+    if (this.p === UNSET) this.p = this.op === 'add' || this.pb === null ? undefined : this.made(this.pb, this.pa, this.pl)
     return this.p
+  }
+
+  private made(b: Uint8Array, at: number, len: number): unknown {
+    if (this.bad !== UNSET) throw this.bad
+    try {
+      return this.take.make(b, at, len)
+    } catch (e) {
+      this.bad = e
+      throw e
+    }
   }
 
   toJSON(): object {
@@ -432,8 +454,8 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // Every backing call and every row made from bytes is the backing's
   // promise (BACKING.md section 3): a call that throws, a key that is not
   // text, or bytes the decoder refuses break the source where data meets
-  // them, inside a take, as a take's commit settles, or in a read inside or
-  // outside a batch, and the error is thrown on (threw, badRow).
+  // them, inside a take, as a commit runs, or in a read inside or outside a
+  // batch, and the error is thrown on (threw, badRow).
 
   // A row by text key: one find(), one value made (a handle's read; a text
   // key is how a key comes in). Any other key is not a row here.
@@ -575,18 +597,19 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // right: from then on every read, every take, and every view or sink made
   // on it throws, naming the first fault. Other sources go on.
 
-  // The first fault is kept; a later one is not (it names the same break).
-  // At the first, the views over the source are cut off (cutOff): told
-  // nothing more from any parent, so a plain source that feeds one commits.
-  // Every error the source breaks with is marked (backingFault): thrown on
-  // from a read made as a commit settles, it unwinds that commit, and no
-  // view takes it for its own throw.
+  // The first fault is kept, marked (backingFault) so no view takes it for
+  // its own throw, and given back; a later one is not kept: the first is
+  // given back in its place (it names the same break), so one source is
+  // named by one error. At the first, the views over the source are cut
+  // off (cutOff): told nothing more from any parent, so a plain source that
+  // feeds one commits; and in a commit, the runtime names the fault once
+  // in the flush's errors and stops the source's family there
+  // (Runtime.sourceBroke): the commit is never unwound for it.
   private fail(e: Error): Error {
+    if (this.fault !== null) return this.fault
     backingFault(e)
-    if (this.fault === null) {
-      this.fault = e
-      cutOff(this)
-    }
+    this.fault = e
+    this.runtime.sourceBroke(this, cutOff(this), e)
     return e
   }
 
@@ -608,7 +631,12 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     return this.fail(new Error(`data: the backing gave a row whose bytes are not a value (BACKING.md section 4): ${why}`, { cause: e }))
   }
 
+  // In the commit where the source broke, a read of it, or of a view of it,
+  // throws the fault itself, so the flush names it once however many views
+  // and sinks met it (BACKING.md section 4); after that commit, an error
+  // that names it.
   private brokenNow(): Error {
+    if (this.runtime.brokeHere(this)) return this.fault as Error
     const first = (this.fault as Error).message.replace(/^data: /, '')
     return new Error(
       `data: the backed source ${JSON.stringify(this.opName)} is broken, since: ${first} — every read, take, view and sink on it throws; make a new backed source`,
@@ -723,12 +751,12 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
 
   // The take's commit. It may throw clause 4's AggregateError when a sink
   // or a view threw: the commit has then completed, and the source is not
-  // broken (B2; SCHEDULE clause 4, VERSION 5), unless what threw was the
-  // backing's fault met as a sink was told (the source broke where it met
-  // it). When the commit unwinds, it does not complete and the views after
-  // the throw lose the take for good: the source is broken, naming that
-  // error (a backing's fault, by the fault itself), and the error is thrown
-  // (B2).
+  // broken (B2; SCHEDULE clause 4, VERSION 5), unless the AggregateError
+  // holds the source's own fault (BACKING.md section 4: met as the commit
+  // ran, which completed without this source's family). When the commit
+  // unwinds (data's own commit code), it does not complete and the views
+  // after the throw lose the take for good: the source is broken, naming
+  // that error, and the error is thrown (B2).
   takeEnd(): void {
     if (this.fault !== null) throw this.brokenInTake()
     const take = this.take
@@ -780,18 +808,18 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     }
   }
 
-  // The take's commit did not complete: it unwound as it settled (a
-  // backing's fault, which broke the source already, or a throw from data's
-  // own commit code; a view's throw never unwinds it), so the
-  // views after the throw lost the take for good. The source breaks as the
-  // runtime drops the commit, before the attaches deferred into the take
-  // run: a sink asked for inside the take is refused, naming this fault,
-  // like one asked for after (section 4). end() then throws the commit's
-  // error (with the refusals, clause 4's AggregateError). The take's commit
-  // is the one this source settled in (settle sets commitSeq): the first
-  // of the flush, unless a commit unwound before this source's turn to
-  // settle, which leaves the take's change pending for the next commit
-  // (Runtime.dropCommit); that one does not break the source.
+  // The take's commit did not complete: it unwound as it settled (a throw
+  // from data's own commit code; a view's throw and a backing's fault never
+  // unwind it), so the views after the throw lost the take for good. The
+  // source breaks as the runtime drops the commit, before the attaches
+  // deferred into the take run: a sink asked for inside the take is
+  // refused, naming this fault, like one asked for after (section 4). end()
+  // then throws the commit's error (with the refusals, clause 4's
+  // AggregateError). The take's commit is the one this source settled in
+  // (settle sets commitSeq): the first of the flush, unless a commit
+  // unwound before this source's turn to settle, which leaves the take's
+  // change pending for the next commit (Runtime.dropCommit); that one does
+  // not break the source.
   private commitSeq = 0
   private readonly commitDropped = (seq: number, error: unknown): void => {
     if (seq !== this.commitSeq) return // not the commit this source settled in (a queued write's, or one before its turn)

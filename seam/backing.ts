@@ -44,12 +44,16 @@ export interface RowBacking {
 // applied (or one again per row changed), end. Never from inside a data call.
 // Every begin is closed, on every path, by end or by abort (B2). end may
 // throw clause 4's AggregateError when a view or a sink threw: the commit
-// has then completed, and the source stays usable. The source breaks on a
-// broken promise (B2 to B6), an abort, a backing call that throws (bind
-// aside: size, find, read, numOf, keyOf, pass, listen), a row or change
-// record whose bytes are not a value, or a take whose commit unwinds
-// (data's own commit work, or a backing's fault met as the commit
-// settles; end then throws the fault): from then on every read, take,
+// has then completed, and the source stays usable — unless the
+// AggregateError holds the source's own fault: then the source is broken.
+// The source breaks on a broken promise (B2 to B6), an abort, a backing
+// call that throws (bind aside: size, find, read, numOf, keyOf, pass,
+// listen), a row or change record whose bytes are not a value, or a take
+// whose commit unwinds (data's own commit work; end then throws its
+// error). A backing's fault never unwinds a commit: met as the take's
+// commit runs, the commit completes for every other source, none of this
+// source's views and sinks is told any of the take, and end throws the
+// AggregateError holding the fault, once. From then on every read, take,
 // view and sink made on it throws (BACKING.md section 4).
 export interface Teller {
   begin(bytes: Uint8Array): void // a take starts; the offsets below are into `bytes`

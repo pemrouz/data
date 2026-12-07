@@ -106,7 +106,11 @@ function reserved(name: string): boolean {
 function readAt(state: HandleState): unknown {
   if (state.path.length === 0) {
     const n = state.node
-    if (n.kind === 'scalar') return (n as any).value()
+    if (n.kind === 'scalar') {
+      // a scalar a backed source's fault spoiled is not read (BACKING.md section 4)
+      if (n.spoiledBy !== null) n.spoiledBy.assertUsable()
+      return (n as any).value()
+    }
     if (!n.noArrival) return materialize(n.snapshot(), n.currentOrder())
     // a numbered node's read has text keys, and a node with no arrival
     // order gives its keys in one order (BACKING.md section 5); a backed
