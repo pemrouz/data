@@ -64,12 +64,6 @@ export function backedOf(n: DataNode<any>): RowDomain | null {
 
 let nextNodeId = 1
 
-// The id the NEXT node will take: a watermark — every node built after this
-// read has an id >= it (Runtime.disposeSince undoes a construction that threw).
-export function nextNodeIdMark(): number {
-  return nextNodeId
-}
-
 const NO_UPS: readonly DataNode<any>[] = Object.freeze([])
 
 // The nodes made while makeAll() runs, in the order made; null when no such

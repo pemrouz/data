@@ -588,6 +588,40 @@ test('a view whose making throws after it is linked leaves nothing behind: no ch
   assert.deepStrictEqual(d.filter((r: any) => r.n > 0)[value], { a: { n: 1 }, b: { n: 2 } })
 })
 
+test('a reactive view whose making throws after its hidden nodes are made leaves nothing behind: no node, no subscription on its argument, and a backed source is told it left; the error thrown is the function\'s own', () => {
+  // az(fn, n) with a reactive n makes a hidden param source before the
+  // ordered node, whose first state runs the comparator: it throws on the
+  // null row. Every node the call made is disposed, the hidden one too.
+  // The ordered node threw in its constructor before it held its param
+  // source, so its own dispose() throws: the clean-up finishes it with the
+  // base dispose and throws the comparator's error, not that one.
+  const rt = new Runtime()
+  const d = $({ a: { n: 1 }, b: null, c: { n: 3 } }, { runtime: rt })
+  const arg = $({ k: 2 }, { runtime: rt })
+  const ops = (): string[] => rt.graph().map((g) => g.op)
+  const cmpErr = new Error('the comparator threw')
+  const cmp = (x: any, y: any) => {
+    if (x === null || y === null) throw cmpErr
+    return x.n - y.n
+  }
+  for (const name of ['az', 'za'] as const) {
+    assert.throws(() => d[name](cmp, arg.get('k')), (e: unknown) => e === cmpErr, name)
+    assert.deepStrictEqual(ops(), ['source', 'source'], `${name}: a node was left`)
+    assert.strictEqual(d[node].children.length, 0, `${name}: the source kept a child`)
+    assert.strictEqual(arg[node].effects.length, 0, `${name}: the argument kept a subscription`)
+  }
+  // over a backed source: it came, whole-row, and left again at once
+  const b = new RefBacking({ rows: { a: { n: 1, price: 2 }, z: null } })
+  const h = backed(b, { runtime: rt })
+  const s = h.sum('price')
+  const before = b.listens.length
+  assert.throws(() => h.az(cmp, arg.get('k')), (e: unknown) => e === cmpErr)
+  assert.deepStrictEqual(b.listens.slice(before), [{ on: true, fields: null }, { on: true, fields: ['price'] }])
+  assert.strictEqual(h[node].children.length, 1)
+  assert.strictEqual(arg[node].effects.length, 0)
+  s.dispose()
+})
+
 test('data 5: a view over a backed source whose making throws leaves its listening as it was; listen(false) comes when the last listener leaves', () => {
   const on = (fields: readonly string[] | null) => ({ on: true, fields })
   const OFF = { on: false, fields: null }
