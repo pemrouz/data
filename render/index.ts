@@ -1108,6 +1108,10 @@ export class MirrorNode<T> extends DataNode<T> {
   // emitted as a REAL commit: it consolidates with data writes in the same
   // batch(), gets a seq, and inherits re-entrancy handling for free.
   set(next: any): void {
+    // A disposed mirror reads nothing more: linking it again would make it
+    // a child that no one can dispose (and a backed source would listen
+    // for it for good).
+    if (this.disposed) throw new Error('data: mirror.set() on a disposed mirror — make a new mirror')
     const nextNode = nodeOf(next) as DataNode<T>
     const cur = this.parents[0]
     if (nextNode === cur) return

@@ -153,6 +153,16 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
   return current() as T
 }
 
+// A reactive argument on another runtime is refused before anything is
+// made: a node made first would be linked to its parent, and stay there.
+function sameRuntime(src: DataNode<any>, ra: ReactiveArg): void {
+  const n = ra.node
+  if (n !== null && n.runtime !== src.runtime)
+    throw new Error(
+      `data: reactive arg (node #${n.id}) belongs to a different runtime than the operator it parameterizes`,
+    )
+}
+
 // ── shared internals ─────────────────────────────────────────────────────────
 
 // Split this commit's ingested inputs into (data-parent batch, param batch).
@@ -333,6 +343,7 @@ export class CompareRNode<T> extends FilterNode<T> {
 
 export function compareR<T>(src: DataNode<T>, op: CmpOp, col: string, threshold: unknown): CompareRNode<T> {
   const ra = reactiveArg(threshold)
+  sameRuntime(src, ra)
   const t0 = ra.current()
   const paramSrc = new SourceNode<unknown>(src.runtime, { [PKEY]: t0 }, `param:${op}`)
   const node = new CompareRNode<T>(src.runtime, src, paramSrc, op, col, t0)
@@ -430,6 +441,7 @@ export function orderedR<T>(
   name: OrderedName = 'az',
 ): OrderedRNode<T> {
   const ra = reactiveArg(n)
+  sameRuntime(src, ra)
   const n0 = ra.current()
   const paramSrc = new SourceNode<unknown>(src.runtime, { [PKEY]: n0 }, `param:${name}`)
   const node = new OrderedRNode<T>(src.runtime, src, paramSrc, name, cmpFor<T>(name, by), normN(n0))
@@ -568,6 +580,7 @@ export class AvgRNode<T> extends AvgNode<T> {
 
 export function sumR<T>(src: DataNode<T>, col: unknown): SumRNode<T> {
   const ra = reactiveArg(col)
+  sameRuntime(src, ra)
   const c0 = normCol(ra.current())
   const paramSrc = new SourceNode<unknown>(src.runtime, { [PKEY]: ra.current() }, 'param:sum')
   const node = new SumRNode<T>(src.runtime, src, paramSrc, c0)
@@ -580,6 +593,7 @@ export function sumR<T>(src: DataNode<T>, col: unknown): SumRNode<T> {
 
 export function avgR<T>(src: DataNode<T>, col: unknown): AvgRNode<T> {
   const ra = reactiveArg(col)
+  sameRuntime(src, ra)
   const c0 = normCol(ra.current())
   const paramSrc = new SourceNode<unknown>(src.runtime, { [PKEY]: ra.current() }, 'param:avg')
   const node = new AvgRNode<T>(src.runtime, src, paramSrc, c0)
@@ -713,6 +727,7 @@ export class MinRNode<T> extends MinNode<T> {
 
 export function maxR<T>(src: DataNode<T>, col: unknown): MaxRNode<T> {
   const ra = reactiveArg(col)
+  sameRuntime(src, ra)
   const paramSrc = new SourceNode<unknown>(src.runtime, { [PKEY]: ra.current() }, 'param:max')
   const node = new MaxRNode<T>(src.runtime, src, paramSrc, normCol(ra.current()))
   if (ra.isReactive) {
@@ -724,6 +739,7 @@ export function maxR<T>(src: DataNode<T>, col: unknown): MaxRNode<T> {
 
 export function minR<T>(src: DataNode<T>, col: unknown): MinRNode<T> {
   const ra = reactiveArg(col)
+  sameRuntime(src, ra)
   const paramSrc = new SourceNode<unknown>(src.runtime, { [PKEY]: ra.current() }, 'param:min')
   const node = new MinRNode<T>(src.runtime, src, paramSrc, normCol(ra.current()))
   if (ra.isReactive) {
@@ -750,6 +766,7 @@ const normBounds = (b: unknown): readonly [number?, number?] =>
 
 export function betweenR<T>(src: DataNode<T>, col: string, arg: unknown): BetweenNode<T> {
   const ra = reactiveArg(arg)
+  sameRuntime(src, ra)
   const node = between(src, col, normBounds(ra.current()))
   bindParam(node, arg, (b: unknown) => node.setBounds(normBounds(b)))
   return node

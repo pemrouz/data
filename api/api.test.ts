@@ -4,8 +4,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, value, node, batch, lane, ingest, HOT, versionOf, runtime, Runtime } from './index.ts'
+import { $, value, node, batch, lane, ingest, HOT, versionOf, runtime, Runtime, backed } from './index.ts'
 import { conform } from '../conformance/harness.ts'
+import { RefBacking } from '../conformance/backing-ref.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -510,4 +511,94 @@ test('data 5: $(value, { runtime }) refuses anything but a Runtime; a view over 
   const e = $({ a: { val: 1 } }, { runtime: rt })
   const f = $({ b: { val: 2 } }, { runtime: rt })
   assert.deepStrictEqual(e.union(f)[value], { a: { val: 1 }, b: { val: 2 } })
+})
+
+// A view is linked to its parents before its first state is built; a view
+// whose making throws there must leave nothing behind (data 4 left the
+// half-made node in its parent's children for good).
+test('a view whose making throws after it is linked leaves nothing behind: no child, no node, no subscription', () => {
+  const rt = new Runtime()
+  const d = $({ a: { n: 1 }, b: null }, { runtime: rt })
+  const kids = (): number => d[node].children.length
+  const live = (): number => rt.graph().length
+  const makers: [string, () => unknown][] = [
+    ['filter', () => d.filter((r: any) => r.n > 0)],
+    ['map', () => d.map((r: any) => r.n)],
+    ['group', () => d.group((r: any) => r.n)],
+    ['length(fn)', () => d.length((r: any) => r.n)],
+    ['reduce', () => d.reduce((acc: number, r: any) => acc + r.n, 0)],
+    ['az(fn)', () => d.az((x: any, y: any) => x.n - y.n)],
+    ['some(fn)', () => d.some((r: any) => r.n > 0)],
+  ]
+  for (const [name, make] of makers) {
+    assert.throws(make, TypeError, name)
+    assert.strictEqual(kids(), 0, `${name}: the source kept a child`)
+    assert.strictEqual(live(), 1, `${name}: a node was left`)
+  }
+  // a reactive argument on another runtime is refused before anything is made
+  const other = $({ t: 1, c: 'n', w: [0, 2] })
+  const refused: [string, () => unknown][] = [
+    ['gt', () => d.gt('n', other.get('t'))],
+    ['az', () => d.az('n', other.get('t'))],
+    ['sum', () => d.sum(other.get('c'))],
+    ['max', () => d.max(other.get('c'))],
+    ['between', () => d.between('n', other.get('w'))],
+  ]
+  for (const [name, make] of refused) {
+    assert.throws(make, /belongs to a different runtime/, name)
+    assert.strictEqual(kids(), 0, `${name}: the source kept a child`)
+    assert.strictEqual(live(), 1, `${name}: a node was left`)
+  }
+  assert.strictEqual(other[node].effects.length, 0, 'the argument kept a subscription')
+  // a disposed mirror: set() throws and links nothing
+  const f = d.filter((r: any) => r !== null)
+  const m = f.mirror()
+  m.dispose()
+  assert.deepStrictEqual([kids(), f[node].children.length], [1, 0])
+  assert.throws(() => m.set(d), /mirror\.set\(\) on a disposed mirror/)
+  assert.throws(() => m[node].set(f), /mirror\.set\(\) on a disposed mirror/)
+  assert.deepStrictEqual([kids(), f[node].children.length], [1, 0])
+  // and the source goes on: a view made now is right
+  d.get('b').update({ n: 2 })
+  assert.deepStrictEqual(d.filter((r: any) => r.n > 0)[value], { a: { n: 1 }, b: { n: 2 } })
+})
+
+test('data 5: a view over a backed source whose making throws leaves its listening as it was; listen(false) comes when the last listener leaves', () => {
+  const on = (fields: readonly string[] | null) => ({ on: true, fields })
+  const OFF = { on: false, fields: null }
+  const b = new RefBacking({ rows: { a: { n: 1, price: 2 }, z: null } })
+  const h = backed(b)
+  const s = h.sum('price')
+  assert.deepStrictEqual(b.listens, [on(['price'])])
+  const makers: [string, () => unknown][] = [
+    ['filter', () => h.filter((r: any) => r.n > 0)],
+    ['map', () => h.map((r: any) => r.n)],
+    ['group', () => h.group((r: any) => r.n)],
+    ['reduce', () => h.reduce((acc: number, r: any) => acc + r.n, 0)],
+    ['az(fn)', () => h.az((x: any, y: any) => x.n - y.n)],
+  ]
+  for (const [name, make] of makers) {
+    const before = b.listens.length
+    assert.throws(make, TypeError, name)
+    // it came, whole-row, and left again at once: the fields are the sum's
+    assert.deepStrictEqual(b.listens.slice(before), [on(null), on(['price'])], name)
+    assert.strictEqual(h[node].children.length, 1, `${name}: the source kept a child`)
+  }
+  s.dispose()
+  assert.deepStrictEqual(b.listens.at(-1), OFF, 'the last listener left, and the source still listened')
+  assert.strictEqual(b.listening.asked, false)
+  // a reactive argument on another runtime: refused before anything is made, so no call
+  const b2 = new RefBacking({ rows: { a: { price: 1 } } })
+  const X = backed(b2, { runtime: new Runtime() })
+  assert.throws(() => X.sum($({ c: 'price' }).get('c')), /belongs to a different runtime/)
+  assert.throws(() => X.max($({ c: 'price' }).get('c')), /belongs to a different runtime/)
+  assert.deepStrictEqual(b2.listens, [])
+  assert.strictEqual(X[node].children.length, 0)
+  // a disposed mirror moved back: refused, no call
+  const m = h.mirror()
+  m.dispose()
+  const calls = b.listens.length
+  assert.throws(() => m.set(h), /mirror\.set\(\) on a disposed mirror/)
+  assert.strictEqual(b.listens.length, calls)
+  assert.deepStrictEqual(b.listens.slice(-2), [on(null), OFF])
 })

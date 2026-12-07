@@ -66,6 +66,40 @@ let nextNodeId = 1
 
 const NO_UPS: readonly DataNode<any>[] = Object.freeze([])
 
+// The nodes made while makeAll() runs, in the order made; null when no such
+// call runs. A node is linked to its parents (and a backed source told it
+// came) in DataNode's constructor, before the operator's own constructor
+// builds its first state; when that throws (a user function on a row, a
+// reactive argument refused), the half-made node would stay in its
+// parents' children for good, and a backed source would listen for it.
+let making: DataNode<any>[] | null = null
+
+// Run make(), which makes nodes (the api's operator calls); if it throws,
+// dispose every node it made, the last made first, and throw its error. A
+// node whose own constructor threw may not finish its dispose: the base
+// one finishes it. A call inside another one hands its nodes to the outer.
+export function makeAll<R>(make: () => R): R {
+  const outer = making
+  const mine: DataNode<any>[] = []
+  making = mine
+  try {
+    return make()
+  } catch (e) {
+    for (let i = mine.length - 1; i >= 0; i--) {
+      const n = mine[i]
+      try {
+        n.dispose()
+      } catch {
+        DataNode.prototype.dispose.call(n)
+      }
+    }
+    throw e
+  } finally {
+    making = outer
+    if (outer !== null) for (let i = 0; i < mine.length; i++) outer.push(mine[i])
+  }
+}
+
 // The views with no arrival order a node over these parents reads from
 // (DataNode.ups): each such parent, then the ones it reads from, each once.
 // A parent with an arrival order adds nothing, nor do the views above it.
@@ -183,6 +217,7 @@ export abstract class DataNode<Out> {
       this.domain = parents[0].domain
       this.noArrival = parents[0].noArrival
     }
+    if (making !== null) making.push(this) // linked next: see makeAll
     let h = 0
     for (const p of parents) {
       if (p.height + 1 > h) h = p.height + 1
