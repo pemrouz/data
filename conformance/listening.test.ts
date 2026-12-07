@@ -8,18 +8,24 @@
 //
 // - Counted calls: the reference backing logs every listen() call, and each
 //   test states the whole list it must see, through every way a listener
-//   comes and goes.
+//   comes and goes: every effect form (the DOM's text and attribute
+//   bindings and connectRecords among them) and tap, a dedup hit, a scope's
+//   end (a scope of nodes only too), a mirror, a mid-batch attach.
 // - The seeded run, as C4 runs: two reference backings with two numberings
 //   (places freed and given again in half the runs) and a plain source get
 //   the same writes in the same takes. Between takes, views and
 //   subscriptions are made and disposed at random; inside takes,
 //   subscriptions attach (clause 7 defers them to the take's commit) and
-//   views and subscriptions are disposed. Listening goes off and on, the
-//   fields go from a list to the whole row and back, and B5's read-again
-//   takes come with rows. After every take: A and B exactly (every live
-//   output's reads and streams), A against the plain source as sets, every
-//   subscription's consumer holding what its view reads, and the listen()
-//   calls exactly what the live listeners call for.
+//   views and subscriptions are disposed. Now and then a second of a kind
+//   is made: a field aggregate's is a dedup hit (no node; the dispose of
+//   either disposes both), an effect's a second effect. Listening goes off
+//   and on, the fields go from a list to the whole row and back, and B5's
+//   read-again takes come with rows; half the runs overflow (read-again
+//   items beside notices, in lean takes too), and a take made while nothing
+//   listens is told in each of B7's three ways. After every take: A and B
+//   exactly (every live output's reads and streams), A against the plain
+//   source as sets, every subscription's consumer holding what its view
+//   reads, and the listen() calls exactly what the live listeners call for.
 // - Counted rows: a hook in the decoder counts each row made, by its number
 //   of fields, and the backing counts every call. While nothing listens a
 //   take makes no row and calls nothing; while only field aggregates
@@ -29,7 +35,12 @@
 
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert'
-import { $, backed, batch, node, value, wireSink, Runtime } from '../api/index.ts'
+import { installMockDom } from '../render/mock-dom.ts'
+
+const dom = installMockDom() // before any render() call
+
+import { $, backed, batch, node, value, wireSink, Runtime, render, el, text, bind } from '../api/index.ts'
+import { connectRecords } from '../compat/v2-records.ts'
 import type { RowBacking, Teller } from '../seam/backing.ts'
 import { Scope, runInScope } from '../kernel/scope.ts'
 import { countMade } from '../seam/value.ts'
@@ -151,7 +162,8 @@ test('C6: nothing listens at bind; a view is the first listener, its dispose the
   listens(b, [ON(null), OFF, ON(null), OFF])
 })
 
-test('C6: every effect form on the source listens to the whole row, from its attach to its dispose', () => {
+test('C6: every effect form on the source, and tap, listens to the whole row, from its attach to its dispose', () => {
+  const host = (): any => dom.document.createElement('div')
   const forms: [string, (h: any) => { dispose(): void }][] = [
     ['sink', (h) => h.sink({ apply: () => {} })],
     ['sink with init', (h) => h.sink({ init: () => {}, apply: () => {} })],
@@ -161,6 +173,11 @@ test('C6: every effect form on the source listens to the whole row, from its att
     ['a path subscription', (h) => h.a.connect([])],
     ['a path subscription, connect(obj, prop)', (h) => h.a.connect({}, 'v')],
     ['wireSink', (h) => wireSink(h, () => {})],
+    ['connectRecords (the v2-record profile)', (h) => connectRecords(h[node], [])],
+    ['a DOM text binding on a path', (h) => render(host(), el('p', null, text(h.a.get('price'))))],
+    ['a DOM attribute binding', (h) => render(host(), el('p', { title: bind(h.a, (v: any) => String(v?.qty)) }))],
+    // a view, not an effect, but it runs the user's code on every row
+    ['tap', (h) => h.tap(() => {})],
   ]
   for (const [name, make] of forms) {
     const b = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
@@ -403,6 +420,22 @@ test('C6: a mid-batch attach inside a take tells the backing at the take\'s comm
 })
 
 test('C6: a scope\'s end is each of its listeners\' leave; a node or an effect made in a scope that has ended makes no call', () => {
+  // a scope of nodes only, and one whose last member is a node: its end
+  // tells each node's leave, the last one's too
+  for (const [name, members, made, ended] of [
+    ['a view, then a field aggregate', (h: any) => (h.filter(() => true), h.sum('price')), [ON(null)], [ON(['price']), OFF]],
+    ['two field aggregates', (h: any) => (h.sum('price'), h.max('qty')), [ON(['price']), ON(['price', 'qty'])], [ON(['qty']), OFF]],
+    ['an effect, then a field aggregate', (h: any) => (h.sink({ apply: () => {} }), h.sum('price')), [ON(null)], [ON(['price']), OFF]],
+  ] as const) {
+    const b0 = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
+    const h0 = backed(b0)
+    const sc0 = new Scope(null)
+    runInScope(sc0, () => members(h0))
+    listens(b0, [...made], `${name}: made`)
+    sc0.dispose()
+    listens(b0, [...made, ...ended], `${name}: the scope's end`)
+  }
+
   const b = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
   const h = backed(b)
   const sc = new Scope(null)
@@ -984,13 +1017,15 @@ function side(name: Side['name'], init: Record<string, unknown>, seed: number): 
   // places to new keys (B6); B tells a take's rows in number order; half
   // the runs overflow (every first, second or third take with rows tells
   // some rows as read-again items beside notices for the others, B5), with
-  // places given again and without
+  // places given again and without; a take made while nothing listens is
+  // told in each of B7's three ways, by seed
   const ref = new RefBacking({
     rows: structuredClone(init),
     numbering: name === 'A' ? { seed: seed * 2 + 1 } : seed % 3 === 0 ? 'arrival' : { seed: seed * 2 + 2 },
     reuse: seed % 2 === 1,
     tell: name === 'B' ? 'number' : 'change',
     overflow: overflowOf(seed),
+    lean: leanOf(seed),
   })
   const t = tapped(ref)
   const X = backed(t.backing, { runtime: new Runtime() })
@@ -1012,6 +1047,9 @@ function side(name: Side['name'], init: Record<string, unknown>, seed: number): 
 // The seeded run's overflow, by seed: half the runs, with places given
 // again (seed % 4 is 1) and without (2).
 const overflowOf = (seed: number): number => (seed % 4 === 1 || seed % 4 === 2 ? 1 + (seed % 3) : 0)
+// The seeded run's lean mode, by seed: each of the three with each overflow.
+const LEAN = ['told', 'unnamed', 'silent'] as const
+const leanOf = (seed: number): (typeof LEAN)[number] => LEAN[(seed >> 2) % 3]
 
 // What the live listeners call for: off with none; else the union of
 // their fields, or the whole row if one reads it.
@@ -1029,7 +1067,8 @@ function wantOf(active: Iterable<Kind>): Asked {
 const sameAsked = (a: Asked, b: Asked): boolean => J(a) === J(b)
 
 test(`C6: listeners come and go between and inside takes; two numberings agree exactly, and with a plain source (${SEEDS} seeded runs of ${TAKES} takes)`, () => {
-  const tally = { again: 0, lean: 0, leanCounted: 0, listCounted: 0, listRows: 0, inTake: 0, lists: 0, wholes: 0, offs: 0, mixed: 0, leanAgain: 0 }
+  const tally = { again: 0, lean: 0, leanCounted: 0, listCounted: 0, listRows: 0, inTake: 0, lists: 0, wholes: 0, offs: 0, mixed: 0, leanAgain: 0, dedup: 0, twoEffects: 0 }
+  const leanBy = { told: 0, unnamed: 0, silent: 0 } // lean takes with rows, by B7's mode
   for (let seed = 1; seed <= SEEDS; seed++) {
     const r = new Rand(seed * 6151 + 7)
     const init: Record<string, unknown> = {}
@@ -1059,30 +1098,46 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
       l.dispose()
     }
     const where = (i: number): string => `seed ${seed}, take ${i}`
+    // the ids that leave with id: a second field aggregate of one kind is a
+    // dedup hit, the same node, so the dispose of either disposes both
+    const leaving = (id: number): number[] => {
+      const k = active.get(id) as Kind
+      return k.fields === null ? [id] : [...active.keys()].filter((j) => active.get(j) === k)
+    }
+    const held = (k: Kind): number => [...active.values()].filter((x) => x === k).length
 
     for (let i = 1; i <= TAKES; i++) {
       // between takes: some leave (now and then all of them), some come
       // (now and then only field aggregates)
       const all = r.chance(0.15)
       for (const id of [...active.keys()]) {
+        if (!active.has(id)) continue // left with a dedup hit's twin
         if (!all && !r.chance(0.25)) continue
-        active.delete(id)
-        for (const s of sides) drop(id, s)
+        for (const j of leaving(id)) {
+          active.delete(j)
+          for (const s of sides) drop(j, s)
+        }
         note()
         for (const s of backedSides) listens(s.ref as RefBacking, expected, `${where(i)}: a leave between takes, side ${s.name}`)
       }
       const comes = r.int(3)
       const fieldsOnly = r.chance(0.5)
       for (let c = 0; c < comes; c++) {
-        const free = KINDS.filter((k) => ![...active.values()].includes(k) && (!fieldsOnly || k.fields !== null))
-        if (free.length === 0) break
+        // now and then a second of a kind held once: for a field aggregate a
+        // dedup hit (no node), for an effect a second effect
+        const twice = r.chance(0.2)
+        const free = KINDS.filter((k) => held(k) === (twice ? 1 : 0) && (!fieldsOnly || k.fields !== null))
+        if (free.length === 0) continue
         const kind = r.pick(free)
         const id = nextId++
         active.set(id, kind)
         for (const s of sides) {
+          const children = s.X[node].children.length
           make(id, kind, s)
           ;(s.lives.get(id) as Live).after()
+          if (twice && kind.fields !== null) assert.strictEqual(s.X[node].children.length, children, `${where(i)}: a second ${kind.name} made a node, side ${s.name}`)
         }
+        if (twice) tally[kind.fields !== null ? 'dedup' : 'twoEffects']++
         note()
         for (const s of backedSides) listens(s.ref as RefBacking, expected, `${where(i)}: ${kind.name} came between takes, side ${s.name}`)
       }
@@ -1090,15 +1145,17 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
       // the take's writes, and what is done from inside it: a leave (at
       // once) and an effect attached on the source (at the commit)
       const ws = writes(r, model)
-      const leave = active.size > 0 && r.chance(0.4) ? r.pick([...active.keys()]) : null
-      const freeIn = KINDS.filter((k) => k.inTake && ![...active.values()].includes(k))
+      const leave = active.size > 0 && r.chance(0.4) ? leaving(r.pick([...active.keys()])) : null
+      // an effect on the source, a second of its kind now and then
+      const freeIn = KINDS.filter((k) => k.inTake && held(k) < 2)
       const attach = freeIn.length > 0 && r.chance(0.4) ? r.pick(freeIn) : null
       const attachId = attach === null ? -1 : nextId++
       // the calls they make: the leave at once, the attach at the commit
       if (leave !== null) {
-        active.delete(leave)
+        for (const j of leave) active.delete(j)
         note()
       }
+      if (attach !== null && held(attach) === 1) tally.twoEffects++ // a second of its kind
       const mid = expected.slice()
       if (attach !== null) {
         active.set(attachId, attach)
@@ -1108,7 +1165,7 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
       // commit), or after a take that told nothing (an empty window: the
       // attach is at once)
       const inside = (s: Side, inTake: boolean): void => {
-        if (leave !== null) drop(leave, s)
+        if (leave !== null) for (const j of leave) drop(j, s)
         if (attach !== null) make(attachId, attach, s)
         if (s.ref !== null) listens(s.ref, inTake ? mid : expected, `${where(i)}: ${inTake ? 'inside the take' : 'after an empty take'}, side ${s.name}`)
       }
@@ -1151,7 +1208,10 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
       }
       assert.strictEqual(kind === 'lean', !before.on && ws.length > 0, `${where(i)}: a take is lean exactly when it began with nothing listening`)
       if (kind === 'again') tally.again++
-      if (kind === 'lean') tally.lean++
+      if (kind === 'lean') {
+        tally.lean++
+        leanBy[leanOf(seed)]++
+      }
       // P: the same writes in one batch, the same actions inside it
       batch(() => {
         for (const w of ws) P.write(w)
@@ -1188,4 +1248,6 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
   assert.ok(tally.inTake >= SEEDS * 5, `takes with a leave or an attach inside: ${tally.inTake}`)
   assert.ok(tally.lists >= SEEDS && tally.wholes >= SEEDS && tally.offs >= SEEDS, `listen calls: ${J(tally)}`)
   assert.ok(tally.mixed >= 60 && tally.leanAgain >= 10, `overflowing takes, told in full and lean: ${J(tally)}`)
+  assert.ok(tally.dedup >= SEEDS && tally.twoEffects >= SEEDS, `two of a kind held: ${J(tally)}`)
+  for (const m of LEAN) assert.ok(leanBy[m] >= SEEDS / 2, `lean takes with rows, told '${m}': ${J(leanBy)}`)
 })
