@@ -197,10 +197,22 @@ function birthOf(p: DataNode<any>, shared: Map<DataNode<any>, unknown>): Birth {
 // into at most SAME_STEPS of them for one row or value; past either, two
 // values that differ by Object.is count as changed, which gives an update
 // (legal, and what a node made in a batch was given before this compare
-// came). It never overflows the stack, and its work is bounded.
+// came). It never overflows the stack, and its work is bounded. Once one
+// compare has gone into SAME_MEMO of them, it remembers each pair of
+// objects that finished comparing the same, and a pair met again is the
+// same at once, so a row whose objects are reached by many paths costs in
+// proportion to its objects, not its paths (a pair still being compared,
+// met again through a cycle, is walked again, to the depth bound). A row
+// below SAME_MEMO allocates nothing.
 const SAME_DEPTH = 64
 const SAME_STEPS = 10_000
+const SAME_MEMO = 1_000
 let sameSteps = 0
+// the pairs that finished comparing the same once SAME_MEMO steps were
+// taken, by identity (no user code runs): a's first b, and its others;
+// null below SAME_MEMO and between compares
+let samePairs: Map<object, object> | null = null
+let sameMore: Map<object, Set<object>> | null = null
 
 function sameContent(a: unknown, b: unknown): boolean {
   sameSteps = SAME_STEPS
@@ -211,13 +223,31 @@ function sameContent(a: unknown, b: unknown): boolean {
     // no user function was called, data chose to read the value, so the
     // error is not kept; the row counts as changed (an update, legal)
     return false
+  } finally {
+    samePairs = null
+    sameMore = null
   }
 }
 
 function same(a: unknown, b: unknown, depth: number): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (samePairs !== null && (samePairs.get(a) === b || sameMore?.get(a)?.has(b) === true)) return true
   if (depth === SAME_DEPTH || --sameSteps < 0) return false
+  if (!sameObject(a, b, depth)) return false
+  if (sameSteps <= SAME_STEPS - SAME_MEMO) {
+    const had = (samePairs ??= new Map()).get(a)
+    if (had === undefined) samePairs.set(a, b)
+    else if (had !== b) {
+      const more = (sameMore ??= new Map()).get(a)
+      if (more === undefined) sameMore.set(a, new Set([b]))
+      else more.add(b)
+    }
+  }
+  return true
+}
+
+function sameObject(a: object, b: object, depth: number): boolean {
   const pa = Object.getPrototypeOf(a)
   if (pa !== Object.getPrototypeOf(b)) return false
   if (ArrayBuffer.isView(a)) {

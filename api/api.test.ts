@@ -1397,6 +1397,48 @@ test('a view made inside a batch over rows that reach one object by a million pa
   assert.ok(reads < 100_000, `the compare read the shared object ${reads} times`)
 })
 
+// Past 1,000 steps the compare remembers the pairs of objects that finished
+// comparing the same, so a row whose objects are reached by many paths (a
+// DAG) costs in proportion to its objects, not its paths: an unchanged row
+// of 14 such levels (2^14 paths to its last object, past the work bound)
+// is the same, and gives no update. Before, each compare walked 10,000
+// steps of it and counted it as changed.
+test('a view made inside a batch over a map whose rows are DAGs 14 levels deep is given no update for a row whose content did not change, and one for a row written after its making', () => {
+  let reads = 0
+  const dag = (levels: number) => {
+    let x: any = {
+      get v() {
+        reads++
+        return 1
+      },
+    }
+    for (let i = 0; i < levels; i++) x = { a: x, b: x }
+    return x
+  }
+  const rt = new Runtime()
+  const s = $({ k: { n: 1 }, y: { n: 2 }, z: { n: 0 } }, { runtime: rt })
+  const m = s.map((r: KRow) => ({ n: r.n, d: dag(14) }))
+  let told = 0
+  s.filter(() => true).sink({ apply() { told++ } })
+  const recs: string[] = []
+  let v: any
+  rt.batch(() => {
+    s.get('z').set('n', 1) // a write to one row: the view made next keeps a birth
+    v = m.filter(() => true)
+    v[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => recs.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
+    s.get('y').set('n', 5) // and one after its making
+    reads = 0
+  })
+  assert.strictEqual(told, 1)
+  assert.deepStrictEqual(recs, ['update y']) // k and z did not change since the making
+  assert.strictEqual(v.rowCount(), 3)
+  // each unchanged row's compare reads the getter of both rows' last object
+  // at each path until it has taken 1,000 steps (about 1,000 reads), then
+  // remembers the pair; the work bound alone read it about 10,000 times a
+  // row, and every path would be 2 x 16,384
+  assert.ok(reads < 3_000, `the compare read the shared object ${reads} times`)
+})
+
 // The compare at the commit reads every own key of an array or a plain
 // object: a symbol, a field that is not enumerable, an array's named field,
 // and an array's holes (a hole is a key that is not there). A whole-row
