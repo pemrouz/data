@@ -2358,7 +2358,9 @@ back one at a time, turn a test red *(checked, in a scratch copy)*.
   views cut off and 1,867 excepts and intersects left live over an
   operand that went (19,154 compares of them). Mirrors three deep moved
   in batches, 3,300 seeds; over a backed source, moved from inside
-  takes, 1,000 seeds.
+  takes, 1,000 seeds. The eight sets of views made in batches ran again
+  at d327980, after the born run's model was fixed: the same counts, 0
+  failures.
 - **Tests:** 706 at 468f1a4, then 707, 709, 710, 711, 712, 713, 714, 715,
   716, 718, 718, 719, 719, 722, 722 and 723, all passing; the four type
   programs clean at every commit *(checked)*. Plants: 22 red, among them each
@@ -2380,6 +2382,22 @@ back one at a time, turn a test red *(checked, in a scratch copy)*.
   over a backed source and the missing signal; BACKING.md's sections 5
   and 6 say a cut view's reads throw over a backed source; CLAUDE.md's
   kernel row, gotchas and fero coupling.
+- **Perf:** the four gates pass every run, no ceiling widened; three runs
+  of each, turn about, 46610e4 then the tip *(measured, under the box's
+  perf lock)*: m1 ratio 1.290 to 1.976 against 1.334 to 1.662, the bare
+  write 0.656 to 1.193 µs against 0.820 to 1.101; m2 brush 0.182 to 0.254
+  ms against 0.163 to 0.172, batch 0.036 to 0.055 against 0.033 to 0.040;
+  m3 frame-16 best 0.417 to 0.441 µs against 0.483 to 0.632, so m3 ran
+  four times more, turn about: 0.418 to 0.743 against 0.452 to 0.728, the
+  two ranges one over the other; m4 B1 132.9 and 128.6 to 128.8 B a
+  record against 133.0 to 133.1 and 128.5 to 128.8, and B2 to B5 within
+  their gates in every run. born.test.ts alone: 1.8 to 2.0 s.
+- **fero's suite** (fero's main, 3e3fa799, beside d327980, the data tree
+  clean): 1,190 pass, 21 fail, 5 cancelled; `test:contract` 21/21, run
+  on its own (the version's three tests among them). The 26 names that
+  fail or are cancelled are the same 26 as at 70bf778 *(checked)*. fero's
+  helpers over views cut off below a stopped one (`stopped`, `derived`,
+  `disposeMinted`) give what they gave at 468f1a4.
 
 Left open after this round:
 
@@ -3038,3 +3056,20 @@ million rows read at fero's batch line or over it.
   gives 0 mismatches in 2,000 seeds under ten settings. Suite 706/706,
   the four type programs clean, the four perf gates green; fero's suite
   as at 70bf778 (the same 26 names fail).
+- 2026-12-07 — THE REVIEW OF DATA 4'S FAULTS LEFT OPEN, FIXED (see "data
+  5" above). Each in its own commit: a mirror moved onto a mirror that
+  turns in the same commit keeps its order until its own move; a reactive
+  view cut off as it is made links to nothing; a view made in a batch
+  below a mirror whose target is disposed later ends as one made after;
+  the copy a cut-off view keeps costs in proportion to its rows; disposing
+  a big graph costs about what it did, but for an owner's dispose of
+  thousands of read-through views over a live operand (35 to 44 ms, the
+  bar of 10 not met); a disposed source's views keep their rows when it
+  is written; a cut-off view is not handed back when asked for again; an
+  except or an intersect is cut off only with its first operand; a view
+  cut off as it is made never listens to a backed source; the panel shows
+  a row keyed `__proto__`. `SCHEDULE_VERSION` 6 promises the cut-off
+  (clauses 2b, 4 and 7). The born run follows the narrowed cut, and a test
+  checks mirrors three and four levels deep. Suite 723/723, the four type
+  programs clean, the four perf gates green; fero's suite as at 70bf778
+  (the same 26 names fail), `test:contract` 21/21.
