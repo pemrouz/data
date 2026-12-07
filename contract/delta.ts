@@ -100,7 +100,8 @@ export interface CollectionSink<T> {
 //   add     + remove  → annihilate (no delta)
 //   update  + update  → update (first prev, last row; path = common prefix or [])
 //   update  + remove  → remove (first prev)
-//   remove  + add     → update (removed prev, new row, path [])
+//   remove  + add     → update (removed prev, new row, path []); nothing
+//                       when the new row is Object.is the removed prev
 // LWW within a batch; a key that existed before the batch can never surface
 // as `add`, and a key that did not exist can never surface as `update`/`remove`.
 export type ConsolidationRule = never // marker for doc-reference only

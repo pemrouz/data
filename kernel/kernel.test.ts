@@ -1042,3 +1042,50 @@ test('runtime: a settle that throws inside a commit does not break later commits
   same(otherSeen, ['update:x=2', 'update:x=3'])
   same(mapSeen, ['update:a=30', 'update:c=60', 'update:c=70'])
 })
+
+// ── consolidation faults that data 5's check C2 found (BACKING.md C2) ────────
+
+test('batch consolidation: a remove then an add of an Object.is-equal row annihilates (no phantom update, clause 8)', () => {
+  const rt = new Runtime()
+  const shared = { region: 'north', val: 1 }
+  const src = new SourceNode<unknown>(rt, { p: 5, s: 'text', n: NaN, z: -0, o: shared, q: { v: 1 } })
+  conform(src) // the legality checker fails a phantom update on its commit
+  const batches: CommitBatch<unknown>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  rt.batch(() => {
+    src.remove('p')
+    src.write('p', [], 5)
+    src.remove('s')
+    src.write('s', [], 'text')
+    src.remove('n')
+    src.write('n', [], NaN)
+    src.remove('o')
+    src.write('o', [], shared) // the same object back
+  })
+  same(batches.length, 0) // nothing changed: no commit at all
+  // not Object.is: still an update with the row before (+0 is not -0; an
+  // equal but new object is a new row)
+  rt.batch(() => {
+    src.remove('z')
+    src.write('z', [], 0)
+    src.remove('q')
+    src.write('q', [], { v: 1 })
+    src.remove('p')
+    src.write('p', [], 5)
+  })
+  same(batches.length, 1)
+  same(batches[0].rows.map((d) => `${d.op}:${String(d.key)}`).sort(), ['update:q', 'update:z'])
+
+  // an array-born source: the row annihilates, the position change stays
+  const arr = new SourceNode<number>(rt, [7, 8])
+  conform(arr)
+  const ab: CommitBatch<number>[] = []
+  arr.connect({ wantsOrder: true, origin: null, apply: (b) => ab.push(b) })
+  rt.batch(() => {
+    arr.remove(0)
+    arr.write(0, [], 7) // back at the end
+  })
+  same(ab.length, 1)
+  same(ab[0].rows, [])
+  same(ab[0].order, [{ op: 'orderMove', key: 1, index: 0, from: 1 }])
+})

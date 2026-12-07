@@ -629,8 +629,13 @@ export class SourceNode<T> extends DataNode<T> {
     if (prior === undefined) {
       this.pending.set(key, { op: 'add', key, row })
     } else if (prior.op === 'remove') {
-      // remove + add within one batch = update (the key was live pre-batch)
-      this.pending.set(key, { op: 'update', key, row, prev: prior.prev, path: [] })
+      // remove + add within one batch = update (the key was live pre-batch),
+      // or nothing when the row added back is the row removed (Object.is):
+      // an update whose row is its row before is a phantom (clause 8). The
+      // order channel is apart from this: a position that changed still
+      // gives its orderMove at settle.
+      if (Object.is(prior.prev, row)) this.pending.delete(key)
+      else this.pending.set(key, { op: 'update', key, row, prev: prior.prev, path: [] })
     } else {
       throw new Error(`data: add for already-live key ${String(key)}`)
     }
