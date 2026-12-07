@@ -144,8 +144,9 @@ test('numbered: the key cache reads a row number\'s key from the backing at most
     for (const v of views) void v[value]
   }
   assert.strictEqual(b.calls.keyOf, 0, 'rows the cache holds are never read again')
-  // a new row: one keyOf, at its notice (a row that was not there drops its
-  // number's entry first); then none however often it is read or changed
+  // a new row: one keyOf, at the end of the take that adds it (a row that
+  // was not there drops its number's entry first); then none however often
+  // it is read or changed
   b.set('d', { n: 4 })
   b.take()
   const d = b.numOf('d')

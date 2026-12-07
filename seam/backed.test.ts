@@ -587,6 +587,56 @@ test('backed: a row number given to another key after its remove was told shows 
   assert.deepStrictEqual(h[value], { y: { v: 2 }, w: { v: 3 }, z: { v: 5 }, x: { v: 6 } })
 })
 
+// A backing that answers keyOf only for a number that held a row in a take
+// it told data (B6 promises a key only while data may hold the number).
+class OnlyHeldKeys extends RefBacking {
+  asked: number[] = []
+  keyOf(num: RowNumber): string | undefined {
+    this.asked.push(num)
+    const taken = (this as unknown as { taken: (Uint8Array | null | undefined)[] }).taken
+    if (taken[num] != null) this.held.add(num)
+    return this.held.has(num) ? super.keyOf(num) : undefined
+  }
+  held = new Set<number>()
+}
+
+test('backed: a key is read only for a row the take makes a delta for; a number data never held is never asked (B6)', () => {
+  const b = new OnlyHeldKeys({ rows: { a: { n: 1 } } })
+  const h = backed(b)
+  void h[value] // data holds a (a pass gives its key)
+  const seen = record(h)
+  // the take that turns listening on reads again a row the window made and
+  // took out: no row before, none now, no delta
+  b.set('tmp', { n: 2 })
+  b.remove('tmp')
+  b.take()
+  const tmp = b.numOf('tmp')
+  // while data listens: a row made and taken out in one take, beside one kept
+  b.set('tmp2', { n: 3 })
+  b.remove('tmp2')
+  b.set('c', { n: 4 })
+  b.take()
+  const tmp2 = b.numOf('tmp2')
+  assert.strictEqual(h[node].broken, false)
+  assert.ok(!b.asked.includes(tmp) && !b.asked.includes(tmp2), `asked for ${b.asked.join()}`)
+  assert.deepStrictEqual(seen.batches, [[{ op: 'add', key: 'c', row: { n: 4 } }]])
+  assert.deepStrictEqual(h[value], { a: { n: 1 }, c: { n: 4 } })
+  // B6 is still checked when a key is read: a delta's row with no key
+  // breaks the source at the take's end, and nothing of the take commits
+  const liar = new (class extends RefBacking {
+    keyOf(num: RowNumber): string | undefined {
+      return num === this.numOf('d') ? undefined : super.keyOf(num)
+    }
+  })({ rows: { a: 1 } })
+  const L = backed(liar)
+  liar.take()
+  const lseen = record(L)
+  liar.set('d', 2)
+  assert.throws(() => liar.take(), /broke B6.*has no key/)
+  assert.deepStrictEqual(lseen.batches, [])
+  assert.throws(() => L[value], /is broken, since: .*B6/)
+})
+
 // ── broken promises, told by hand ────────────────────────────────────────────
 
 // A backing that keeps the Teller and answers reads from a fixed table.
@@ -677,9 +727,12 @@ test('backed: a broken promise throws, names it, breaks the source, and leaves t
       t.begin(bytes)
       t.notice(BEFORE | SAME, num.a, 1, -1, 0, 0, 0)
     }],
+    // B6: the key of a row the take makes a delta for is read at its end,
+    // before the commit
     [/broke B6.*row number 7 has no key/, ({ t, bytes, at }) => {
       t.begin(bytes)
       t.notice(BEFORE, 7 as RowNumber, 1, at.a[0], at.a[1], 0, 0)
+      t.end()
     }],
     [/broke B5.*more than once/, ({ t, bytes, num }) => {
       t.begin(bytes)
