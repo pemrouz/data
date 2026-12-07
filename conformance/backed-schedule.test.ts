@@ -33,7 +33,9 @@ import { RefBacking } from './backing-ref.ts'
 import { conform, conformScalar } from './harness.ts'
 
 // A reference backing bound to a backed source, with `hook` run (once)
-// after the next notice data is told. Its first take turns listening on.
+// after the next notice data is told. conform()'s sink is the first
+// listener; the empty take after it turns listening on (B5), so the tests'
+// takes are told in full from their first.
 function hooked(rows: Record<string, unknown> = {}): { ref: RefBacking; h: any; hook: { after: (() => void) | null } } {
   const ref = new RefBacking({ rows })
   const hook: { after: (() => void) | null } = { after: null }
@@ -60,8 +62,8 @@ function hooked(rows: Record<string, unknown> = {}): { ref: RefBacking; h: any; 
     listen: (on, f) => ref.listen(on, f),
   }
   const h = backed(wrapped)
-  ref.take() // the take that turns listening on (B5): nothing in its window
   conform(h[node])
+  ref.take() // the take that turns listening on (B5): nothing in its window
   return { ref, h, hook }
 }
 

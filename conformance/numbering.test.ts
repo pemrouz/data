@@ -621,7 +621,6 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     })
     const rt = new Runtime()
     X = backed(hooked(backing, hook), { runtime: rt })
-    backing.take() // the take that turns listening on (B5)
     ctl = handleFor(new SourceNode(rt, structuredClone(ctlInit)))
     other = handleFor(new SourceNode(rt, structuredClone(OTHER)))
     inBatch = (t, read) => rt.batch(() => {
@@ -667,6 +666,9 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
   subs.push(recordsSub('tap over group records', outs.find((o) => o.name === 'tap over group') as Out, taps.group, () => false))
   for (const k of PROBES) subs.push(pathSub(X, k))
   const mirror = (outs.find((o) => o.name === 'mirror') as Out).h
+  // the views above are the first listeners; this empty take turns
+  // listening on (B5), so every take below is told in full
+  backing?.take()
 
   const apply = (w: Write): void => {
     if (backing !== undefined) {
