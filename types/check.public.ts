@@ -239,7 +239,9 @@ const myBacking: RowBacking = {
   listen: (_on: boolean, _fields: readonly string[] | null) => {},
 }
 const bopts: BackedOpts = { name: 'orders' }
-const bk: ReadonlyData<Rows> = backed<Row>(myBacking, bopts) // expect: a read handle over Record<string, R>
+// not annotated: the negatives below test backed()'s own return type
+const bk = backed<Row>(myBacking, bopts)
+const bkRead: ReadonlyData<Rows> = bk // expect: a read handle over Record<string, R>
 const bkRow: Row = bk.a[value] // expect: property sugar reads a row
 const bkDeep: number = bk.get('a').nested.deep[value] // expect: get(k) and deeper children read
 const bkNorth: Rows = bk.filter((r) => r.region === 'north')[value] // expect: operators over a backed handle
@@ -280,7 +282,7 @@ backed({ bind: () => {}, size: () => 0, find: () => false, read: () => false, nu
 // @ts-expect-error — BackedOpts has a name and nothing else
 backed(myBacking, { name: 'x', origin: Symbol('o') })
 
-void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst
+void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst; void bkRead
 void ver; void verNum
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
