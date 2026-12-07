@@ -316,18 +316,18 @@ export class Runtime {
             // and the queue full, and the next write — on ANY source — resumed
             // the cycle and threw the same error. It counts each commit and
             // each queued write run, together (a cycle of one write per
-            // commit stops after about half as many commits). The errors the
-            // flush collected before it are kept (clause 4): with any, the
-            // cap's error joins them in one AggregateError whose message
-            // starts with the cap's; with none, it is thrown alone.
+            // commit stops after about half as many commits). The cap's
+            // error is always thrown alone, never inside an AggregateError:
+            // a consumer tells a cut write loop by that shape (fero's main
+            // does). The errors the flush collected before it are kept
+            // (clause 4) as its `cause`, one AggregateError of them.
             if (rounds > REENTRANCY_CAP) {
               this.dropQueue()
-              const cap = new Error(
-                `data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits and queued writes, counted together — cycle?`,
-              )
-              if (errors.length === 0) throw cap
-              errors.push(cap)
-              throw new AggregateError(errors, `${cap.message} (with ${errors.length - 1} error(s) before it in the flush)`)
+              const msg = `data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits and queued writes, counted together — cycle?`
+              if (errors.length === 0) throw new Error(msg)
+              throw new Error(msg, {
+                cause: new AggregateError(errors, `data: ${errors.length} error(s) in the flush before the cascade cap`),
+              })
             }
             // Drain ONE queued re-entrant write per commit, FIFO (v2's transact
             // discipline: each queued write runs its own cascade).
