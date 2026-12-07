@@ -23,7 +23,10 @@
 // every take after bind must bring full notices: a notice without bytes,
 // or a row's first notice without the row before, breaks a promise and
 // throws, naming it (B4). The take that turns listening on comes as
-// read-again items (B5): data reads each named row as it is now.
+// read-again items (B5): data reads each named row as it is now. Each
+// notice's flags, lengths and offsets are checked before anything of it is
+// kept (B3): bits 6 and 7 are 0, bit 4 is refused while data asks for
+// whole rows, and a row's bytes are at least one byte inside the take's.
 //
 // A take's change records follow data's own merge rules for two changes
 // to one row in one commit (SourceNode.applyAdd/applyRemove/recordUpdate):
@@ -47,7 +50,7 @@ import type { Runtime } from '../kernel/runtime.ts'
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
 import { decodeValue } from './value.ts'
 import type { RowBacking, RowNumber, RowRead, Teller } from './backing.ts'
-import { BEFORE, SAME, OUT } from './backing.ts'
+import { BEFORE, SAME, FIELDS, OUT } from './backing.ts'
 
 const EMPTY_PATH: Path = Object.freeze([]) as unknown as Path
 const NO_BYTES = new Uint8Array(0)
@@ -150,6 +153,20 @@ function sameByValue(a: Uint8Array | null, ai: number, al: number, b: Uint8Array
   return true
 }
 
+// Is [at, at + len) a row's bytes inside a take of `size` bytes? A value is
+// never zero bytes (SHAPES 4 starts each with a tag byte), and offsets are
+// whole numbers (B3).
+function inside(at: number, len: number, size: number): boolean {
+  return Number.isInteger(at) && Number.isInteger(len) && at >= 0 && len >= 1 && at + len <= size
+}
+
+// A row before: length 0 is "no row" (pat -1, not given, or any offset in
+// the take); otherwise a row's bytes inside the take (B3, B4).
+function beforeInside(pat: number, plen: number, size: number): boolean {
+  if (plen === 0) return pat === -1 || (Number.isInteger(pat) && pat >= 0 && pat <= size)
+  return inside(pat, plen, size)
+}
+
 // The Teller the backing gets at bind(): each call lands on the source.
 class BackedTeller implements Teller {
   private readonly src: BackedSource<any>
@@ -177,6 +194,7 @@ export class BackedSource<T = unknown> extends DataNode<T> {
   declare keys: (string | undefined)[] // the text key of each row number seen
   declare take: Take | null
   declare changes: Map<string, BackedChange> // the take's rows, by text key
+  declare fields: readonly string[] | null // the fields data asked for at listen(); null: whole rows
 
   constructor(runtime: Runtime, backing: RowBacking, name = 'backed') {
     super(runtime, 'source', name, [])
@@ -186,8 +204,9 @@ export class BackedSource<T = unknown> extends DataNode<T> {
     this.keys = []
     this.take = null
     this.changes = new Map()
+    this.fields = null
     backing.bind(new BackedTeller(this))
-    backing.listen(true, null) // step 1: always listening, to the whole row
+    backing.listen(true, this.fields) // step 1: always listening, to the whole row
   }
 
   // ── reads: each one goes to the backing and makes a new value ─────────────
@@ -361,6 +380,17 @@ export class BackedSource<T = unknown> extends DataNode<T> {
 
   private notice(take: Take, flags: number, num: RowNumber, at: number, len: number, pat: number, plen: number): void {
     const bytes = take.bytes
+    // B3, checked before anything of the notice is kept: the flags, and
+    // every length and offset (a row's bytes are at least one byte, and
+    // inside the take's bytes)
+    if (flags !== (flags & 0x3f))
+      throw broken('B3', `a notice's flags are ${String(flags)}: bits 6 and 7 are 0, and nothing above them is set`)
+    if ((flags & FIELDS) !== 0 && this.fields === null)
+      throw broken('B3', 'a notice has flag bit 4 (only the listeners\' fields) while data asked for whole rows')
+    if (at !== -1 && !inside(at, len, bytes.length))
+      throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes (at -1: no bytes)`)
+    if (!beforeInside(pat, plen, bytes.length))
+      throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes (at -1: not given)`)
     const before = (flags & BEFORE) !== 0
     const key = this.keyFor(num, before && plen === 0)
     let c = this.changes.get(key)
@@ -368,8 +398,6 @@ export class BackedSource<T = unknown> extends DataNode<T> {
       // B4: while data listens, a row's first notice in a take carries the
       // row as data was last told it; length 0 is "no row before"
       if (!before) throw broken('B4', `row ${JSON.stringify(key)}'s first notice in a take came without the row before (flag bit 2)`)
-      if (plen > 0 && !(pat >= 0 && pat + plen <= bytes.length))
-        throw broken('B2', `row ${JSON.stringify(key)}'s row before is outside the take's bytes`)
       c = new BackedChange(key, take)
       if (plen > 0) {
         c.live = true
@@ -394,8 +422,7 @@ export class BackedSource<T = unknown> extends DataNode<T> {
       return
     }
     // the row is there after the record: its bytes must come while data listens
-    if (at < 0) throw broken('B4', `row ${JSON.stringify(key)}: a notice came without the row's bytes while data listens`)
-    if (!(at + len <= bytes.length)) throw broken('B2', `row ${JSON.stringify(key)}'s bytes are outside the take's bytes`)
+    if (at === -1) throw broken('B4', `row ${JSON.stringify(key)}: a notice came without the row's bytes while data listens`)
     c.rb = bytes
     c.ra = at
     c.rl = len
@@ -410,6 +437,8 @@ export class BackedSource<T = unknown> extends DataNode<T> {
 
   private readAgain(take: Take, num: RowNumber, pat: number, plen: number): void {
     const bytes = take.bytes
+    if (!beforeInside(pat, plen, bytes.length))
+      throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes`)
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
     let key: string
@@ -418,8 +447,6 @@ export class BackedSource<T = unknown> extends DataNode<T> {
       this.keys[num] = key
     } else key = this.keyFor(num, false)
     if (this.changes.has(key)) throw broken('B5', `row ${JSON.stringify(key)} came more than once in a take that reads again`)
-    if (plen > 0 && !(pat >= 0 && pat + plen <= bytes.length))
-      throw broken('B2', `row ${JSON.stringify(key)}'s row before is outside the take's bytes`)
     const c = new BackedChange(key, take)
     c.again = true
     if (plen > 0) {

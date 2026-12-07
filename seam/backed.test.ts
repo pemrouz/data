@@ -384,7 +384,9 @@ function handTold(rows: Record<string, unknown>): { t: Teller; h: any; bytes: Ui
 }
 
 test('backed: a broken promise throws, names it, and leaves the runtime able to commit', () => {
-  const { t, bytes, at, num } = handTold({ a: { v: 1 }, b: 2 })
+  const { t, h, bytes, at, num } = handTold({ a: { v: 1 }, b: 2 })
+  const backedSeen: unknown[] = []
+  h.sink({ apply: (bt: any) => backedSeen.push(bt.seq) })
   const p = $({ x: 1 }) as any
   const plainCommits: unknown[] = []
   p.sink({ apply: (bt: any) => plainCommits.push(bt.seq) })
@@ -423,6 +425,55 @@ test('backed: a broken promise throws, names it, and leaves the runtime able to 
       t.again(num.b, 0, 0)
       t.again(num.b, 0, 0)
     }],
+    // B3: flags and lengths, refused at the notice itself
+    [/broke B3.*bits 6 and 7 are 0/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE | 64, num.a, 1, aAt, aLen, 0, 0)
+    }],
+    [/broke B3.*bits 6 and 7 are 0/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE | 128, num.a, 1, aAt, aLen, 0, 0)
+    }],
+    [/broke B3.*flag bit 4.*whole rows/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE | 16, num.a, 1, aAt, aLen, 0, 0)
+    }],
+    [/broke B3.*at least one byte/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, aAt, 0, 0, 0) // a value is never zero bytes
+    }],
+    [/broke B3.*at least one byte/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, -2, aLen, 0, 0)
+    }],
+    [/broke B3.*at least one byte/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, aAt, bytes.length, 0, 0) // past the take's bytes
+    }],
+    [/broke B3.*at least one byte/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, aAt + 0.5, aLen, 0, 0)
+    }],
+    [/broke B3.*row before/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, aAt, aLen, -2, 0)
+    }],
+    [/broke B3.*row before/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, aAt, aLen, 0, -1)
+    }],
+    [/broke B3.*row before/, () => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, aAt, aLen, bytes.length - 1, 2)
+    }],
+    [/broke B3.*read-again item's row before/, () => {
+      t.begin(bytes)
+      t.again(num.b, 0, -1)
+    }],
+    [/broke B3.*read-again item's row before/, () => {
+      t.begin(bytes)
+      t.again(num.b, -1, 3)
+    }],
     [/broke B2.*inside a data call/, () => batch(() => t.begin(bytes))],
     [/broke B2.*the take before had not ended/, () => {
       t.begin(bytes)
@@ -433,6 +484,12 @@ test('backed: a broken promise throws, names it, and leaves the runtime able to 
     assert.throws(fn, re)
     after()
   }
+  // a good notice, then a refused one: the take is dropped whole
+  t.begin(bytes)
+  t.notice(BEFORE, num.a, 1, aAt, aLen, 0, 0)
+  assert.throws(() => t.notice(BEFORE, num.b, 1, at.b[0], 0, 0, 0), /broke B3/)
+  after()
+  assert.deepStrictEqual(backedSeen, []) // no take of these committed
 })
 
 test('backed: a disposed backed source ignores later takes', () => {
