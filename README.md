@@ -69,10 +69,19 @@ consolidated batch envelope. Every operator consumes and emits exactly this.
 ## data 5 (a pre-release)
 
 data 5 (`5.0.0-pre.0`, on the `data-5` branch) adds what fero v5's servers
-need. A data 4 program runs as before, except when a function inside a
-view throws: data 5 carries data 4's `SCHEDULE_VERSION` 5 work, merged,
-under which that view leaves the row out or is stopped and the commit
-completes (clause 4). data 5's own work changed no clause.
+need. data 5 carries data 4's later work, merged, so a data 4 program
+from npm runs as before except where that work changed it (STATUS.md's
+log, 2026-10-05 to 10-29): a view whose function throws leaves the row
+out or is stopped, and the commit completes (`SCHEDULE_VERSION` 5,
+clause 4); `distinct()` buckets an object by its structure, not as one
+`[object Object]`; `reduce(add, remove, init)` clones an object `init`,
+so the caller's object is not filled; and the 3-argument `reduce` sends
+a change when a Map, Set or Date accumulator changes. Where a flush
+meets errors, it now keeps them all: the cascade cap's error comes in
+one AggregateError with the errors before it (its message names commits
+and queued writes, counted together), and a queued write that throws no
+longer leaves the writes after it waiting (STATUS.md, "The review of the
+merge, fixed"). data 5's own work changed no clause.
 On npm, `latest` stays on data 4; a pre-release is installed by its exact
 version (`npm i data@5.0.0-pre.0`) once it is published.
 

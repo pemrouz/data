@@ -73,7 +73,10 @@ A backed source is a new kind of node, `BackedSource` (in `seam/`), beside
 This is the interface fero's shell implements. It maps one to one onto
 fero's SHAPES 10.1 calls 6 (read rows) and 7 (listen) and onto the items a
 take gives (10.3 kinds 7 and 8, 10.6), so the shell stays thin. It is typed
-in `types/public.d.ts` as `RowBacking`, `RowRead` and `Teller`.
+in `types/public.d.ts` as `RowBacking`, `RowRead` and `Teller`. Each
+call is the backing's promise: one that throws or gives what the rules
+below refuse breaks the source, wherever `data` makes it (section 4)
+*(added 2026-12-07, after the merge's review)*.
 
 ```ts
 interface RowRead {          // data makes one and reuses it; the backing fills it
@@ -136,19 +139,26 @@ reference backing, section 10, holds them all):
   (disposed, so the source hears it leave, section 6). Every other view
   and every sink takes the take, the commit completes, the source is not
   broken, and `end` throws clause 4's `AggregateError`, which names each
-  such view and each row left out by its text key, in text order
+  such view and the rows it left out: the first three by text key, in
+  text order, and how many more
   *(changed 2026-12-07, at the merge of `data` 4's `SCHEDULE_VERSION` 5
   work: until then an operator's throw unwound the commit and broke the
-  source)*. A commit that does not complete breaks the source: `end`
+  source; and after the merge's review: this said every row left out is
+  named)*. Only a user function's throw breaks nothing: a backing's fault
+  met as a view reads the source is the backing's, not the view's
+  (section 4). A commit that does not complete breaks the source: `end`
   breaks it, naming that error, and then throws it. Since
   `SCHEDULE_VERSION` 5 no user function a view runs unwinds a commit;
   only a throw from `data`'s own commit work outside a view's settle
-  does: a source's settle, or a node's ingest of a parent's batch. No
-  node in `data` throws in its ingest, and a backed source's settle does
-  not throw; a plain source's settle reads, for a row written more than
-  once in the batch, the row's values along the paths written (clause 8),
-  so a getter or a Proxy trap there that throws unwinds the commit, and
-  the take's with it when that plain source was written inside the take.
+  does (a source's settle, or a node's ingest of a parent's batch), or a
+  backing's fault met as the commit settles (section 4). No node in
+  `data` throws in its ingest, and a backed source's settle does not
+  throw; a plain source's settle reads, for a row written more than once
+  in the batch, the row's values along the paths written (clause 8), and
+  a getter or a Proxy trap there that throws counts as a change, as it
+  does when a view made in a batch compares a row *(changed 2026-12-07,
+  after the merge's review: such a throw unwound the commit, and the
+  take's with it when that plain source was written inside the take)*.
   `end` and `abort` may also throw clause 4's `AggregateError` when a
   sink or connect asked for during the take fails as it attaches at the
   take's close (clause 7); the take is closed all the same
@@ -310,7 +320,17 @@ then reads the source throws there, naming the fault.
   row whose records all left it as it was.
 - **A broken source.** When the backing breaks a promise (B2 to B6), the
   shell aborts a take, or the take's commit does not complete (B2), `data`
-  drops the take and closes its commit. The
+  drops the take and closes its commit. A backing call that throws or
+  gives what section 3 refuses, or bytes that are not a value (in a row
+  or a change record), is a broken promise too, wherever `data` meets it:
+  inside a take, as the take's commit settles, or in a read inside or
+  outside a batch. The source breaks there, naming it, and the error is
+  thrown on; met as the take's commit settles, it unwinds that commit, so
+  no sink is told part of the take, and `end` throws it, named once (not
+  also as a row a view left out, or a view stopped) *(added 2026-12-07,
+  after the merge's review: since the merge such a fault met inside a
+  view's function was taken for the function's throw, and the take
+  committed without it)*. The
   backing's reads may already show that take, so the source's views could
   no longer be kept right: from then on every read of the source, every
   take told to it and every view or sink made on it throws, naming the
@@ -348,7 +368,10 @@ then reads the source throws there, naming the fault.
   A view that throws while a take's commit settles breaks nothing (B2,
   SCHEDULE clause 4): it leaves a row out, or it is stopped, and the
   source goes on *(added 2026-12-07, at the merge of `data` 4's
-  `SCHEDULE_VERSION` 5 work)*.
+  `SCHEDULE_VERSION` 5 work)*. Only a user function's throw is a view's:
+  a backing's fault met inside the function, as it reads the source,
+  breaks the source as above *(added 2026-12-07, after the merge's
+  review)*.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
@@ -923,9 +946,10 @@ planted in a scratch copy (a reviewer shows it).
   asked for inside a take whose commit is dropped is refused, naming the
   fault. *(Added 2026-12-07, at the merge of `data` 4's `SCHEDULE_VERSION`
   5 work.)* A commit is dropped there by a fault planted in a node's
-  ingest, since a view's throw no longer drops one; an operator that
-  throws as a take's commit settles leaves its row out, names it by text
-  key, and breaks nothing, a sink asked for inside such a take attaches
+  ingest, since a view's throw no longer drops one; a `filter`, `map` or
+  compare filter whose function throws as a take's commit settles leaves
+  its row out, names it by text key, and breaks nothing (any other
+  operator that throws is stopped), a sink asked for inside such a take attaches
   as usual, and a reactive compare whose threshold throws leaves every
   row out and takes them back when the threshold moves again. The tests that step 3 turned into read-again or lean takes by
   accident (the clause-7 and clause-8 hand tests, C2's field write on a

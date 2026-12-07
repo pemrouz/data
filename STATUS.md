@@ -245,7 +245,12 @@ the bullets below and in the log.
   4's AggregateError after a completed commit; that does not break it. An
   operator that throws as the take's commit settles does: that commit did
   not complete, so `end()` breaks the source, naming the error, and throws
-  it (B2). `end()` and `abort()` throw clause 4's AggregateError when a sink
+  it (B2). *(Changed at the merge, 9519f1d: since `SCHEDULE_VERSION` 5 a
+  view that throws as the take's commit settles is isolated (clause 4): a
+  `filter`, `map` or compare filter leaves the row out, any other operator
+  is stopped, the take commits and `end()` throws clause 4's
+  AggregateError. Only `data`'s own commit work, or a backing's fault met
+  as the commit settles, unwinds it and breaks the source.)* `end()` and `abort()` throw clause 4's AggregateError when a sink
   or connect asked for during the take fails as it attaches at the take's
   close; the take is closed all the same.
 - **Types.** `types/public.d.ts` gains `backed()`, `BackedOpts` (with
@@ -363,7 +368,13 @@ the bullets below and in the log.
 - After a settle throws inside a commit of a plain source, the views that
   settled before the throw hold the change and those after it do not, and
   that commit's effects do not run: nothing is rolled back. (A backed
-  source is broken instead.)
+  source is broken instead.) *(Changed at the merge, 9519f1d: this holds
+  now only for a commit that unwinds, which since `SCHEDULE_VERSION` 5
+  only `data`'s own commit work does (a source's settle, a node's
+  ingest), or a backing's fault met as the commit settles; a view that
+  throws is isolated, and every other view and effect still runs. Since
+  80d5d28, a source the unwound commit had not settled yet commits next,
+  in the same flush.)*
 - From the recheck, for later steps: `ops/reactive.ts`'s `mergePend` and
   `between`'s own merge turn a remove and an add into an update with no
   `Object.is` check, a possible phantom on the operator side (clause 8);
@@ -1336,7 +1347,11 @@ types did not change.
   box)*. *(The test, a DAG row 14 levels deep unchanged, fails on the code
   before: it gave an update. A second test pins the cycle rule:
   remembering a pair when its compare starts, planted, turns it red.)*
-- **A flush that ends at the cascade cap keeps its births.** The flush
+- **A flush that ends at the cascade cap keeps its births.** *(Changed
+  at the merge, 9519f1d, and bd0f234 after it, which reversed this: the
+  cap drops what its dropped writes left, their queued counts and their
+  births, so no birth is left at the cap; the test says that rule now.)*
+  The flush
   drops the births no commit is left to take after its loop, not in its
   finally, but no test held it. The test runs an effect loop past the
   1,000-commit cap, each batch inserting a row and then making a filter
@@ -1399,15 +1414,19 @@ replay oracle. It is merged here (2026-12-07), so data 5 carries
 `SCHEDULE_VERSION` 5; data 5's own work changes no clause. What to do was
 decided before the merge, and each decision is its own commit after it:
 
-- **The page first** (b9d2a4b): BACKING.md B2 and section 4 say
+- **The page first** (21555b7): BACKING.md B2 and section 4 say
   SCHEDULE 5's rule for a throw over a backed source before any code.
-- **The merge** (80b6117), resolved by text alone: `site/` is this
+- **The merge** (9519f1d), resolved by text alone: `site/` is this
   branch's; `kernel/runtime.ts` kept both ways a commit unwinds and the
   births inside the owner's per-node try; `api/index.ts` both clean-ups
-  for a view call that throws; `ops/misc.ts` both sides' changes, which
-  did not overlap; the log both. 636 of 642 tests passed: the six were
+  for a view call that throws; `ops/misc.ts` both sides' changes, with
+  one conflict, where both added fields at one place in
+  `ReduceIncrementalNode` (this branch's `text`, the owner's `noted`,
+  `wait`, `plain`, `inline`, `road` and `stay`), all kept *(corrected
+  after the merge's review: this said the changes did not overlap)*; the
+  log both. 636 of 642 tests passed: the six were
   data 5 tests written against SCHEDULE 4 *(checked)*.
-- **One way a commit unwinds** (c461d97). `flush()` catches the unwind
+- **One way a commit unwinds** (8326db0). `flush()` catches the unwind
   and `dropCommit()` clears it, as data 5 did: the queue drains in order,
   every error is kept and thrown at the flush's end, a take's commit
   tells its backed source (closeBatch's on-drop), the births it held go
@@ -1423,7 +1442,7 @@ decided before the merge, and each decision is its own commit after it:
   owner's own test does, keeping their first expectations: the three
   kernel tests of a settle that throws, and seam's two B2 tests (one
   renamed "a take's commit that unwinds breaks the source").
-- **Both reduce forms over a backed source** (4207331), no code: C2 runs
+- **Both reduce forms over a backed source** (e159d26), no code: C2 runs
   both against the plain source's reads, the 3-argument one folding the
   frozen backed rows into an object and refusing any change of an equal
   fold; C6 counts the 3-argument one among the whole-row listeners. The
@@ -1432,7 +1451,7 @@ decided before the merge, and each decision is its own commit after it:
   its structure, so the check projects a value every row shares (a
   symbol key, no part of the structure, carries the row) and still asks
   which row shows: the smallest text key's.
-- **One clean-up for a view call that throws** (9e8d976): `makeAll()`.
+- **One clean-up for a view call that throws** (6ff129e): `makeAll()`.
   The owner's `Runtime.disposeSince()` let a node's own `dispose()`
   throw: a reactive sort whose comparator throws as it is made threw in
   its constructor before it held its param source, so its `dispose()`
@@ -1440,18 +1459,20 @@ decided before the merge, and each decision is its own commit after it:
   owner's branch alone too) *(checked)*. `makeAll()` was already the
   mirror's, sees every node the call made on any runtime, and walks only
   those.
-- **Clause 4 over data 5's nodes** (891919e). A view made in a batch
+- **Clause 4 over data 5's nodes** (6f4ea08). A view made in a batch
   takes its parents' change since at the commit (rebirth) inside the
   per-node `try` now, so a throw there stops that view and the commit
   completes; it unwound the commit before. The error for rows left out
-  names them by text key in text order over a backed source; it named
-  row numbers. Over a backed source a view's throw breaks nothing: the
+  names each such view and the rows it left out: the first three by text
+  key, in text order over a backed source, and how many more; it named
+  row numbers *(corrected after the merge's review: this said it names
+  them all)*. Over a backed source a view's throw breaks nothing: the
   take commits and `end()` throws clause 4's AggregateError. C3 adds a
   filter that throws on a backed row (left out, asked again by its next
   notice or read-again item, back once the function stops throwing) and
   a sort that throws (stopped, the source usable, listening down to the
   sum's fields at once).
-- **The cycle cap and births** (819b58b). The cap cleared the queue but
+- **The cycle cap and births** (bd0f234). The cap cleared the queue but
   left each dropped write's count on its source (`SourceNode.queued`),
   so every view made in a batch over that source from then on kept a
   birth with no write to take, and a view made in the last batch before
@@ -1466,7 +1487,7 @@ decided before the merge, and each decision is its own commit after it:
   programs clean at every commit *(checked)*. Each reconciliation's
   checks go red on a mistake planted in a scratch copy *(checked)*.
 - **Perf:** the four gates pass every run, no ceiling widened; three
-  runs of each, turn about, 64518fc then 819b58b, then five more of m1
+  runs of each, turn about, 64518fc then bd0f234, then five more of m1
   and m2: m1 bare median 0.865 µs (0.553 to 1.341) against 0.889 (0.829
   to 1.121), chain 1.363 (1.241 to 1.928) against 1.280 (1.234 to
   1.960), ratio 1.712 against 1.562; m2 brush 0.188 ms against 0.173,
@@ -1475,7 +1496,7 @@ decided before the merge, and each decision is its own commit after it:
   m4 B1 132.3 to 132.5 and 128.8 to 128.9 B a record against 132.6 and
   128.8 to 128.9, B2 below 0 both. The settle isolated per node costs
   nothing these runs can see *(measured, on a shared box)*.
-- **fero's suite** (fero's main, 3e3fa799, beside 819b58b): 1,190 pass,
+- **fero's suite** (fero's main, 3e3fa799, beside bd0f234): 1,190 pass,
   21 fail, 5 cancelled. The eight that expected SCHEDULE 5's per-row
   fault messages pass now, and no other name changed from 64518fc;
   `test:contract` 18/18, run on its own *(checked)*.
@@ -1485,16 +1506,19 @@ Left open by the merge (none of it changed here):
 - **The two stranded-write faults** (above) are the same on 64518fc, on
   the owner's branch and here *(checked)*: an attach's write at the end
   of a flush waits for a later write, and a queued write that throws
-  strands the rest of the queue and loses the errors before it.
+  strands the rest of the queue and loses the errors before it. *(Both
+  fixed after the merge's review, 1960271, below.)*
 - **The cap's own throw** loses the errors collected earlier in its
   flush (an effect's), and an attach asked for in a write-free queued
   batch just before the cap waits for a later write; the same on the
-  owner's branch *(checked)*.
+  owner's branch *(checked)*. *(The lost errors fixed after the merge's
+  review, e3b0205, below; the attach still waits.)*
 - **A getter or Proxy trap on a plain source's row** that throws while
   the source settles (a row written more than once in a batch, clause 8)
   is no view's function, so it still unwinds the commit, and a take's
   with it when that source was written inside the take (BACKING.md B2)
-  *(checked)*.
+  *(checked)*. *(Fixed after the merge's review, 91da11a, below: such a
+  throw counts as changed.)*
 - **`sameContent` and the owner's `deepEq` stay apart.** What `deepEq`
   learned that `sameContent` does not do: a Map, a Set, a Date or a
   boxed value compared by content (`sameContent`: `Object.is`, so an
@@ -1505,8 +1529,126 @@ Left open by the merge (none of it changed here):
   `sameContent` reads rows as user code does and also compares key
   order, symbol keys and keys that are not enumerable. Each answers
   "changed" when unsure, which is legal for both.
-- `makeAll()`'s fallback to the base `dispose()` is reached by no test:
-  every operator's `dispose()` calls the base one first.
+- `makeAll()`'s fallback to the base `dispose()` is held by no test:
+  every operator's `dispose()` calls the base one first, so the one test
+  that reaches it (a reactive sort whose comparator throws as it is made,
+  whose own `dispose()` then throws) passes without it *(corrected after
+  the merge's review: this said no test reaches it; since 9910079, below,
+  a test holds it)*.
+### The review of the merge, fixed
+
+Two reviews read the merge: one for its answers, one for its fit with
+the pages and with fero. What they found is fixed here (2026-12-07), each
+in its own commit, no clause changed, the shipped types in lockstep. Each
+fix's test fails on fbfc1df's code, the merge's last docs commit
+*(checked, in a scratch copy)*.
+
+- **A backing's fault is the backing's** (ce34ebe). Since the merge a
+  view's throw is isolated (clause 4), and a backing's fault met inside
+  a view's function as it read the source (bytes that are not a value; a
+  `pass()`, `read()` or `find()` that throws as the take's commit
+  settles) was taken for the function's throw: the row was left out, or
+  the view stopped, and the take committed without it. Met as a sink was
+  told, it did not break the source even before the merge. Now every
+  backing call and every decode a backed source makes, wherever it is
+  made, is the backing's promise: a throw or a refusal breaks the source,
+  naming it, and is thrown on (its error is marked, so no view takes it
+  for its own throw); met as a take's commit settles, it unwinds that
+  commit, so no sink is told part of the take, and the flush's error
+  names the break once. Tests: bad bytes under a filter with a sink,
+  under `sum` alone and under a sink alone; `pass()`, `read()` and
+  `find()` throwing inside the take's commit; each checks the source is
+  broken, the fault named by a later read and take, a plain source still
+  committing, and no sink told any of the take. The error for rows a
+  view left out, when the backing fails to give one of their keys as it
+  names them, says the source broke there (7dd0c69).
+- **The cascade cap keeps the errors before it** (e3b0205). With errors
+  collected earlier in its flush, it throws one AggregateError of them
+  and its own error, whose message starts the AggregateError's; with
+  none, its own error alone, as before. Its message says what it counts:
+  "exceeded 1000 commits and queued writes, counted together — cycle?";
+  it fires where it did. Test: a stopped sort and a left-out row before
+  the cap, both kept.
+- **Clause 8's read of a row written twice** (91da11a). A getter or a
+  Proxy trap that throws as a plain source compares a row written more
+  than once in a batch counts as a change, as `sameContent` does; it
+  unwound the commit, and a take's with it. Tests: on a plain source, and
+  inside a take (the backed source does not break).
+- **A source a dropped commit had not settled** (80d5d28). When a
+  commit unwinds while the sources settle, a source not yet settled
+  keeps its changes and commits next, in the same flush, and the views
+  made in the batch keep their births for that commit. Dropping the
+  pending changes instead would lose writes that the views and sinks
+  made before the batch never saw. Before, that source left the dirty
+  list with its change still pending and the births were dropped, so the
+  next commit gave a view made in the batch the batch again. Test: a
+  second dirty source behind one whose commit unwinds (through a
+  test-only node whose ingest throws); the next commit's batches pass
+  `conform()` and equal the same views made after it on a twin runtime.
+  The two plants that leave the births in place turn it red.
+- **Pins** (e7576e2): `dropCommit()`'s reset of a source's dirty flag,
+  and the backed source's check that a dropped commit is its take's
+  (`commitDropped`'s seq), each red when planted out.
+- **A write-free batch's deferred attaches** (303db50) each run
+  isolated (clause 4); the first that threw stopped the rest, whose
+  handles looked live and never attached.
+- **No queued write is stranded** (1960271). A write queued by an attach
+  that runs at the end of a flush runs in that flush (the end of the
+  flush runs again while writes wait); a queued write that throws is
+  kept as a commit's throw is, the rest of the queue drains in order, and
+  every error is thrown at the end (alone, as it was thrown; with
+  others, the AggregateError counts the queued writes that threw). Three
+  tests.
+- **Code no test needed, and code no test held** (7a0195f, 9910079).
+  Three lines go, each unreachable or redundant and explained in its
+  commit: `dropCommit()`'s reset of `settledSeq`, `rowThrew()`'s throw
+  outside a flush, and the born loop's skip of a node with no birth.
+  Four lines gain tests that go red without them: `makeAll()`'s
+  fallback to the base `dispose()` (a test-only subclass whose
+  `dispose()` throws first), `makeAll()`'s handing of nodes to an outer
+  call, a stopped view's inputs cleared, and a disposed view's birth
+  cleared. The comment on the runtime's `dropped` no longer says a
+  backed source reads it.
+- **Pages.** BACKING.md B2 and sections 3, 4 and 10 say the above; B2,
+  STATUS and CLAUDE.md say the error names the first three rows a view
+  left out and how many more; STATUS cites the merge's commits by their
+  hashes on this branch and notes each sentence the merge made untrue;
+  the shipped `Teller` comment lists every way a backed source breaks
+  (fc5988a); README names the other data 4 changes merged in, each
+  checked against data 4's main; the landing page carries the owner's
+  clause-4 line again and says `SCHEDULE_VERSION` 5.
+- **Tests:** 652 at fbfc1df, then 654, 657, 659, 662, 663, 664, 667, 668,
+  668, 672 and 672, all passing; the four type programs clean at every
+  commit *(checked)*.
+- **Perf:** the four gates pass every run, no ceiling widened; three
+  runs of each, turn about, fbfc1df then fc5988a (this round's code),
+  then five more of m1: over the eight m1 runs, bare median 0.805 µs
+  (0.576 to 1.004) against 0.755 (0.532 to 0.979), chain 1.160 (1.101 to
+  1.665) against 1.127 (1.091 to 1.629), ratio 1.768 (1.273 to 2.139)
+  against 1.511 (1.401 to 2.216); m2 brush 0.161 to 0.209 ms against
+  0.151 to 0.177, batch 0.034 to 0.063 against 0.035 to 0.055; m3
+  frame-16 best 0.393 to 0.489 µs against 0.379 to 0.458, with versions
+  0.404 to 0.462 against 0.397 to 0.499; m4 B1 132.6 to 132.7 and 128.7
+  to 128.9 B a record against 132.7 to 132.8 and 128.7 to 128.9, B2
+  below 0 both *(measured, on a shared box)*.
+- **fero's suite** (fero's main, 3e3fa799, beside fc5988a): 1,189 pass,
+  22 fail, 5 cancelled; `test:contract` 18/18, run on its own
+  *(checked)*. The failing names are fbfc1df's 26 and one more, "a
+  served view that data stops inside a write loop still fails its live
+  sub", which the cap's change makes: fero's `sayFault` looks for the
+  cap's error thrown alone, never inside data's AggregateError (its
+  comments say data drops the errors it collected), so its "data cut a
+  write loop" line is not printed; the sub still fails, as the test
+  asks. fero has to look for the cap's error among the AggregateError's
+  errors too.
+
+Left open after this round:
+
+- **An attach asked for in a write-free queued batch just before the
+  cap** waits for a later write, as on data 4.
+- **fero's handling of the cap's error** (above): fero's to change.
+- **`sameContent` and the owner's `deepEq` stay apart** (above).
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -1954,7 +2096,7 @@ million rows read at fero's batch line or over it.
   - The roads (rounds 4 to 7). With the note alone, linked tasks no longer gave up, but the first walk notes a task only once its compare has counted more than 256 values, and a lookup cuts most compares short, so it compared most tasks again on each path: on 28 and 60 tasks every settle cost 0.6 to 2.1 ms, where the cut's noted walk ran on most settles at 0.1 to 0.3, and 1100 settles cost 1.1 to 2.7 times the cut's total (lane 17's third review). Now the first walk has two roads (`BIG_PARTS`, as above, and `EVERY_PART`, which notes every pair it found the same that counted a value, so it compares each part once), and each reduce keeps the one that costs it less by count: the pairs of objects compared plus 2 (`NOTE_W`) for each pair noted (by values, a walk that saved repeats of a small array of numbers counted as cheaper while its notes made it 1.4 to 2.2 times dearer). The walk on the road kept answers every settle; when it is time, the first walk on the other road walks the same two clones after it, only to measure (`measure`): on `BIG_PARTS` after a walk that counted more than 4096 values (`TRY_FROM`) and met a noted object again, on `EVERY_PART` after any walk. The measure stops once it costs more than the walk on the road kept (a cap in `deepEq`), and the reduce takes the other road only if it ends costing less. By time it costs about one more walk on the road kept, whatever the fold's parts hold. A measure of `EVERY_PART` compares in full only pairs that `BIG_PARTS` compared in full too. A measure of `BIG_PARTS` walks as `EVERY_PART` does (round 7, `AGAIN` in `ops/misc.ts`): it notes every pair it found the same that counted a value, and for one of 256 values or fewer, which `BIG_PARTS` would compare again on each path, it keeps what comparing it counted (pairs, values, and how many levels below it the deepest object it met sits, in `firstNote.memo`), and on meeting it again adds those counts (`metAgain`), stopping where comparing it again would stop: past the cap, the budget or `DEEP`. So its count is `BIG_PARTS`'s own, and it compares in full only the pairs the walk kept compared in full. It stops at a part met with another partner, as the walk kept did, so the two roads are measured up to the same place. Walked as `BIG_PARTS`, it compared a part of 256 values or fewer again on each path, which a count of pairs does not price (lane 17's fifth review: on 2000 rows that share one plain object of 250 keys, next to 60 linked tasks, every update changing them, 87 to 99 ms every 17th update against a median of 3). Round 6's cap by values (`MEASURE_VALUES`) did not bound it either, since a value costs from about 1 ns to about 230 ns by kind (the sixth review: with 450000 numbers in front of that fold, 60 to 135 ms every 17th update again, 1.2 to 1.3 times the cut's total); that cap is gone, and with it round 6's price. And a measure lists none of the arrays it put off, since its answer is not used. Both walks read the same clones, so on a settle that changes the fold both stop at the first path that reads differently, or at the first part shared differently, and are measured up to there. The next measure waits 1024 first walks after a settle that changed nothing, 16 (`SOON`) after one that changed the fold, and none when a measure took the reduce to `BIG_PARTS` by a walk not worth it (a change early in the walk says nothing of the rest); a give-up sends the reduce back to `BIG_PARTS`. Round 4 tried the other road in place of the road kept, and the try answered its settle, so it could only be weighed against a walk on another settle that said the same: a try that landed on a settle that changed the fold kept the road for 1024 first walks, and a fold that changed on every settle never tried, so 60 linked tasks paid 3 to 10 times the cut on every settle, and for good when every 5th settle changed them (lane 17's fourth review). Safe: a road changes only which pairs the first walk notes, and the note's argument holds for any pair noted once found the same; the measure's answer is not used, and it puts the named-key state back; `EVERY_PART` also emits a change in which small parts are shared. On round 5's code (the cut, a17e57b and 1824e56, one tree per process, two passes, load 1.3 to 2): 1100 whole settles of 28 and 60 tasks that change nothing, median 0.085 to 0.17 ms against the cut's 0.081 to 0.166 (round 4's passes: 0.09 to 0.30 against 0.08 to 0.32), 121 to 236 ms in all against 507 to 627, the slowest 6.6 to 11 ms against the cut's 66 to 79; with settles that change the tasks too (every 5th, three in ten, every settle, at the last task or a random one), 60 tasks 0.13 to 0.22 ms at the median against the cut's 0.13 to 0.22 and 326 to 840 ms in all against 833 to 1379 (round 4's rule: up to 1.5 ms a settle), and on 400 tasks changed on every settle 1.06 to 1.07 against 1.1 to 1.13 (round 4: 7.3 to 7.6); 23 tasks 0.25 to 0.29 ms against 57 to 77 (round 4's passes); through fero (busy time, the view held) a write next to 28 or 60 tasks 0.53 to 0.90 ms at the median (the cut 0.54 to 0.93), with every 5th write changing them 0.45 to 0.61 on the others and 0.30 to 0.36 on those (the cut 0.46 to 0.55 and 0.28 to 0.36), at most 6 to 15 ms (the cut's retries 55 to 86). Folds that are never measured (arrays of numbers, rows, Maps of rows that share nothing, chains past the budget) measure within an A/A copy's spread, two trees in one process on the same clones, except a tree of 511 small objects: 1.00 to 1.08 against 0.96 to 1.02 (the cap's compare for each pair of objects); round 6's cap by values added nothing there (0.92 to 1.10 against round 5's code, an A/A copy 0.94 to 1.14), and round 7's measure adds nothing either (0.95 to 1.10 against round 6's code, an A/A copy 0.91 to 1.03). A settle that measures pays the measure, at most the walk on the road kept again by count and about that walk again by time, once in 1025 first walks (once in 17 after a settle that changed the fold). Round 7 (the cut, round 6's code and the final one, one tree per process, two passes, load 2 to 3.6): the measure alone costs 0.86 to 1.27 times the walk kept at the median on the fifth and sixth reviews' folds (round 6's: 1.4 to 32 times), 0.09 to 0.45 on 60 to 1000 linked tasks, and 0.5 to 0.8 on rows that share one `{ body }`; on 28 and 60 linked tasks that change nothing the first measure in a process costs 0.6 to 1.4 ms (its code's first run) and each later one 0.19 to 0.35 ms (round 6: 0.18 to 0.38), against a median settle of 0.08 to 0.24; 1.1 to 1.3 times a settle on rows that share one `{ body }`; 3.3 to 3.4 ms against 2.6 to 2.7 on a fold grown to 1000 linked tasks (round 4's try walked to the budget there: 23 to 25 ms). On the fifth review's fold: 1100 updates 4.2 to 4.5 s against the cut's 5.1 to 6.0, the median 3.4 to 3.7 ms, no update after the first above 11 to 14 ms (round 5: about 90 to 140 ms every 17th update; the cut: 117 to 220 on its retries); with 450000 numbers in front 24.8 to 31.0 s in five passes against the cut's 22.4 to 33.0 and round 6's 27.0 to 38.4, no update after the first above two to three times the median (47 to 79 ms in four passes, the median 21 to 27) (round 6: about 100 to 140 ms every 17th update), and with a typed array of them 6.8 to 7.0 s against 7.7 to 8.9; with no update changing it 4.2 to 4.8 s against the cut's 4.7 to 5.5, and past the budget (4000 rows) 8.6 to 10.9 s against 9.8 to 10.6. The fourth review's mixed workloads (60 tasks, five passes, at load 2 to 4.2: 0.146 to 0.263 ms at the median against the cut's 0.149 to 0.234, 0.82 to 1.10 times the cut's in four passes and 1.20 to 1.32 in one; totals 0.25 to 0.78 times the cut's) and 1100 silent settles of linked tasks (0.95 to 1.12 times the cut's median, the slowest 6.2 to 11.6 ms against 71 to 87) stay at or near the cut's medians. A settle that changes the fold, or shares a part differently, measures the two roads only up to there, so a fold whose parts before and after it favour different roads can keep the dearer one on the whole fold for 16 first walks, and a measure that takes a fold to `BIG_PARTS` on an early change keeps it there until a walk there meets a big part again (for good if none does, as a fold that started there would). Round 6's price fold (2000 rows that share nothing next to 100 paths to one typed array of 200 numbers, after the linked tasks that took it to `EVERY_PART` left) goes back to `BIG_PARTS` again, as on round 5's code: 1.9 to 2.0 ms a settle after, against round 6's 2.2 to 2.5 and the cut's 2.4 to 2.5.
   - Not emitted now: which objects of 256 values or fewer a fold compared by its paths shares (on `EVERY_PART`, only which objects that hold no value, such as `{}` or a Date), which small objects a fold compared as a graph shares, a new order of a plain object's keys or of a primitive-keyed Map or Set, a typed array's offset and outside bytes, which typed arrays share a buffer, and a SharedArrayBuffer's items. A named key is no longer on that list.
 
-  Tests: the suite goes from 393 to 432 (ops/misc.test.ts 76 to 110, two of them the seventh review's ready tests added at the merge, conformance/conformance.test.ts 11 to 16). On the old code 38 of the final 124 fail (27 of round 4's 113), and on 551fdf5's code its six road tests do; on a17e57b's code 9 of the final 102 in ops/misc.test.ts fail, among them round 5's three (for example "only settle 1 walks BIG_PARTS over the whole fold", where a17e57b walks it on every settle from 3 on); on 1824e56's code and on fb8e1da's 11 of them: round 7's test of the measure of `BIG_PARTS` (the fifth review's fold with an array of 60000 numbers in front: a measuring settle lists the shared object 402 times, expected 4), its test that a measure lists none of the arrays it put off (4, expected 2), its five tests of what the measure counts, weighs, hits, where it stops by depth and where it stops at a part shared differently (on fb8e1da, two of them by the road kept: a part shared differently, and round 6's price fold), and the pins that count the measure's own work (on 60 linked tasks it now lists 18 tasks before it stops, against 330 in round 6 and 358 in round 5; on the early change 8, against 24); the oracle's say "Missing expected exception (ReplayError): a Map: a wrong value is caught", the named-key ones "by its paths: a named key changes: re-emits" (0 !== 1). Mutants in scratch copies: 8 of the named-key check, 15 of the first walk's note and the long strings, 15 of the oracle (its typed-array length check is redundant with its key check); in round 2, 3 of the side-by-side long strings, the two double walks the 24-level test now counts, the oracle's Set undo and Map missing key, the named keys' count, and 16 of the waiting listings (one of the named-key ones, N6, changes only cost); in round 3, 5 of the old way's end ("the named key leaves: the 17th change in a row: the old way has ended, nothing listed: listed 0 times", 2 !== 0, which round 2's code also gives), and since round 4 the third review's R3 too (the count compare sets when the walk the old way follows emits: "listed 2 times", 0 !== 2); in round 4, 21 of 24 of the roads, the three left (a tie that switches, the cost kept after a switch, named.saw kept after a try that gives up) changing only cost; in round 5, 15 of 17 of the measure rule (no cap, a measure only after a walk that said the same, always 1024, a wait of 16 after a walk not worth it, a tie that switches, notes that weigh nothing, ...), the two left being the named-key state not put back after a measure (cost only) and the cap's reset in `compare`'s `finally` (equivalent: every first walk sets the cap); in round 6, 5 of 6 of the cap by values (no cap by values, 2 set to 1 or 3, the values counted from `BUDGET` instead of from `budget.from`, `budget.from` never set), the one left (the old way's second walk on a measure given a whole budget) changing only cost; in round 7, 16 of 17 of the new measure (no pairs or no values added on meeting a kept part again, no depth stop, the stop at `DEEP` itself, the height never kept, one too many or one too few, a part that holds no value noted or keeping no height, a measure that lists, a part with another partner compared in full, a kept part replayed with any partner, no hit for a noted part, a memo hit counted as a hit, no `NOTE_W` for a noted part, the memo on a measure of `EVERY_PART` too), the one left (`budget.at` not reset after a walk) equivalent, and round 6's survivor gone with the walk it changed. The seventh review found four more real mutants of the measure that the suite let live (two drop the height kept below a part met again through a memo hit or a big noted part, one drops the stop at a part shared differently on a MERGE, one weighs a pair of exactly `NOTE_AT` values as noted); each changes only which road is kept, never an answer. At the merge the integrator added the review's two ready tests (the height below a hit, red under the first two; the merge, red under the third); the fourth, and a seeded differential test of the measure's count against `BIG_PARTS`'s own walk, are left to lane 17 continued. The first review's cut-off fuzz against `util.isDeepStrictEqual`, three orders, three fold kinds, two seeds, small and big arrays: no hidden change in 36 runs; the second review's long-sequence fuzz (one accumulator changed in place over 40 settles): none in 288000 settles; the third review's F1: none in 126391; round 4's road fuzz (40 linked tasks beside it, edits, relinks, shared and split tags, the tasks swapped for unlinked rows every 300 settles): none in 79200, 18710 of them on `EVERY_PART`, 188 changes of road, and its 396 emits that read the same by their paths were all changes in sharing alone; on round 5's code the road fuzz again (8 runs, 2 with acyclic relinks: 105600 settles, 28361 on `EVERY_PART`, 399 changes of road), the long-sequence fuzz (96000) and F1 (41980): no hidden change, and every spurious emit a change in sharing alone; on round 6's code the same 243580 settles: no hidden change, and run by run the same emits and changes of road; on round 7's code the same again, run by run. Tests that reached the budget with 101 paths to one array now use a typed array of 1000001 bytes (the first walk would compare that array once and never reach the second walk), and the second walk's count pins move by that array's share only. A reviewer read round 1 as an adversary and found no wrong "the same"; it found four statements in the notes the change made false, now fixed; in round 4 it read the roads ($3.00), found no wrong "the same", and found the cost flaw and six stale comments, fixed; in round 7 it read the new measure as an adversary ($3.36), found no fold that breaks its count, its time or the answer, and found three wording faults, fixed; rounds 5 and 6 spent nothing over the API. Gates on aba798b (the lane's head): data's battery 430/430, typecheck clean, perf m1-m4 PASS; fero v4 17f50fd against this tree: the contract 18/18, api/data.perf.ts 7/7, the full battery 1444/1445 (one test.todo, 1004 s) and the perf tier 67/67 (125 s). At the merge, on 5574496 and fero v4 1910496: data's battery 432/432, typecheck clean, perf M1 to M4 PASS; fero's contract 18/18, its full battery 1552 (1551 pass, 1 todo), the perf tier 69/69 and the sim tier 1000 of 1000 seeds.
+  Tests: the suite goes from 393 to 432 (ops/misc.test.ts 76 to 110, two of them the seventh review's ready tests added at the merge, conformance/conformance.test.ts 11 to 16). On the old code 38 of the final 124 fail (27 of round 4's 113), and on 551fdf5's code its six road tests do; on a17e57b's code 9 of the final 102 in ops/misc.test.ts fail, among them round 5's three (for example "only settle 1 walks BIG_PARTS over the whole fold", where a17e57b walks it on every settle from 3 on); on 1824e56's code and on fb8e1da's 11 of them: round 7's test of the measure of `BIG_PARTS` (the fifth review's fold with an array of 60000 numbers in front: a measuring settle lists the shared object 402 times, expected 4), its test that a measure lists none of the arrays it put off (4, expected 2), its five tests of what the measure counts, weighs, hits, where it stops by depth and where it stops at a part shared differently (on fb8e1da, two of them by the road kept: a part shared differently, and round 6's price fold), and the pins that count the measure's own work (on 60 linked tasks it now lists 18 tasks before it stops, against 330 in round 6 and 358 in round 5; on the early change 8, against 24); the oracle's say "Missing expected exception (ReplayError): a Map: a wrong value is caught", the named-key ones "by its paths: a named key changes: re-emits" (0 !== 1). Mutants in scratch copies: 8 of the named-key check, 15 of the first walk's note and the long strings, 15 of the oracle (its typed-array length check is redundant with its key check); in round 2, 3 of the side-by-side long strings, the two double walks the 24-level test now counts, the oracle's Set undo and Map missing key, the named keys' count, and 16 of the waiting listings (one of the named-key ones, N6, changes only cost); in round 3, 5 of the old way's end ("the named key leaves: the 17th change in a row: the old way has ended, nothing listed: listed 0 times", 2 !== 0, which round 2's code also gives), and since round 4 the third review's R3 too (the count compare sets when the walk the old way follows emits: "listed 2 times", 0 !== 2); in round 4, 21 of 24 of the roads, the three left (a tie that switches, the cost kept after a switch, named.saw kept after a try that gives up) changing only cost; in round 5, 15 of 17 of the measure rule (no cap, a measure only after a walk that said the same, always 1024, a wait of 16 after a walk not worth it, a tie that switches, notes that weigh nothing, ...), the two left being the named-key state not put back after a measure (cost only) and the cap's reset in `compare`'s `finally` (equivalent: every first walk sets the cap); in round 6, 5 of 6 of the cap by values (no cap by values, 2 set to 1 or 3, the values counted from `BUDGET` instead of from `budget.from`, `budget.from` never set), the one left (the old way's second walk on a measure given a whole budget) changing only cost; in round 7, 16 of 17 of the new measure (no pairs or no values added on meeting a kept part again, no depth stop, the stop at `DEEP` itself, the height never kept, one too many or one too few, a part that holds no value noted or keeping no height, a measure that lists, a part with another partner compared in full, a kept part replayed with any partner, no hit for a noted part, a memo hit counted as a hit, no `NOTE_W` for a noted part, the memo on a measure of `EVERY_PART` too), the one left (`budget.at` not reset after a walk) equivalent, and round 6's survivor gone with the walk it changed. The seventh review found four more real mutants of the measure that the suite let live (two drop the height kept below a part met again through a memo hit or a big noted part, one drops the stop at a part shared differently on a MERGE, one weighs a pair of exactly `NOTE_AT` values as noted); each changes only which road is kept, never an answer. At the merge the integrator added the review's two ready tests (the height below a hit, red under the first two; the merge, red under the third); the fourth, and a seeded differential test of the measure's count against `BIG_PARTS`'s own walk, are left to lane 17 continued. The first review's cut-off fuzz against `util.isDeepStrictEqual`, three orders, three fold kinds, two seeds, small and big arrays: no hidden change in 36 runs; the second review's long-sequence fuzz (one accumulator changed in place over 40 settles): none in 288000 settles; the third review's F1: none in 126391; round 4's road fuzz (40 linked tasks beside it, edits, relinks, shared and split tags, the tasks swapped for unlinked rows every 300 settles): none in 79200, 18710 of them on `EVERY_PART`, 188 changes of road, and its 396 emits that read the same by their paths were all changes in sharing alone; on round 5's code the road fuzz again (8 runs, 2 with acyclic relinks: 105600 settles, 28361 on `EVERY_PART`, 399 changes of road), the long-sequence fuzz (96000) and F1 (41980): no hidden change, and every spurious emit a change in sharing alone; on round 6's code the same 243580 settles: no hidden change, and run by run the same emits and changes of road; on round 7's code the same again, run by run. Tests that reached the budget with 101 paths to one array now use a typed array of 1000001 bytes (the first walk would compare that array once and never reach the second walk), and the second walk's count pins move by that array's share only. A reviewer read round 1 as an adversary and found no wrong "the same"; it found four statements in the notes the change made false, now fixed; in round 4 it read the roads, found no wrong "the same", and found the cost flaw and six stale comments, fixed; in round 7 it read the new measure as an adversary, found no fold that breaks its count, its time or the answer, and found three wording faults, fixed. Gates on aba798b (the lane's head): data's battery 430/430, typecheck clean, perf m1-m4 PASS; fero v4 17f50fd against this tree: the contract 18/18, api/data.perf.ts 7/7, the full battery 1444/1445 (one test.todo, 1004 s) and the perf tier 67/67 (125 s). At the merge, on 5574496 and fero v4 1910496: data's battery 432/432, typecheck clean, perf M1 to M4 PASS; fero's contract 18/18, its full battery 1552 (1551 pass, 1 todo), the perf tier 69/69 and the sim tier 1000 of 1000 seeds.
   Not done: a pin for a pair of exactly `NOTE_AT` values on the measure (a mutant that weighs it as noted still lives), and a seeded differential test of the measure's count against `BIG_PARTS`'s own walk (lane 17 continued).
 - 2026-11-29 — DATA 5 STARTS on the branch `data-5` (see "data 5" above):
   the row version. `write`/`remove` take an optional version, the lane takes
@@ -2085,3 +2227,19 @@ million rows read at fero's batch line or over it.
   writes' queued counts and births. Suite 652/652, the four type
   programs clean, the four perf gates green; fero's suite as at
   64518fc but for the eight tests that expected SCHEDULE 5, which pass.
+- 2026-12-07 — THE REVIEW OF THE MERGE FIXED (see "data 5" above). Each
+  in its own commit: a backing's fault met as a take's commit settles
+  breaks the backed source again, named once, never taken for a view's
+  throw; the cascade cap keeps the errors its flush collected before it;
+  clause 8's read of a row written twice counts a throw as a change; a
+  source a dropped commit had not settled commits next, in the same
+  flush; a write-free batch's attaches each run isolated; no queued write
+  is stranded at the end of a flush (an attach's write runs in it, a
+  queued write that throws is kept and the queue drains on); the error
+  for rows left out says when the backing failed to name one; three dead
+  lines go and four lines gain tests; the shipped `Teller` comment, the
+  pages and README say what is true, STATUS cites the commits on this
+  branch, and the landing page carries the owner's clause-4 line again.
+  Suite 672/672, the four type programs clean, the four perf gates
+  green; fero's suite as at fbfc1df but for one test that expects the
+  cap's error thrown alone.
