@@ -864,6 +864,59 @@ test('backed: a key that is not text, from keyOf, read, pass or a read-again ite
   }
 })
 
+test('backed: a read-again item whose read() throws, and a row told as an update whose bytes the decoder refuses as data compares the two rows (clause 8), break the source, each named as BACKING.md says', () => {
+  // The words each error starts with are pinned: a consumer's fault
+  // printer reads them.
+  const hand = (read: (n: RowNumber, o: RowRead) => boolean): { h: any; t: Teller } => {
+    let teller: Teller | null = null
+    const backing: RowBacking = {
+      bind: (t) => void (teller = t),
+      size: () => 1,
+      find: () => false,
+      read,
+      numOf: () => -1,
+      keyOf: (n) => (n === 0 ? 'a' : undefined),
+      pass: () => {},
+      listen: () => {},
+    }
+    return { h: backed(backing), t: teller as unknown as Teller }
+  }
+  // a read-again item's read() throws
+  {
+    const cause = new Error('the read failed')
+    const { h, t } = hand(() => {
+      throw cause
+    })
+    const seen = record(h) // data listens: the item's row is read
+    t.begin(new Uint8Array(1))
+    const said = "the backing's a read-again item's read() threw (BACKING.md section 3): the read failed"
+    assert.throws(() => t.again(0 as RowNumber, -1, 0), (e: Error) => e === h[node].fault)
+    assert.deepStrictEqual(seen.batches, [])
+    assert.strictEqual(h[node].broken, true)
+    assert.strictEqual(h[node].fault.message, `data: ${said}`, 'the fault, as named')
+    assert.strictEqual(h[node].fault.cause, cause, "the backing's throw is its cause")
+    assert.throws(() => h[value], (e: Error) => e.message.includes(`is broken, since: ${said}`))
+    assert.strictEqual(runtime().spanOwner, null)
+  }
+  // an update's row before and row after, each a float cut short (tag 6,
+  // five bytes): the compare that tells a phantom update makes the values
+  {
+    const { h, t } = hand(() => false)
+    const seen = record(h)
+    const bytes = new Uint8Array([0, 6, 1, 2, 3, 4, 6, 1, 2, 3, 4])
+    t.begin(bytes)
+    const said = /is broken, since: the backing gave a row whose bytes are not a value \(BACKING\.md section 4\): /
+    assert.throws(() => t.notice(0 | BEFORE, 0 as RowNumber, 1, 6, 5, 1, 5), (e: Error) => e === h[node].fault)
+    assert.deepStrictEqual(seen.batches, [])
+    assert.strictEqual(h[node].broken, true)
+    const fault = h[node].fault
+    assert.match(fault.message, /^data: the backing gave a row whose bytes are not a value \(BACKING\.md section 4\): /, 'the fault, as named')
+    assert.ok(fault.cause instanceof Error && fault.message.endsWith(fault.cause.message.replace(/^data: /, '')), "the decoder's error is its cause")
+    assert.throws(() => h[value], said)
+    assert.strictEqual(runtime().spanOwner, null)
+  }
+})
+
 test('backed: a key is read only for a row the take makes a delta for; a number data never held is never asked (B6)', () => {
   const b = new OnlyHeldKeys({ rows: { a: { n: 1 } } })
   const h = backed(b)
@@ -1895,15 +1948,26 @@ test('backed: a sink asked for inside a take where an operator throws attaches a
 function faultable(rows: Record<string, unknown>): {
   ref: RefBacking
   h: any
-  arm: { pass: boolean; read: boolean; find: boolean; size: boolean; numOf: boolean; bad: boolean }
+  arm: { pass: boolean; read: boolean; find: boolean; size: boolean; numOf: boolean; bad: boolean; badRead: boolean }
   hook: { fn: (() => void) | null }
 } {
   const ref = new RefBacking({ rows })
-  const arm = { pass: false, read: false, find: false, size: false, numOf: false, bad: false }
+  const arm = { pass: false, read: false, find: false, size: false, numOf: false, bad: false, badRead: false }
   const hook: { fn: (() => void) | null } = { fn: null }
   let bytes: Uint8Array | null = null
   const fails = (call: keyof typeof arm): void => {
     if (arm[call]) throw new Error(`the backing failed a ${call}`)
+  }
+  // badRead: a row read by key, by number or in a pass comes with bytes the
+  // decoder refuses (tag 0xEE), in a copy
+  const spoil = (found: boolean, o: RowRead): boolean => {
+    if (found && arm.badRead) {
+      const b = new Uint8Array(o.buf.subarray(o.at, o.at + o.len))
+      b[0] = 0xee
+      o.buf = b
+      o.at = 0
+    }
+    return found
   }
   const backing: RowBacking = {
     bind: (t: Teller) =>
@@ -1924,11 +1988,11 @@ function faultable(rows: Record<string, unknown>): {
         abort: (r) => t.abort(r),
       }),
     size: () => (fails('size'), ref.size()),
-    find: (k, o) => (fails('find'), ref.find(k, o)),
-    read: (n, o) => (fails('read'), ref.read(n, o)),
+    find: (k, o) => (fails('find'), spoil(ref.find(k, o), o)),
+    read: (n, o) => (fails('read'), spoil(ref.read(n, o), o)),
     numOf: (k) => (fails('numOf'), ref.numOf(k)),
     keyOf: (n) => ref.keyOf(n),
-    pass: (o, v) => (fails('pass'), ref.pass(o, v)),
+    pass: (o, v) => (fails('pass'), ref.pass(o, () => (spoil(true, o), v()))),
     listen: (on, f) => ref.listen(on, f),
   }
   const h = backed(backing)
@@ -2222,31 +2286,41 @@ test('backed: a backing\'s fault met in a plain source\'s commit, outside any ta
   }
 })
 
-test('backed: a backing call that throws in a read, outside a take or inside a batch, breaks the source, naming it, and is thrown (BACKING.md section 4)', () => {
-  const cases: [keyof ReturnType<typeof faultable>['arm'], (h: any) => unknown][] = [
-    ['find', (h) => h.a[value]],
-    ['size', (h) => h.rowCount()],
-    ['pass', (h) => h[value]],
-    ['numOf', (h) => h.filter(() => true).get('a')[value]],
+test('backed: a backing call that throws in a read, or bytes it gives that the decoder refuses, outside a take or inside a batch, breaks the source, naming it, and is thrown (BACKING.md section 4)', () => {
+  const cases: [keyof ReturnType<typeof faultable>['arm'], (h: any) => unknown, string][] = [
+    ['find', (h) => h.a[value], 'a read by key'],
+    ['find', (h) => versionOf(h, 'a'), 'versionOf'],
+    ['size', (h) => h.rowCount(), 'rowCount'],
+    ['pass', (h) => h[value], '[value]'],
+    ['pass', (h) => h.first(), 'first()'],
+    ['pass', (h) => h.last(), 'last()'],
+    ['numOf', (h) => h.filter(() => true).get('a')[value], "a view's read by key"],
+    ['badRead', (h) => h.a[value], 'a read by key'],
+    ['badRead', (h) => h[value], '[value]'],
+    ['badRead', (h) => h.filter(() => true).get('a')[value], "a view's read by key"],
   ]
   for (const inBatch of [false, true])
-    for (const [call, read] of cases) {
+    for (const [call, read, what] of cases) {
       const { ref, h, arm } = faultable({ a: { v: 1 } })
-      if (call === 'numOf') read(h) // makes the view; the read below makes a text key a row number
+      if (what === "a view's read by key") read(h) // makes a view first; the read below makes a text key a row number
       arm[call] = true
-      const named = new RegExp(`the backing's ${call}\\(\\) threw \\(BACKING\\.md section 3\\): the backing failed a ${call}`)
-      assert.throws(() => (inBatch ? batch(() => read(h)) : read(h)), named, `${call}${inBatch ? ' inside a batch' : ''}`)
+      const named =
+        call === 'badRead'
+          ? /the backing gave a row whose bytes are not a value \(BACKING\.md section 4\): value tag 238 at byte 0/
+          : new RegExp(`the backing's ${call}\\(\\) threw \\(BACKING\\.md section 3\\): the backing failed a ${call}`)
+      assert.throws(() => (inBatch ? batch(() => read(h)) : read(h)), named, `${call}, ${what}${inBatch ? ', inside a batch' : ''}`)
       arm[call] = false
       brokenBy(ref, h, named, [])
     }
-  // a filter over a plain source, read inside a batch, whose function reads
-  // the backed source: a row the function throws on is left out of that
-  // read, but the backing's fault is not the function's own: it is thrown
-  {
+  // a filter or a map over a plain source, read inside a batch, whose
+  // function reads the backed source: a row the function throws on is left
+  // out of that read, but the backing's fault is not the function's own:
+  // it is thrown
+  for (const op of ['filter', 'map'] as const) {
     const { ref, h, arm } = faultable({ a: { v: 1 } })
     const P = $({ x: 1 }) as any
     let once = false
-    const F = P.filter(() => {
+    const reads = (r: number): number => {
       if (once) {
         once = false
         arm.find = true
@@ -2256,8 +2330,9 @@ test('backed: a backing call that throws in a read, outside a take or inside a b
           arm.find = false
         }
       }
-      return true
-    })
+      return r
+    }
+    const F = op === 'filter' ? P.filter((r: number) => reads(r) > 0) : P.map(reads)
     const named = /the backing's find\(\) threw \(BACKING\.md section 3\): the backing failed a find/
     assert.throws(
       () =>
@@ -2267,10 +2342,34 @@ test('backed: a backing call that throws in a read, outside a take or inside a b
           void F[value]
         }),
       named,
+      op,
     )
-    assert.deepStrictEqual(F[value], { x: 2 })
+    assert.deepStrictEqual(F[value], { x: 2 }, op)
     brokenBy(ref, h, named, [])
   }
+})
+
+test('backed: a row read by number as a take\'s commit settles (the row that comes into a limit window) whose read() throws breaks the source, naming the read() once; the window is not stopped and its sink is told nothing (BACKING.md section 4)', () => {
+  const { ref, h, arm, hook } = faultable({ a: { v: 1 }, b: { v: 2 }, c: { v: 3 }, d: { v: 4 } })
+  const w = h.az('v').limit(2)
+  const seen = record(w)
+  ref.take() // the take that turns listening on reads every row again (B5)
+  assert.deepStrictEqual(w[value].map((r: any) => r.v), [1, 2])
+  hook.fn = () => {
+    arm.read = true // after the take's notice: the commit reads c by number
+  }
+  ref.remove('a')
+  const named = /the backing's read\(\) threw \(BACKING\.md section 3\): the backing failed a read/
+  let e: unknown = null
+  try {
+    ref.take()
+  } catch (x) {
+    e = x
+  }
+  arm.read = false
+  namedOnce(e, h, named, 'the window')
+  assert.strictEqual(w[node].disposed, false, 'the window is the source\'s, not stopped as a view whose function threw')
+  brokenBy(ref, h, named, [seen])
 })
 
 test('backed: a reactive compare whose threshold throws leaves every row out, names them by text key in text order, and takes them back when the threshold moves again (SCHEDULE 5)', () => {

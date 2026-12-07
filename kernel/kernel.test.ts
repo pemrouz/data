@@ -1301,6 +1301,49 @@ test('runtime: each source the commits that unwind had not settled commits after
   same(seen, ['R1', 'P2', 'Q2', 'R2']) // each goes on
 })
 
+test('runtime: a view made in the batch over a source that settled before the commit unwound keeps its birth while another source is left to commit: that commit gives it its source\'s writes since the making (conform, and as a view made after it on a twin runtime)', () => {
+  // P, Q and R are written in one batch; V and its map W are made over P
+  // between two writes to it (V keeps a birth: P's state with w). P
+  // settles first, so V is on the commit's list when Q's fan-out throws;
+  // R had not settled, so it commits next, in the same flush. V's birth
+  // must stay for that commit: it is how V takes x, written after it was
+  // made, as P will not commit it again. A birth dropped there left V
+  // without x for good.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { p: 0 })
+  const Q = new SourceNode<number>(rt, { q: 0 })
+  const R = new SourceNode<number>(rt, { r: 0 })
+  const fault = new Error('Q fault')
+  let arm = false
+  faulty(Q, fault, () => arm)
+  let V: DataNode<number> | null = null
+  let W: DataNode<number> | null = null
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        P.write('w', [], 1)
+        V = filter(P, () => true) // made after P's write: a birth
+        conform(V)
+        W = map(V, (v) => v * 2) // over a view made in the batch
+        conform(W)
+        P.write('x', [], 2) // a write after the making
+        Q.write('q', [], 1)
+        R.write('r', [], 1)
+        arm = true
+      }),
+    (e: unknown) => e === fault,
+  )
+  arm = false
+  same(rt.dropped?.error, fault)
+  const twin = new Runtime()
+  const P2 = new SourceNode<number>(twin, { p: 0, w: 1, x: 2 })
+  same([...V!.snapshot()], [...filter(P2, () => true).snapshot()])
+  same([...W!.snapshot()], [...map(filter(P2, () => true), (v) => v * 2).snapshot()])
+  P.write('y', [], 3) // conform: V and W take y once, and nothing again
+  same([...V!.snapshot()], [['p', 0], ['w', 1], ['x', 2], ['y', 3]])
+  same([...W!.snapshot()], [['p', 0], ['w', 2], ['x', 4], ['y', 6]])
+})
+
 test('runtime: births held by a commit that unwinds after every source settled go with it: later views made in a batch take their batches once (conform, and as views made after them on a twin runtime)', () => {
   const twinOf = (rows: Record<string, number>): number[][] => {
     const t = new Runtime()
