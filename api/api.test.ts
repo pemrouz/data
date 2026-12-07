@@ -3708,6 +3708,31 @@ test('over a backed source, an except or an intersect is cut off when any operan
   }
 })
 
+// A union's copy asks each operand, in order, for a key's row then: an
+// operand that did not hold the key must answer that it had none, though
+// the parent it reads its rows through holds it (a between's row outside
+// its window, an except's row it left out), or the union would copy that
+// parent's row in place of the row of the operand that held it.
+test('a union cut off copies, for a key an operand did not hold, the row of the operand that held it: a between\'s row outside its window and an except\'s or an intersect\'s left-out row are not taken for it', () => {
+  const mk: Record<string, (S: any) => any> = {
+    between: (S) => S.between('n', [0, 5]),
+    except: (S) => S.except(S.filter((r: any) => r.n > 5)),
+    intersect: (S) => S.intersect(S.filter((r: any) => r.n <= 5)),
+  }
+  for (const [k, make] of Object.entries(mk)) {
+    const S = $({ a: { n: 1 }, b: { n: 9 } })
+    const M = S.map((r: any) => ({ n: r.n, m: true })) // b's row here is not S's
+    const U = make(S).union(M)
+    const last = { a: { n: 1 }, b: { n: 9, m: true } }
+    same(U[value], last, k)
+    M.dispose() // U is cut off with it, and copies its rows (the first operand is live)
+    same(U[node].kept !== null, true, k)
+    same(U[value], last, `${k}: b is the map's row, as it was`)
+    S.get('b').set('n', 10)
+    same(U[value], last, k)
+  }
+})
+
 test('the copy a view cut off keeps reads each parent it reads from once: a union of a view with a disposed filter of it reads the view in one snapshot at most (distinct, keys, filter, map; rows read counted)', () => {
   const N = 400
   const start: Record<string, { n: number }> = {}
