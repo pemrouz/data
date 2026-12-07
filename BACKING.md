@@ -321,7 +321,10 @@ then reads the source throws there, naming the fault.
   the take's deferred attaches run, and `end` throws clause 4's
   `AggregateError` with the operator's error and the refusal (B2). The
   first code attached it before the fault was recorded, with the dropped
-  take's rows in its first state.
+  take's rows in its first state. A mirror moved to a broken source, or to
+  a view whose rows come from one, throws too, naming the fault, and
+  changes nothing *(changed 2026-12-07, after the round's recheck: the
+  code before linked the mirror below a node no commit reaches again)*.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
@@ -812,11 +815,20 @@ planted in a scratch copy (a reviewer shows it).
   and on, and B5's read-again takes come with rows. After every take: A
   and B byte-equal, every live output exactly (its reads, and each
   subscription's stream from its first state on), and A against the plain
-  source as sets, by C4's rule. A view is never made inside a take there;
-  a view made inside an open batch, or between two notices of a take,
-  takes it once, checked by hand *(changed 2026-12-07, after step 3's
-  review: until then such a view took the batch twice, `data` 4's own
-  fault, fixed in that round)*. **Counted rows.** A hook in the decoder counts each row it
+  source as sets, by C4's rule. In the runs that do not overflow (half of
+  them), views are made inside takes too: from inside a take, after its
+  first item (between two notices, after a read-again item, or in a lean
+  take), and from the take's commit hook (`Runtime.onCommit`, as the
+  commit ends); the plain source makes them inside its batch and from its
+  commit; each is compared as the other views are *(changed 2026-12-07,
+  after the round's recheck: until then a view was never made inside a
+  take there, and a view made inside an open batch, or between two notices
+  of a take, was checked by hand; until step 3's review such a view took
+  the batch twice, `data` 4's own fault, fixed in that round; the
+  recheck after it found one more shape of it, a view over a reactive
+  view after a write to its argument's source, and the next round's
+  seeded run another, the same in a batch an effect queues, both fixed in
+  that next round)*. **Counted rows.** A hook in the decoder counts each row it
   makes by its number of fields, and the backing counts every call: a take
   while nothing listens makes no row and no backing call; a take while
   only `sum('price')` and `length()` listen, over rows of three fields or

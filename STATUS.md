@@ -351,7 +351,7 @@ the bullets below and in the log.
   C4 will meet it); a row key `'__proto__'`; backed rows typed `R`, not
   `Readonly<R>`; an operator made between two notices of a take applies
   the take twice (data 4 too, for an operator made mid-batch; closed at
-  step 3's review); `between`,
+  step 3's review, its last shapes after that review's recheck); `between`,
   `limit` and `top` call `parent.rowAt` per row, a backing read each; `'k'
   in h` and `Object.keys(h)` on a backed handle decode every row; the main
   entry now loads three more modules (value, backing, backed).
@@ -744,7 +744,11 @@ change stricter; with it, the points step 2's recheck had left):
   clause 3 (each node processes each commit once). The test covers 31
   kinds of view in five shapes over a plain source, and one over a take
   *(each fails on the code before)*; m2's batch shape, alternated seven
-  times, is unchanged (0.039 ms a commit).
+  times, is unchanged (0.039 ms a commit). *(The recheck after found two
+  shapes this missed, a view over a reactive view after a write to its
+  argument's source and the same in a batch an effect opens, and an
+  update for every row from a parent whose reads make rows again; fixed
+  after it, below.)*
 
 Each fix ships a test that fails on the code before it; each planted
 mistake the reviews named turns the suite red *(checked, in a scratch
@@ -921,6 +925,159 @@ bench, the build's smoke, the version and the docs.
 - **Tests:** 520, all passing; the four type programs pass *(checked)*.
   fero's suite was not run again: no runtime code changed since step 3's
   review ran it.
+
+### The recheck of step 3's review, fixed
+
+A recheck of the round that fixed step 3's review found one fault that
+round said it had closed, three gaps in its checks and five notes. What to
+do with each was decided before any code. Each fix ships a test that fails
+on the code before it (4183ea1), and each mistake the recheck planted,
+planted again in a scratch copy, turns the suite red *(checked)*. No
+SCHEDULE clause changed: clause 3 (each node processes each commit once)
+now holds for the shapes below, and clauses 2, 7 and 8 read as before.
+
+- **A view made in a batch over a reactive view** took the argument's
+  change twice. A reactive view (`gt` with a reactive threshold, `za` or
+  `top` with a reactive window, `sum` or `max` with a reactive column)
+  reads its argument's new value at once inside a batch (clause 2), but
+  takes it only at the commit after the argument's, through its hidden
+  param source. A view made over it, inside the batch and after a write to
+  the argument's source, had that write in its first state, kept no birth,
+  and took the change again at the param commit: legality faults, and
+  `distinct` and `group` threw and dropped the commit (the same at
+  db25ec9). Now a node records the nodes its reactive arguments read
+  (`args`, filled by `bindParam`), and the walk for a write above a view
+  made in a batch follows them as it follows parents. The seeded run below
+  found the same fault through the write queue: an effect of the
+  argument's commit opens a batch, which runs before the reactive view's
+  param write waiting behind it in the queue. Now a source with a write
+  waiting in the queue counts as written above. Two hand tests: twelve
+  kinds of view over four reactive views (48 cases, 28 of them wrong
+  before), and eight kinds made in a batch an effect opens *(each fails on
+  the code before; the second also with the first fix alone)*.
+- **A seeded run of views made inside batches**
+  (`conformance/born.test.ts`): 24 seeds of 30 batches, some nested and
+  some opened by an effect, write a keyed source, an array source and a
+  control source, and make views of 34 kinds at random points inside them:
+  over the sources, over views made before the batch (reactive ones among
+  them), over views made earlier in the batch, and over mirrors that move.
+  Each is checked by `conform()` from its first state on, and after each
+  batch compared with the same chain of views made fresh on a twin runtime
+  told the same writes. `limit`, `reverse` and `length(fn)` are checked by
+  their output only, as in the hand test (the first two follow the order
+  rows came in; the third keeps a bucket that empties). Two faults of data
+  4's own are left out and named (below). Floors keep it from passing by
+  making nothing: 1,797 views made, 437 over a reactive view, 261 in a
+  queued batch, 195 in a nested one, 555 mirror moves, 31,113 comparisons.
+  It takes about 1.6 s; it fails at 4183ea1 (8 of the 24 seeds) and with
+  the first fix alone (2, both the queued shape); 300 seeds pass here
+  *(checked)*.
+- **No update for a row that did not change.** At the commit, a view made
+  in a batch compared each of its parent's rows with `Object.is`, so a
+  parent whose read makes its rows again (a `map`, and every backed
+  source, which makes each row from bytes) gave an update for every row: a
+  filter made in a batch over a map of 1,000 rows gave out 999 updates at
+  the commit, and a `tap` made in a batch or in a take was told every row
+  again, each equal to its first state. Now an update goes out only when
+  the row's content differs (arrays, plain objects and bytes by content,
+  objects with the same keys in the same order; anything else by
+  `Object.is`), and a scalar parent's value is compared the same way.
+  Tests over a map and over a take *(each fails on the code before)*;
+  counted in the take's test: 4 passes of the backing and no read by key.
+- **G11's test** makes each view over a filter made before the batch too,
+  and has a filter whose second parent is a scalar view. Planted: a walk
+  of direct parents only turns 35 of its cases red, a scalar parent's
+  change ignored four; before, both left the suite green *(checked)*.
+- **G9's test** holds `X.az('n').limit(P.k)` and `X.az('n').gt('n', P.t)`
+  too, with writes to `P` after the break. Planted: `cutOff` not walking
+  down turns it red; before, the suite stayed green *(checked)*.
+- **`mirror.set()`** to a broken backed source, to a view of it or (from a
+  mirror over a bucket view) to a bucket view of it throws, naming the
+  fault, and links nothing *(the test fails on the code before, where all
+  three linked the mirror)*.
+- **C6's seeded run makes views inside takes.** In the runs that do not
+  overflow, a take now and then makes a view from inside it, after its
+  first item (between two notices, after a read-again item, or in a lean
+  take), and one from the take's commit hook (`Runtime.onCommit`); the
+  plain source makes them inside its batch and from its commit; each is
+  compared as the other views are. Their draws are their own, so the
+  overflowing runs are as before. 132 views made inside takes (6 in lean
+  takes, 32 in read-again takes) and 92 from the hook. It found no fault.
+  With the birth of a view made in a batch taken out (planted), it turns
+  red; the run before stayed green under that plant *(checked)*. About
+  0.9 s, from 0.7.
+- **Views made in a batch over one parent share one copy of its rows.**
+  A view made in a batch after a write keeps its parents' rows until the
+  commit. Views made over one parent while no write comes between their
+  makings now share one copy (`Runtime.sharedBirths`, dropped at every
+  write), and at the commit the parent is read once and each shared
+  birth's change worked out once (`sharedNow`). Counted: ten views share
+  one copy, a write between makes a second, and the commit reads the
+  source once; ten views made between two notices of a take read the
+  backing 12 times, from 30 *(both counted tests fail on the code
+  before)*. A write pays one more null check.
+- **What making views in a batch costs.** The recheck's probe: 10,000
+  rows, each case the median of 7 batches, three runs of each code, turn
+  about, under the box's lock (db25ec9 had no births; 4183ea1 is the code
+  before this round), ms a batch *(measured, on a shared box)*:
+
+  | | db25ec9 | 4183ea1 | here |
+  |---|---|---|---|
+  | 100 filters and 100 `sum('n')`, made after a write | 148 to 192 | 551 to 571 | 155 to 166 |
+  | the same, made before any write | 175 to 195 | 170 to 206 | 170 to 198 |
+  | a chain of 50 filters, each over the last, made after a write | 1,791 to 2,092 | 4,047 to 4,326 | 3,760 to 3,844 |
+  | 50 filters over a map, made after a write | 185 to 206 | 463 to 614 | 192 to 237 |
+
+  Views made side by side over one parent now cost about what they did
+  before births. A chain still costs about twice: each level keeps its own
+  birth, a read of its parent, which inside a batch is made again from the
+  source (so a level costs as many steps as there are levels above it).
+  What a birth holds until the commit: one copy of a parent's rows (and
+  its order) for each run of makings over it with no write between; a
+  chain holds one a level *(reasoned from the code; counted by the tests
+  above)*.
+- **Tests:** 520 before, 527 after (seven new; G9's, G11's and C6's seeded
+  tests grew), all passing; the four type programs pass. The suite took
+  15.6 s before and 18.5 to 22.0 s here in its last three runs
+  (born.test.ts 1.6 s, C6 0.2 s more) *(measured, on a shared box)*. The recheck's probe of every operator and subscription
+  over plain sources, in three modes, gives the same 9,244 lines here as
+  at db25ec9 *(checked)*.
+- **Perf:** the four gates pass every run, no ceiling widened; three runs
+  of each, turn about, 4183ea1 then here: m1 bare 1.035 to 1.544 µs, 0.701
+  to 1.016; chain 1.713 to 1.875, 1.485 to 1.533; ratio 1.326 to 2.127,
+  1.617 to 2.248; m2 brush 0.296 to 0.338 ms, 0.254 to 0.312; batch 0.041
+  to 0.080, 0.062 to 0.090; m3 frame-16 best 0.576 to 0.824 µs, 0.662 to
+  0.754, with versions 0.630 to 0.774, 0.559 to 0.751; m4 B1 132.3 to
+  132.4 and 128.8 to 128.9 B a record, 132.3 to 132.6 and 128.7 to 128.9;
+  B2 below 0 both; B3 best 0.529 to 1.257, 0.476 to 1.169; B4 best 0.509
+  to 0.745, 0.637 to 0.741; B5 best 0.393 to 0.517, 0.341 to 0.511. m2's
+  batch sat higher here in two of three, so it ran six more times each,
+  turn about (0.051 to 0.082 there, median 0.063; 0.052 to 0.094 here,
+  median 0.070), and six times in one process with both trees loaded,
+  three in each order (here against there 0.89 to 1.19, median 1.09). It
+  may cost up to about a tenth more here, which this box's spread cannot
+  tell from noise, far under its ceiling of 0.5 ms. On its path this round
+  adds a null check a write, two stores a commit and one field a node
+  *(measured, on a shared box)*.
+- fero's suite was not run: this machine has no fero v4 checkout beside
+  data. Its contract ride is `conformance/schedule.test.ts`, which passes
+  in the suite.
+
+**Left open after the recheck** (each `data` 4's own, or the same at
+db25ec9; the seeded run leaves the second and third out):
+
+- A view made in a batch over a view disposed in the same batch reads, at
+  the commit, its parent's state from before the batch (db25ec9 kept its
+  state from the making); stale either way, and reads below a disposed
+  parent promise nothing.
+- A mirror over a mirror (or over a tap of one) whose inner view moves
+  from an ordered view to an unordered one keeps an empty order and reads
+  `[]`.
+- A child that outlives its disposed parent (a filter with a dependency)
+  calls the user's function with undefined rows at a later commit.
+- A few `between` and `za` replay mismatches under heavy mirror moves.
+- A chain of views made in a batch after a write costs about twice what
+  it did before births (above).
 
 ### Next
 
@@ -1198,3 +1355,15 @@ million rows read at fero's batch line or over it.
   version is `5.0.0-pre.0` (SCHEDULE_VERSION stays 4); README gains a
   data 5 section. Publishing is the owner's. Suite 520/520, the four type
   programs clean.
+- 2026-12-07 — THE RECHECK OF STEP 3'S REVIEW FIXED (see "data 5"
+  above). Each in its own commit: a view made in a batch over a reactive
+  view takes the argument's change once (the walk follows reactive
+  arguments, and counts a source with a write waiting in the queue); a
+  seeded run of views made inside batches (`conformance/born.test.ts`); a
+  view made in a batch is given no update for a row whose content did not
+  change; G11's test makes views over a view made before the batch and
+  one with a scalar second parent; G9's test holds views two levels below
+  a broken source; `mirror.set()` to a broken source or a view of it
+  throws; C6's seeded run makes views inside takes; views made in a batch
+  over one parent share one copy of its rows. Suite 527/527, the four type
+  programs clean, the four perf gates green.
