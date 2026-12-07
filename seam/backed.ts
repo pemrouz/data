@@ -82,9 +82,13 @@
 // same runtime, is refused and breaks the source too: the backing's reads
 // may already show the take that data refused. A call from inside the
 // take's own commit leaves that commit to complete. end() may throw clause
-// 4's AggregateError after a completed commit; that does not break it. An
-// operator that throws as the take's commit settles does: that commit did
-// not complete (BACKING.md B2).
+// 4's AggregateError after a completed commit; that does not break it, nor
+// does an operator that throws as the take's commit settles (SCHEDULE
+// clause 4, VERSION 5: a filter, map or compare filter leaves the row out,
+// any other operator is stopped, and the commit completes). A commit that
+// does not complete does break it: one that unwinds, which only a throw
+// from data's own commit code outside a view's settle can do (BACKING.md
+// B2).
 
 import { DataNode, cutOff, type RowDomain } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
@@ -621,10 +625,10 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   }
 
   // The take's commit. It may throw clause 4's AggregateError when a sink
-  // threw: the commit has then completed, and the source is not broken (B2).
-  // When an operator throws while the commit settles, the commit does not
-  // complete and the views after it lose the take for good: the source is
-  // broken, naming that error, and the error is thrown (B2).
+  // or a view threw: the commit has then completed, and the source is not
+  // broken (B2; SCHEDULE clause 4, VERSION 5). When the commit unwinds, it
+  // does not complete and the views after the throw lose the take for good:
+  // the source is broken, naming that error, and the error is thrown (B2).
   takeEnd(): void {
     if (this.fault !== null) throw this.brokenInTake()
     const take = this.take
@@ -676,8 +680,9 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     }
   }
 
-  // The take's commit did not complete: an operator threw as it settled, so
-  // the views after it lost the take for good. The source breaks as the
+  // The take's commit did not complete: it unwound as it settled (a throw
+  // from data's own commit code; a view's throw never unwinds it), so the
+  // views after the throw lost the take for good. The source breaks as the
   // runtime drops the commit, before the attaches deferred into the take
   // run: a sink asked for inside the take is refused, naming this fault,
   // like one asked for after (section 4). end() then throws the commit's
@@ -686,7 +691,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   private readonly commitDropped = (seq: number, error: unknown): void => {
     if (seq !== this.commitSeq) return // a later commit of the flush (a queued write)
     const why = error instanceof Error ? error.message : String(error)
-    this.fail(new Error(`data: the take's commit did not complete, an operator threw as it settled (BACKING.md B2): ${why}`, { cause: error }))
+    this.fail(new Error(`data: the take's commit did not complete, it unwound as it settled (BACKING.md B2): ${why}`, { cause: error }))
   }
 
   // The shell could not finish the take (B2): drop it, close data's batch,

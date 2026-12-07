@@ -1221,6 +1221,48 @@ test('runtime: a commit that unwinds after a map left a row out names both, and 
   same(m.snapshot().get('b'), 3)
 })
 
+test('runtime: a view made in a batch whose rebirth throws is stopped like any view that throws; the commit completes (clause 4, VERSION 5)', () => {
+  // At the batch's commit a view made in it first takes each parent's
+  // change since its making (rebirth), which reads the parent: here a
+  // parent whose read throws then. The view is stopped; every other node
+  // and effect takes the commit.
+  const rt = new Runtime()
+  const src = new SourceNode<number>(rt, { a: 1 })
+  const p = filter(src, () => true)
+  const readErr = new Error('the read threw')
+  let armed = false
+  const real = p.snapshot.bind(p)
+  p.snapshot = () => {
+    if (armed) throw readErr
+    return real()
+  }
+  const sib = filter(src, (v) => v > 0)
+  conform(sib)
+  const told: string[] = []
+  sib.connect({ wantsOrder: false, origin: null, apply: (b) => told.push(...b.rows.map((d) => `${d.op} ${String(d.key)}`)) })
+  let x: DataNode<any> | null = null
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        src.write('b', [], 2)
+        x = map(p, (v) => v * 10) // a write above: it keeps a birth
+        armed = true
+      }),
+    (e: any) =>
+      e instanceof AggregateError &&
+      e.message === 'data: 1 view(s) failed during commit' &&
+      /^data: map view threw during a commit and is stopped/.test(e.errors[0].message) &&
+      e.errors[0].cause === readErr,
+  )
+  armed = false
+  assert.strictEqual((x as unknown as DataNode<any>).disposed, true)
+  same(told, ['add b'])
+  same(p.snapshot().get('b'), 2)
+  same(rt.dropped, null)
+  src.write('c', [], 3)
+  same(told, ['add b', 'add c'])
+})
+
 // ── consolidation faults that data 5's check C2 found (BACKING.md C2) ────────
 
 test('batch consolidation: a remove then an add of an Object.is-equal row annihilates (no phantom update, clause 8)', () => {

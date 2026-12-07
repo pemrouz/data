@@ -1707,6 +1707,66 @@ test('after a batch queued by an effect and a queued write that changes nothing,
   }
 })
 
+test('a view made inside a batch whose function throws at the batch\'s commit is isolated as any view: a filter leaves the row out (as one made after the batch whose function says no), a sort is stopped; the commit completes (SCHEDULE 5)', () => {
+  const pred = (r: any) => r.w.v > 1 // throws on a row whose w is null
+  const safe = (r: any) => {
+    try {
+      return pred(r)
+    } catch {
+      return false
+    }
+  }
+  const rows = { x: { w: { v: 1 } }, y: { w: { v: 2 } } }
+  const rt = new Runtime()
+  const s = $(rows, { runtime: rt })
+  const before = s.filter((r: any) => r.w !== null)
+  conform(before[node])
+  const told: string[] = []
+  before.sink({ apply: (b: any) => void told.push(...b.rows.map((d: any) => `${d.op} ${d.key}`)) })
+  let f: any = null
+  let o: any = null
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        s.set('z', { w: { v: 3 } }) // a write above: the views made next keep a birth
+        f = s.filter(pred)
+        o = s.az((a: any, b: any) => a.w.v - b.w.v)
+        conform(f[node])
+        conform(o[node])
+        s.set('q', { w: null }) // the function throws on q at the commit
+        s.set('y', { w: { v: 0 } })
+      }),
+    (e: any) =>
+      e instanceof AggregateError &&
+      e.message === 'data: 2 view(s) failed during commit' &&
+      /^data: az view threw during a commit and is stopped/.test(e.errors[0].message) &&
+      e.errors[1].message === 'data: filter threw on row "q" — left out of that view until the row changes',
+  )
+  assert.strictEqual(o[node].disposed, true)
+  assert.strictEqual(f[node].birth, null)
+  assert.deepStrictEqual(told, ['add z', 'update y']) // a view made before took the commit
+  // the same filter made after the batch on a twin runtime, its function
+  // saying no where this one throws: the same rows, and the same batches
+  const rt2 = new Runtime()
+  const s2 = $(rows, { runtime: rt2 })
+  s2.set('z', { w: { v: 3 } })
+  s2.set('q', { w: null })
+  s2.set('y', { w: { v: 0 } })
+  const f2 = s2.filter(safe)
+  assert.deepStrictEqual(f[value], f2[value])
+  const a: string[] = []
+  const b: string[] = []
+  f.sink({ apply: (x: any) => void a.push(...x.rows.map((d: any) => `${d.op} ${d.key}`)) })
+  f2.sink({ apply: (x: any) => void b.push(...x.rows.map((d: any) => `${d.op} ${d.key}`)) })
+  for (const t of [s, s2]) {
+    t.set('q', { w: { v: 5 } }) // the left-out row is asked again, and comes in
+    t.set('x', { w: { v: 7 } })
+  }
+  assert.deepStrictEqual(a, ['add q', 'add x'])
+  assert.deepStrictEqual(a, b)
+  assert.deepStrictEqual(f[value], f2[value])
+})
+
 // A flush that ends in the cascade cap's throw keeps the births still
 // waiting: the cap's throw leaves the last queued batch's write to s
 // uncommitted, and the views that batch made after it (with births) must

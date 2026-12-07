@@ -10,9 +10,13 @@
 //   height order; no sink sees a half-applied graph.
 // - Clause 2: a read made while a take is told shows the take (B1), and no
 //   effect fires until its end().
-// - Clause 4: the take's effects run after every view has settled, each
-//   isolated; their failures come out of end() as one AggregateError, after
-//   the commit is complete, and the source goes on.
+// - Clause 4 (SCHEDULE_VERSION 5): the take's effects run after every view
+//   has settled, each isolated; their failures come out of end() as one
+//   AggregateError, after the commit is complete, and the source goes on.
+//   Views are isolated too: a filter whose function throws on a row leaves
+//   that row out and asks again at the row's next notice or read-again
+//   item; any other view that throws is stopped (disposed), and the source
+//   is told it no longer listens. Neither breaks the source.
 // - Clause 5: a write from an effect, to a plain source, is the next commit.
 // - Clause 6: a backed source has no writer inside data, so a take carries
 //   the runtime's default origin (as a plain write outside withOrigin does):
@@ -33,12 +37,17 @@ import { RefBacking } from './backing-ref.ts'
 import { conform, conformScalar } from './harness.ts'
 
 // A reference backing bound to a backed source, with `hook` run (once)
-// after the next notice data is told. conform()'s sink is the first
-// listener; the empty take after it turns listening on (B5), so the tests'
-// takes are told in full from their first.
-function hooked(rows: Record<string, unknown> = {}): { ref: RefBacking; h: any; hook: { after: (() => void) | null } } {
-  const ref = new RefBacking({ rows })
-  const hook: { after: (() => void) | null } = { after: null }
+// after the next notice data is told, and the read-again items told
+// counted (`hook.agains`). conform()'s sink is the first listener; the
+// empty take after it turns listening on (B5), so the tests' takes are
+// told in full from their first. `opts.overflow` is the reference
+// backing's.
+function hooked(
+  rows: Record<string, unknown> = {},
+  opts: { overflow?: number } = {},
+): { ref: RefBacking; h: any; hook: { after: (() => void) | null; agains: number } } {
+  const ref = new RefBacking({ ...opts, rows })
+  const hook: { after: (() => void) | null; agains: number } = { after: null, agains: 0 }
   const wrapped: RowBacking = {
     bind: (t: Teller) =>
       ref.bind({
@@ -49,7 +58,10 @@ function hooked(rows: Record<string, unknown> = {}): { ref: RefBacking; h: any; 
           hook.after = null
           f?.()
         },
-        again: (...a) => t.again(...a),
+        again: (...a) => {
+          hook.agains++
+          t.again(...a)
+        },
         end: () => t.end(),
         abort: (r) => t.abort(r),
       }),
@@ -147,7 +159,7 @@ test('C3 clause 2: a read made while a take is told shows the take; no effect fi
   h.dispose()
 })
 
-test('C3 clause 4: the take\'s effects run after its views settle, each isolated; end() throws them as one AggregateError', () => {
+test('C3 clause 4: the take\'s effects run after its views settle, each isolated; end() throws them as one AggregateError (SCHEDULE 5)', () => {
   const { ref, h } = hooked({ a: { v: 1 } })
   // views made before the sinks, as an app builds its graph: a numbered one
   // (a filter), and ones with keys of their own (a group, a sum)
@@ -202,6 +214,118 @@ test('C3 clause 4: the take\'s effects run after its views settle, each isolated
   gv.dispose()
   len.dispose()
   f.dispose()
+  h.dispose()
+})
+
+test('C3 clause 4: a filter whose function throws on a row leaves it out; the take commits, a sibling view\'s sink is told, and the next notice or read-again item for that row asks again (SCHEDULE 5)', () => {
+  for (const overflow of [0, 1]) {
+    const at = overflow === 0 ? 'notices' : 'read-again items'
+    const { ref, h, hook } = hooked({ a: { w: { v: 1 } }, b: { w: { v: 2 } } }, { overflow })
+    const f = h.filter((r: any) => r.w.v > 0) // throws on a row whose w is null
+    const g = h.filter(() => true)
+    conform(f[node])
+    conform(g[node])
+    const fSeen: string[][] = []
+    const gSeen: string[][] = []
+    f.sink({ apply: (b: any) => void fSeen.push(b.rows.map((d: any) => `${d.op} ${d.key}`)) })
+    g.sink({ apply: (b: any) => void gSeen.push(b.rows.map((d: any) => `${d.op} ${d.key}`)) })
+    const leftOut = (e: unknown): boolean => {
+      const x = e as AggregateError
+      return (
+        x instanceof AggregateError &&
+        x.message === 'data: 1 view(s) failed during commit' &&
+        x.errors.length === 1 &&
+        /^data: filter threw on row "a" — left out of that view until the row changes$/.test((x.errors[0] as Error).message) &&
+        (x.errors[0] as Error).cause instanceof TypeError
+      )
+    }
+    // A take of a's new value, told as a notice or, with overflow, as a
+    // read-again item: the reference backing picks the rows it tells as
+    // read-again items by key and take, so a is set again until a take
+    // tells it the way asked for (every take must give the same answer).
+    let n = 0
+    const told = (how: 'notice' | 'again', w: unknown, throws: boolean): void => {
+      for (let tries = 0; ; tries++) {
+        assert.ok(tries < 64, `${at}: no take told a by ${how}`)
+        ref.set('a', { w, n: n++ })
+        const agains = hook.agains
+        let caught: unknown = null
+        try {
+          ref.take()
+        } catch (e) {
+          caught = e
+        }
+        if (throws) assert.ok(leftOut(caught), `${at}: ${String(caught)}`)
+        else assert.strictEqual(caught, null, at)
+        assert.strictEqual(h[node].broken, false, `${at}: the source broke`)
+        if ((how === 'again') === hook.agains > agains) return
+      }
+    }
+    told('notice', null, true)
+    // the take committed: the source and the sibling show a; f left it out
+    assert.deepStrictEqual(reads(g), { a: { w: null, n: 0 }, b: { w: { v: 2 } } }, at)
+    assert.deepStrictEqual(reads(f), { b: { w: { v: 2 } } }, at)
+    assert.deepStrictEqual(gSeen, [['update a']], at)
+    assert.deepStrictEqual(fSeen, [['remove a']], at)
+    // the next notice or read-again item for a asks again: it still throws
+    const how = overflow === 0 ? 'notice' : 'again'
+    told(how, null, true)
+    assert.deepStrictEqual(Object.keys(reads(f)), ['b'], at)
+    assert.deepStrictEqual(fSeen, [['remove a']], at)
+    // and once it stops throwing, the row comes in
+    told(how, { v: 5 }, false)
+    assert.deepStrictEqual(reads(f), { a: { w: { v: 5 }, n: n - 1 }, b: { w: { v: 2 } } }, at)
+    assert.deepStrictEqual(fSeen, [['remove a'], ['add a']], at)
+    assert.strictEqual(gSeen.length, n, `${at}: the sibling was told every take`)
+    g.dispose()
+    f.dispose()
+    h.dispose()
+  }
+})
+
+test('C3 clause 4: a sort whose comparator throws is stopped (disposed); the source stays usable, and its listening is updated (SCHEDULE 5)', () => {
+  // no whole-row listener but the sort: a field aggregate and its sink
+  const ref = new RefBacking({ rows: { a: { w: { v: 1 }, price: 1 }, b: { w: { v: 2 }, price: 2 } } })
+  const h = backed(ref)
+  const total = h.sum('price')
+  conformScalar(total[node])
+  const top = h.max('price')
+  const told: unknown[] = []
+  top.connect({}, (r: any) => void told.push(r.value), { initial: false })
+  const o = h.az((x: any, y: any) => x.w.v - y.w.v)
+  conform(o[node])
+  ref.take() // turns listening on (B5)
+  assert.deepStrictEqual(ref.listening, { asked: true, fields: null, lastTake: true }, 'the sort reads whole rows')
+  const kids = h[node].children.length
+  ref.set('a', { w: null, price: 5 })
+  const listens = ref.listens.length
+  assert.throws(
+    () => ref.take(),
+    (e: any) =>
+      e instanceof AggregateError &&
+      e.message === 'data: 1 view(s) failed during commit' &&
+      e.errors.length === 1 &&
+      /^data: az view threw during a commit and is stopped \(disposed\)/.test(e.errors[0].message) &&
+      e.errors[0].cause instanceof TypeError,
+  )
+  // stopped: disposed, no longer a child of the source, and the source told
+  assert.strictEqual(o[node].disposed, true)
+  assert.strictEqual(h[node].children.length, kids - 1)
+  assert.deepStrictEqual(ref.listens.slice(listens), [{ on: true, fields: ['price'] }])
+  // the source is not broken; the commit completed for every other view
+  assert.strictEqual(h[node].broken, false)
+  assert.deepStrictEqual([total[value], top[value], told], [7, 5, [5]])
+  // the source goes on: the next take is told with the sum's fields only,
+  // and a view made now is right
+  ref.set('b', { w: { v: 7 }, price: 3 })
+  ref.take()
+  assert.deepStrictEqual(ref.listening, { asked: true, fields: ['price'], lastTake: true })
+  assert.deepStrictEqual([total[value], top[value], told], [8, 5, [5]])
+  const again = h.az((x: any, y: any) => y.price - x.price)
+  assert.deepStrictEqual(again[value], [{ w: null, price: 5 }, { w: { v: 7 }, price: 3 }])
+  again.dispose()
+  top.dispose()
+  total.dispose()
   h.dispose()
 })
 

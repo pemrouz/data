@@ -465,18 +465,19 @@ export class Runtime {
       const n = agenda[i]
       if (n.settledSeq === seq) continue
       n.settledSeq = seq
-      // made inside the batch: each parent's change since, or nothing to do
-      if (born !== null && n.birth !== null && !n.rebirth(seq, origin)) continue
       const t0 = measure ? performance.now() : 0
       let out: CommitBatch<any> | null
       try {
+        // made inside the batch: each parent's change since, or nothing to do
+        if (born !== null && n.birth !== null && !n.rebirth(seq, origin)) continue
         out = n.settle(seq, origin)
       } catch (e) {
         // Operators are exception-isolated like effects (clause 4, VERSION
         // 5). A view whose settle threw stopped mid-update, so its state
         // can't be trusted: it stops for good (disposed, as if its owner had
         // called dispose()). Every other node still settles, every effect
-        // still runs, and the failure joins the flush's AggregateError.
+        // still runs, and the failure joins the flush's AggregateError. A
+        // view made in the batch is isolated the same way, its rebirth too.
         n.clearInputs()
         this.stopView(n, e, errors)
         continue
@@ -585,7 +586,7 @@ export class Runtime {
   private reportRows(errors: unknown[]): void {
     for (const [n, f] of this.rowFaults!) {
       this.viewFailures++
-      const k = f.keys
+      const k = keysShown(n, f.keys)
       const shown = k.slice(0, 3).map((x) => JSON.stringify(x)).join(', ') + (k.length > 3 ? `, and ${k.length - 3} more` : '')
       errors.push(
         new Error(
@@ -598,6 +599,26 @@ export class Runtime {
     }
     this.rowFaults = null
   }
+}
+
+// The keys of rows a view left out, as its error names them. Over a backed
+// source a node's keys are row numbers, which never leave data, and its
+// rows have no arrival order (BACKING.md section 5): so its text keys, in
+// text order (UTF-16 code units), the same on every numbering. The keys a
+// commit's views meet are in the source's key cache; one the backing cannot
+// name (B6, which breaks the source) is named as such.
+function keysShown(n: DataNode<any>, keys: RowKey[]): RowKey[] {
+  if (!n.noArrival) return keys
+  const d = n.domain
+  const text = keys.map((k) => {
+    if (d === null) return String(k)
+    try {
+      return d.textOf(k)
+    } catch {
+      return 'a row with no key'
+    }
+  })
+  return text.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 function countDeltas(b: CommitBatch<any>): number {

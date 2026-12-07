@@ -1678,6 +1678,138 @@ test('backed: a sink asked for inside a take whose commit is dropped is refused,
   assert.strictEqual(runtime().spanOwner, null)
 })
 
+test('backed: an operator that throws as a take\'s commit settles is isolated: the take commits and the source is not broken; end() throws clause 4\'s AggregateError naming the row by its text key (B2, SCHEDULE 5)', () => {
+  // Until SCHEDULE_VERSION 5 the map's throw unwound the take's commit and
+  // broke the source. Now the map leaves the row out (clause 4) and asks
+  // again when the row next changes; every other view takes the take.
+  for (const numbering of ['arrival', { seed: 3 }] as const) {
+    const b = new RefBacking({ rows: { a: { v: 1 }, c: { v: 3 } }, numbering })
+    const h = backed(b)
+    b.take()
+    const mapErr = new Error('the map threw')
+    const m = h.map((r: any) => {
+      if (r.v === 2) throw mapErr
+      return r.v * 10
+    })
+    const f = h.filter((r: any) => r.v > 0)
+    const seen = record(f)
+    const mSeen = record(m)
+    b.write('a', ['v'], 2)
+    b.set('d', { v: 4 })
+    assert.throws(
+      () => b.take(),
+      (e: any) =>
+        e instanceof AggregateError &&
+        e.message === 'data: 1 view(s) failed during commit' &&
+        e.errors.length === 1 &&
+        e.errors[0].cause === mapErr &&
+        e.errors[0].message === 'data: map threw on row "a" — left out of that view until the row changes',
+    )
+    assert.strictEqual(h[node].broken, false)
+    // reads, views and sinks go on
+    assert.deepStrictEqual(h.a[value], { v: 2 })
+    assert.strictEqual(h.rowCount(), 3)
+    assert.deepStrictEqual(seen.batches, [[{ op: 'update', key: 'a', row: { v: 2 }, prev: { v: 1 }, path: [] }, { op: 'add', key: 'd', row: { v: 4 } }]])
+    assert.deepStrictEqual(mSeen.batches, [[{ op: 'remove', key: 'a', prev: 10 }, { op: 'add', key: 'd', row: 40 }]])
+    assert.deepStrictEqual(m[value], { c: 30, d: 40 })
+    assert.deepStrictEqual(Object.keys(h.filter(() => true)[value]), ['a', 'c', 'd'])
+    // the row comes back when the map no longer throws on it
+    b.write('a', ['v'], 5)
+    b.take()
+    assert.deepStrictEqual(mSeen.batches[1], [{ op: 'add', key: 'a', row: 50 }])
+    assert.deepStrictEqual(m[value], { a: 50, c: 30, d: 40 })
+    assert.strictEqual(runtime().spanOwner, null)
+  }
+})
+
+test('backed: a sink asked for inside a take where an operator throws attaches at the take\'s commit as usual: the commit completes, so the source is not broken (section 4, SCHEDULE 5)', () => {
+  const ref = new RefBacking({ rows: { a: { n: 1 } } })
+  let hook: (() => void) | null = null
+  const wrapped: RowBacking = {
+    bind: (t: Teller) =>
+      ref.bind({
+        begin: (bytes) => t.begin(bytes),
+        notice: (...a) => {
+          t.notice(...a)
+          const f = hook
+          hook = null
+          f?.()
+        },
+        again: (...a) => t.again(...a),
+        end: () => t.end(),
+        abort: (r) => t.abort(r),
+      }),
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  const h = backed(wrapped)
+  const mapErr = new Error('the map threw')
+  h.map((r: any) => {
+    if (r.n === 99) throw mapErr
+    return r.n
+  })
+  switched(ref)
+  const inits: unknown[] = []
+  let applied = 0
+  hook = () => {
+    h.sink({ init: (m: Map<string, unknown>) => inits.push([...m]), apply: () => applied++ })
+  }
+  ref.set('z', { n: 99 })
+  assert.throws(
+    () => ref.take(),
+    (e: unknown) => e instanceof AggregateError && e.errors.length === 1 && (e.errors[0] as Error).cause === mapErr && /map threw on row "z"/.test((e.errors[0] as Error).message),
+  )
+  assert.strictEqual(hook, null) // the hook ran, inside the take
+  assert.deepStrictEqual(inits, [[['a', { n: 1 }], ['z', { n: 99 }]]]) // the take's settled state
+  assert.strictEqual(applied, 0) // from the next commit on (clause 7)
+  assert.strictEqual(h[node].broken, false)
+  ref.set('y', { n: 2 })
+  ref.take()
+  assert.strictEqual(applied, 1)
+  assert.strictEqual(runtime().spanOwner, null)
+})
+
+test('backed: a reactive compare whose threshold throws leaves every row out, names them by text key in text order, and takes them back when the threshold moves again (SCHEDULE 5)', () => {
+  // the threshold object's valueOf throws, so the compare throws on every
+  // row it reads; a seeded numbering, so the rows' numbers are not in
+  // their keys' order: the error names text keys, in text order
+  const b = new RefBacking({ rows: { c: { v: 3 }, a: { v: 1 }, b: { v: 2 }, d: { v: 4 } }, numbering: { seed: 5 } })
+  const h = backed(b)
+  b.take()
+  const P = $({ t: 0 })
+  const gt = h.gt('v', P.get('t'))
+  const seen = record(gt)
+  conform(gt[node])
+  switched(b)
+  const bad = {
+    valueOf(): number {
+      throw new Error('no number')
+    },
+  }
+  assert.throws(
+    () => P.set('t', bad),
+    (e: any) =>
+      e instanceof AggregateError &&
+      e.message === 'data: 1 view(s) failed during commit' &&
+      e.errors[0].message === 'data: gt threw on 4 rows ("a", "b", "c", and 1 more) — left out of that view until they change',
+  )
+  assert.deepStrictEqual(gt[value], {})
+  assert.strictEqual(h[node].broken, false)
+  // a take while it throws: the row is asked again and left out again
+  b.set('a', { v: 10 })
+  assert.throws(() => b.take(), (e: any) => e instanceof AggregateError && /gt threw on row "a"/.test(e.errors[0].message))
+  assert.deepStrictEqual(gt[value], {})
+  // the threshold moves again: every row is asked again
+  P.set('t', 2)
+  assert.deepStrictEqual(Object.keys(gt[value]).sort(), ['a', 'c', 'd'])
+  assert.strictEqual(seen.batches.length, 2) // the removes, then the adds
+})
+
 test('backed: end() and abort() throw clause 4\'s AggregateError when an attach asked for during the take fails; the take is closed (B2)', () => {
   const closed = (): void => {
     assert.strictEqual(runtime().spanOwner, null)
