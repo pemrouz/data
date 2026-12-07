@@ -12,13 +12,21 @@ render layer (builders + classic/automatic JSX + a devtools panel), all under
 the EXECUTABLE timing contract [contract/SCHEDULE.md](contract/SCHEDULE.md)
 (`SCHEDULE_VERSION`, currently 4).
 
+**This branch, `data-5`, is data 5** (`5.0.0-pre.0`, a pre-release; `main`
+stays on data 4 for fero v4): data 4 plus row versions on writes and on the
+lane, `$(value, { runtime, name })`, and backed sources (`backed(backing,
+{ runtime, name })`), whose rows live in a backing outside JavaScript
+([BACKING.md](BACKING.md) is the design, STATUS.md's data 5 section the
+ledger). No SCHEDULE clause changed. The owner publishes it, and chooses
+the dist-tag.
+
 **fero (`../fero-v2`) is the only in-repo consumer.** Its substrate imports
 exactly one entry — `../../data/api/index.ts` — and its CI runs this repo's
 [conformance/schedule.test.ts](conformance/schedule.test.ts) against data HEAD
 (`test:contract`, chained into fero's `npm test`). Inside the repo everything
 is SOURCE-SERVED — fero, the suite, the perf gates and the site's strip all
 run the `.ts` via `--experimental-strip-types`. For npm the package is
-`data@4.0.0`, served from `dist/`: [build.mjs](build.mjs) type-strips the
+`data@4.0.0` on `main` (`5.0.0-pre.0` here), served from `dist/`: [build.mjs](build.mjs) type-strips the
 sources FILE-FOR-FILE (Node refuses to strip under node_modules, so the
 tarball ships JavaScript) and `exports` point at `dist/` + the curated
 `types/*.d.ts`; nothing in the repo imports `dist/`. The landing page lives in
@@ -45,7 +53,7 @@ findings fixed — see the 2026-08 log entries).
 | [compat/](compat) | `V2RecordSink`/`connectRecords`/`materialize` — the v2-record profile (PERMANENT, not a shim; fero's `records()` shape). |
 | [render/](render) [jsx/](jsx) [devtools/](devtools) | DOM render layer (el/text/list/bind/component + HTML/SVG builders + mock-dom tests), classic `h` + automatic runtime JSX, devtools + overlay panel. |
 | [types/](types) | The FOUR type-gate programs (`npm run typecheck`): `tsconfig.json` (surface.ts + check.ts + check.negative.ts; surface.ts takes the kernel's `Runtime` class by type, so kernel/ and contract/ type-check there too), `tsconfig.jsx.json` (classic JSX), `tsconfig.auto.json` (automatic, `jsxImportSource: "data"`), `tsconfig.public.json` (**the SHIPPED types** — [public.d.ts](types/public.d.ts) for `exports["."]`, `jsx-runtime.d.ts` for `./jsx-runtime` + `./jsx-dev-runtime`, `devtools.d.ts` for `./devtools` — checked via the `check.public.*` fixtures (check.public.ts; check.public.tsx under `jsxImportSource: "data"`; check.public.classic.tsx under the classic `h` pragmas; check.public.devtools.ts; check.public.lockstep.ts) with positives + biting `@ts-expect-error` negatives, every bare specifier resolved through `paths`). |
-| [perf/](perf) | The four gates `npm run perf` runs (see below) + `commit.bench.ts` (informational absolute tracker). |
+| [perf/](perf) | The four gates `npm run perf` runs (see below) + `commit.bench.ts` (informational absolute tracker) + `backing.bench.ts` (data 5's recorded numbers, informational; `npm run bench:backing`). |
 | [build.mjs](build.mjs) → `dist/` | The npm build (`npm run build`): walks the `exports` entries (`api/index.ts`, `api/jsx-runtime.ts`, `devtools/entry.ts`) and type-strips their import cones FILE-FOR-FILE with Node's `stripTypeScriptTypes` (`.ts` specifiers → `.js`, one module per source file, nothing bundled), then gates: `node --check` on every module, no `.ts`/`node:` specifier survives, no runtime dependencies, a consumer smoke in a fresh Node process. `dist/` is GENERATED and gitignored (so are `*.tgz`) — never edit it, never import it from repo code. The shipped types are NOT emitted from it (see the contract discipline). |
 | [site/](site) | The landing page (https://pemrouz.github.io/data/): `page.html` + `sections/<name>.{html,css,js}` assembled by `site/build.mjs` (not the root build.mjs); `site/strip.mjs` type-strips the api cone + the conformance suite into `lib/` and extracts the law into `gen/` (gitignored by design, built in CI by [.github/workflows/pages.yml](.github/workflows/pages.yml) on every push — INTERIM since 2026-09-21: TRACKED while the repo's Actions are locked, so regenerate before committing; see .gitignore). [site/REAL.md](site/REAL.md) is the honesty rule (every printed digit `data-attested`), `tools/audit.mjs` its gate; `sections/<name>.md` hold each section's notes and measurements. |
 
@@ -58,8 +66,9 @@ findings fixed — see the 2026-08 log entries).
 | `npm run perf` | m1 (single-tick: chain/bare ratio ≤ 3 + absolute ceilings), m2 (brush/batch flagship shapes, absolute ceilings), m3 (hot-lane replication: frame-16 ≤ 3 µs/rec + CROSS-LANE state equality), m4 (allocation + sink-cost budgets, B1–B5). All SELF-CONTAINED and machine-calibrated (the v2-relative referents were retired at the promotion; the final A/B numbers are recorded in each gate's header + STATUS.md). Don't widen a ceiling to make a failing gate pass — investigate. |
 | `npm run test:all` | All three above. |
 | `npm run bench:commit` | Informational commit-machinery absolute costs. |
+| `npm run bench:backing` | data 5, informational (BACKING.md section 11, "recorded, not judged"; never fails on a number): a backed source over the reference backing at 10^3, 10^5 and 10^6 rows of fero's probe shape, each size in a fresh process (about 3 minutes): reads by key and by row number against a plain get, a changed row made whole and with one field, a take of 1,000 notices with `sum` listening, the freeze's share of a read, both `reduce` forms, and `[value]`/`each()` of a filter view (the text-key sort). Run it under the box's perf lock; its numbers go into STATUS.md with the box and the commit. |
 | `npm run build` | `node build.mjs` → `dist/` (see Layout). The only build in the repo; only npm consumes it. |
-| `npm run pack:check` | Build, then `npm pack --dry-run` — the tarball's file list (exactly `files` — `dist`, the three `types/*.d.ts`, `contract/SCHEDULE.md`, README, LICENSE — plus the package.json npm always adds: 44 files). Run it before a release. |
+| `npm run pack:check` | Build, then `npm pack --dry-run` — the tarball's file list (exactly `files` — `dist`, the three `types/*.d.ts`, `contract/SCHEDULE.md`, README, LICENSE — plus the package.json npm always adds: 44 files, 37 of them `dist` modules, the backed source's `seam/backed.js`, `seam/backing.js`, `seam/value.js` and `kernel/textkeys.js` among them; checked at 5.0.0-pre.0). Run it before a release. |
 | `npm publish` | The release step — the USER runs it, never a session. `prepublishOnly` = build + test + typecheck (a red gate aborts the publish). Bump `version` first. |
 | `node site/strip.mjs && node site/build.mjs` | Builds the landing page's engine (`site/lib`, `site/gen`) and `site/index.html`; `node site/tools/serve.mjs site 4176` serves it, and `node site/tools/audit.mjs http://localhost:4176/ --proofs 18` is the honesty gate (must report 0 problems). Re-run strip after any engine source change. |
 
