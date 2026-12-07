@@ -1,6 +1,6 @@
 {
   "name": "data",
-  "version": "4.0.0",
+  "version": "5.0.0-pre.0",
   "description": "Reactive data engine — sources, a closed delta algebra, incremental operators, native/wire subscriptions, and a DOM render layer, under the executable SCHEDULE timing contract. The substrate fero replicates over.",
   "type": "module",
   "license": "MIT",
