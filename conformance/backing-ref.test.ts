@@ -260,3 +260,37 @@ test('ref backing: a refused write stores nothing and takes no version', () => {
   assert.strictEqual(b.nextVersion, v)
   assert.throws(() => b.bind(new Recorder()), /bind\(\) is called once/)
 })
+
+test('ref backing B7: a take made while nothing listens is told by its lean notices, by begin and end alone, or not at all', () => {
+  const told: string[][] = []
+  for (const lean of ['told', 'unnamed', 'silent'] as const) {
+    const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } }, lean })
+    const calls: string[] = []
+    b.bind({
+      begin: () => void calls.push('begin'),
+      notice: (flags, num, _ver, at, len, pat, plen) => void calls.push(`notice ${flags} ${num} ${at} ${len} ${pat} ${plen}`),
+      again: (num) => void calls.push(`again ${num}`),
+      end: () => void calls.push('end'),
+      abort: () => void calls.push('abort'),
+    })
+    b.set('a', { v: 10 })
+    b.remove('b')
+    assert.deepStrictEqual(b.take(), { kind: 'lean', items: lean === 'told' ? 2 : 0 }, lean)
+    // the rows change all the same: reads show the take
+    assert.deepStrictEqual(read(b, 'a'), { v: 10 }, lean)
+    assert.strictEqual(read(b, 'b'), 'no row', lean)
+    assert.strictEqual(b.size(), 1, lean)
+    // an empty window tells nothing, in every mode
+    assert.deepStrictEqual(b.take(), { kind: 'none', items: 0 }, lean)
+    // listening: the next take is told in full (read again) in every mode
+    b.listen(true, null)
+    b.set('c', 3)
+    assert.deepStrictEqual(b.take(), { kind: 'again', items: 1 }, lean)
+    told.push(calls)
+  }
+  assert.deepStrictEqual(told, [
+    ['begin', 'notice 0 0 -1 0 -1 0', `notice ${2 | OUT} 1 -1 0 -1 0`, 'end', 'begin', 'again 2', 'end'],
+    ['begin', 'end', 'begin', 'again 2', 'end'],
+    ['begin', 'again 2', 'end'],
+  ])
+})

@@ -28,7 +28,9 @@
 //   in fero's slice 3 do, but never in the take that told the remove
 //   (ROWSTORE part 6): that add's notice says there was no row before.
 // - B7. While nothing listens, notices are lean: flags, number and version
-//   only, no bytes and no row before.
+//   only, no bytes and no row before. With { lean: 'unnamed' } such a take
+//   is told by begin and end alone, and with { lean: 'silent' } not at all:
+//   B7 allows both, and data must keep right through each.
 //
 // The writes follow data's own laws exactly (kernel/node.ts): a field write
 // is pathCopy, a field remove pathDelete, and a write whose leaf is already
@@ -105,6 +107,10 @@ export interface RefBackingOpts {
   // server that walks its rows by number may (a row's own records keep
   // their order either way)
   readonly tell?: 'change' | 'number'
+  // how a take made while nothing listens is told (B7): 'told' (the
+  // default) with its lean notices; 'unnamed' with begin and end only;
+  // 'silent' not at all (its rows still change, as reads show)
+  readonly lean?: 'told' | 'unnamed' | 'silent'
 }
 
 // One record of the open window.
@@ -140,6 +146,7 @@ export class RefBacking implements RowBacking {
   private readonly numKey: (string | undefined)[] = []
   private readonly reuse: boolean
   private readonly byNumber: boolean
+  private readonly lean: 'told' | 'unnamed' | 'silent'
   // numbers whose remove a take has told, in that order: a new key takes
   // the first (reuse only)
   private readonly freed = new Set<number>()
@@ -168,6 +175,7 @@ export class RefBacking implements RowBacking {
     this.alloc = opts.nodeBuffers === true ? (size) => Buffer.alloc(size) : (size) => new Uint8Array(size)
     this.reuse = opts.reuse === true
     this.byNumber = opts.tell === 'number'
+    this.lean = opts.lean ?? 'told'
     this.takeBuf = this.alloc(256)
     this.readBuf = this.alloc(256)
     if (opts.rows) {
@@ -324,11 +332,12 @@ export class RefBacking implements RowBacking {
         items.push(() => t().notice(flags, r.num as RowNumber, r.ver, at, len, pat, plen))
       }
     } else {
-      kind = 'lean' // B7
-      for (const r of win) {
-        const flags = r.type | (r.same ? SAME : 0) | (r.out ? OUT : 0)
-        items.push(() => t().notice(flags, r.num as RowNumber, r.ver, -1, 0, -1, 0))
-      }
+      kind = 'lean' // B7: lean notices, or begin and end alone, or nothing
+      if (this.lean === 'told')
+        for (const r of win) {
+          const flags = r.type | (r.same ? SAME : 0) | (r.out ? OUT : 0)
+          items.push(() => t().notice(flags, r.num as RowNumber, r.ver, -1, 0, -1, 0))
+        }
     }
 
     // the taken rows switch now: reads made while the take is told show it (B1)
@@ -342,7 +351,8 @@ export class RefBacking implements RowBacking {
       if (this.reuse && !has) this.freed.add(num)
     }
 
-    if (this.teller !== null && kind !== 'none') {
+    const told = kind !== 'none' && !(kind === 'lean' && this.lean === 'silent')
+    if (this.teller !== null && told) {
       this.telling = true
       try {
         this.teller.begin(this.takeBuf)
