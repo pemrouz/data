@@ -1654,6 +1654,110 @@ Left open after this round:
   cap** waits for a later write, as on data 4.
 - **`sameContent` and the owner's `deepEq` stay apart** (above).
 
+### What landed: rowOf, one row by key with no handle kept (fero's client)
+
+fero's client (its DESIGN 7.2 item 17) keeps one `$({})` source per
+resource and reads rows by key, by reference, many times: on every delta
+and every `get()`. The public read, `d.get(key)[value]`, makes a child
+handle for the key and keeps it in the handle's child cache for the
+source's life, so a long-lived client that reads many keys grows without
+bound. So the client read `d[node].get(key)`, which is DataNode's devtools
+seam and not in data's consumer types: a release could change it and
+nothing would say so.
+
+- **`rowOf(target, key)`** (d964def), from the main entry beside
+  `versionOf`, gives the row `target.get(key)[value]` gives at that
+  moment, or `undefined` when there is no such row. It keeps no handle,
+  makes no node, subscribes nothing and changes no listening. A free
+  function, not a handle method: a method's name would be reserved, and a
+  row keyed by it could no longer be read by property sugar.
+- **Each target.** A plain source: one store probe, by reference; the key
+  as `get()` takes it (text on an object-born source, a number read as its
+  text; a minted int key as a number or its digits on an array-born one),
+  read off `ordered`, so a read never makes an array-born source's order
+  real. A backed source: one `find()` and a new frozen value, by text key;
+  a broken one throws, naming the fault. A view: what `get(key)[value]`
+  gives; one with no arrival order is checked by `readable()` first (a
+  broken source, or a disposed view or ancestor, throws), and one over a
+  backed source takes its text key to a row number (one `numOf()`), never a
+  row number given as the key. Inside a batch a view reads the snapshot
+  `get(key)[value]` reads; outside one, its per-key reads (`hasRow`,
+  `rowAt`), which give the same rows without copying a materialized view. A
+  raw node reads the same. A scalar, a child handle, and anything that is
+  not a handle or a node throw, naming what to pass. No other path changed
+  *(checked: the diff adds code only)*.
+- **Types.** `rowOf` in `types/public.d.ts`, its twin in
+  `types/surface.ts`: over a `$()` handle the key is typed as its `get()`
+  takes it and the result is the member type or `undefined`; over a view or
+  a backed handle any key, and the row type or `undefined`; over a raw node
+  its row type or `undefined`. `check.public.ts` has the positives and
+  negatives that bite (the result used without its `undefined`, a key of
+  the wrong kind on an array-born and an object-born source, a key a fixed
+  shape lacks, a scalar, a child handle, a plain object, and a row type
+  taken for another, which catches an `any`); `check.ts` and
+  `check.negative.ts` the same over the twin. `RowNumber` stays out (C5).
+- **Tests:** 680, up 8 *(counted)*, in `api/api.test.ts`: identity with
+  `get(k)[value]` on a plain source and through a raw node; ten thousand
+  reads of distinct keys make no handle and write to no Map (the child
+  cache is a Map), while `get(k)` makes and keeps one a key under the same
+  counter; no node made, nothing subscribed; a missing key and a removed row
+  give `undefined`, inside a batch too; keys as `get()` takes them,
+  minted ones included, and no order made real; every collection view
+  against `get(k)[value]`, outside a batch, inside one after writes and
+  after it; a backed source and a filter over it (text keys, frozen values,
+  one `find()` or one `numOf()` a read, counted on the reference backing,
+  no listening changed, a row number refused as a key); a broken backed
+  source and a view of it throw naming the fault and ask the backing
+  nothing, and a disposed view of one throws as `get(k)[value]` does; the
+  refusals. Seven plants each turn a test red (a read through a handle, no
+  digit key, no `readable()`, a row number as a view's key, the order made
+  real, no number fallback on a view, a backed key not made text); an
+  eighth, the batch branch dropped from the view read, changes no answer,
+  only what a read inside a batch costs *(checked)*.
+- **What it costs** (a probe, not in the repo: one process, the three
+  reads turn about, 21 rounds at 10^5 keys and 101 at 10^3, five passes
+  over every key a round, a twin of `d[node].get(k)` in a function of its
+  own as the noise floor; three processes of each; d964def, Node 22.23, a
+  4-core VM, under the box's perf lock). Medians, ns a read:
+
+  | source | keys | `d[node].get(k)` | `rowOf(d, k)` | twin | `d.get(k)[value]` |
+  |---|---|---|---|---|---|
+  | object-born | 10^5 | 132.0, 145.3, 134.3 | 129.8, 126.7, 124.1 | 147.3, 148.5, 140.9 | 610.8, 596.8, 581.5 |
+  | object-born | 10^3 | 106.0, 65.2, 64.2 | 112.3, 65.0, 65.3 | 105.8, 64.6, 65.7 | 305.6, 171.5, 168.2 |
+  | array-born | 10^5 | 52.8, 50.3, 53.7 | 56.4, 51.8, 56.0 | 54.5, 47.5, 53.1 | 465.1, 444.5, 446.3 |
+  | array-born | 10^3 | 39.8, 42.4, 42.3 | 42.1, 46.1, 45.4 | 39.9, 41.3, 40.9 | 142.6, 144.1, 143.0 |
+
+  On an object-born source, the client's shape, `rowOf` costs what
+  `d[node].get(k)` costs within noise: at 10^5 keys less in all three runs
+  (−2.2 to −18.6 ns, where the twin differs by +3.2 to +15.3), at 10^3
+  keys −0.2 to +6.3 (the twin −0.6 to +1.5). On an array-born source it
+  costs 1.5 to 3.7 ns more (3 to 9 %) in every run, a little past the
+  twin's −2.8 to +1.7: the fixed cost of its checks (a root handle, a
+  plain source, the key's form), which `d[node].get(k)` skips and which
+  shows on the cheaper read; `d[node].get('1')` misses a minted key that
+  `get('1')` and `rowOf` find. A plain source's handle is told from a
+  backed one by its kind and domain, two field reads: `instanceof` there
+  cost about 1 to 2 ns more a read in a side probe. `d.get(k)[value]` costs
+  2.6 to 8.6 times `rowOf` with its handle already made; the first read of
+  a key makes the handle (1,053 to 2,208 ns) and keeps it: 381 to 398 B a
+  key on an object-born source, 413 to 439 on an array-born one (38.1 and
+  41.3 MB for 10^5 keys) *(measured)*.
+- **Perf** (once, at the end, d964def): the four gates pass, no ceiling
+  widened: m1 bare 0.935 µs, chain 1.597, ratio 1.750; m2 brush 0.164 ms,
+  batch 0.040; m3 frame-16 best 0.469 µs a record, with versions 0.518; m4
+  B1 132.7 and 128.9 B a record, B2 −1.25 *(measured)*. `pack:check`: 44
+  files, 37 of them `dist` modules, as before *(checked)*. fero's suite was
+  not run: no checkout of fero v4 was at hand. rowOf adds an export and
+  changes no path fero reads.
+
+Left open after this round:
+
+- **`d.get(key)` keeps a child handle per key for the source's life**
+  (data 4's own; not changed here): a long-lived reader of many keys
+  through `get()` grows, by the bytes above. `rowOf` is the read that keeps
+  nothing; D2 (below: the handle becomes the lens, no child handle kept
+  for the parent's life) is where `get()` itself changes.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -2248,3 +2352,10 @@ million rows read at fero's batch line or over it.
   Suite 672/672, the four type programs clean, the four perf gates
   green; fero's suite as at fbfc1df but for one test that expects the
   cap's error thrown alone.
+- 2026-12-07 — ROWOF (see "data 5" above), for fero's client: `rowOf(target,
+  key)` reads one row by key as `get(key)[value]` gives it and keeps no
+  handle, on a plain or backed source, any collection view or a raw node;
+  typed in the shipped types with its twin and biting negatives. On an
+  object-born source it costs what `d[node].get(k)` costs within noise, on
+  an array-born one 1.5 to 3.7 ns more. Suite 680/680, the four type
+  programs clean, the four perf gates green, the tarball as before.

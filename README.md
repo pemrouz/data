@@ -122,13 +122,14 @@ so two reads of an unchanged row are two objects, equal by version
 the backing tells, one commit a take; every write verb throws.
 
 ```js
-import { backed, value, versionOf, Runtime } from 'data'
+import { backed, value, versionOf, rowOf, Runtime } from 'data'
 
 const server = new Runtime()
 const orders = backed(shell, { runtime: server, name: 'orders' }) // shell: your RowBacking
 const total = orders.sum('price')  // data asks the backing to listen, to the field 'price'
 orders.get('o1')[value]             // a new frozen row, made from the backing's bytes
 versionOf(orders, 'o1')             // the row's version, from the backing
+rowOf(orders, 'o1')                 // the same read, keeping no child handle (on any source or view)
 ```
 
 Inside, data keys a backed source's rows by the backing's own row numbers.
