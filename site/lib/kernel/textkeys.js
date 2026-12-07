@@ -86,18 +86,20 @@ class TextView                          {
 }
 
 // One per node with no arrival order with subscriptions: the batch of the
-// commit in flight, translated once (keyed by its seq: a node gives one
-// batch a commit) and handed to every subscription of the node: text keys
-// and made rows (a numbered node's), its rows in text-key order (stable: a
-// key's deltas keep their order), its order deltas as they came.
+// commit in flight, translated once and handed to every subscription of the
+// node: text keys and made rows (a numbered node's), its rows in text-key
+// order (stable: a key's deltas keep their order), its order deltas as they
+// came. The translated batch is kept by the node's own batch object, weakly:
+// every subscription of the node is given that one object in a commit, and
+// the runtime lets go of it when the commit ends, so the translator holds no
+// batch, and no row made for one, after its commit.
 const translators = new WeakMap                                ()
 
 class Translator    {
            node             
            dom                   // null: a view whose keys are its own
   users = 0
-          seq = 0 // a commit's seq is 1 or more
-          out                        = null
+                   done = new WeakMap                                ()
 
   constructor(node             ) {
     this.node = node
@@ -105,7 +107,8 @@ class Translator    {
   }
 
   translate(input                )                 {
-    if (input.seq === this.seq && this.out !== null) return this.out
+    const hit = this.done.get(input)
+    if (hit !== undefined) return hit
     const dom = this.dom
     const rows = input.rows                          
     const out                = new Array(rows.length)
@@ -143,14 +146,12 @@ class Translator    {
       }
     }
     const batch                 = { seq: input.seq, origin: input.origin, rows: out, order, scalar: undefined }
-    this.seq = input.seq
-    this.out = batch
+    this.done.set(input, batch)
     return batch
   }
 
   leave()       {
     if (--this.users > 0) return
-    this.out = null
     if (translators.get(this.node) === this) translators.delete(this.node)
   }
 }
@@ -220,19 +221,22 @@ function textOrder(dom           , o                   )           {
 // broken (it throws, naming the fault: BACKING.md section 4), nor if it, or
 // a view it reads from, was disposed (section 5 item 2: its row numbers
 // would be turned into text through the live key cache, and a place given
-// to another key since would show the old row under the new key).
+// to another key since would show the old row under the new key). The
+// views it reads from are listed once, when it is made (DataNode.ups): a
+// read checks each, and walks nothing.
 export function readable(n               )       {
   if (n.domain !== null) n.domain.assertUsable()
-  const stack                  = [n]
-  while (stack.length > 0) {
-    const x = stack.pop()                 
-    if (!x.noArrival) continue
-    if (x.disposed)
-      throw new Error(
-        `data: a read of a view over a backed source that was disposed (${x === n ? 'the view itself' : `the ${x.opName} view it reads from`}): a backing may have given its row numbers to other keys since; make the view again`,
-      )
-    for (const p of x.parents) stack.push(p)
-  }
+  if (!n.noArrival) return
+  if (n.disposed) throw disposedRead('the view itself')
+  const ups = n.ups
+  for (let i = 0; i < ups.length; i++)
+    if (ups[i].disposed) throw disposedRead(`the ${ups[i].opName} view it reads from`)
+}
+
+function disposedRead(which        )        {
+  return new Error(
+    `data: a read of a view over a backed source that was disposed (${which}): a backing may have given its row numbers to other keys since; make the view again`,
+  )
 }
 
 // A key of n as it goes out.

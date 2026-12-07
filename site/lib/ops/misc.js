@@ -728,6 +728,10 @@ export class TapNode    extends DataNode    {
     return this.parents[0].currentOrder()
   }
 
+  keepsOrderOf(p               )          {
+    return this.parents[0] === p
+  }
+
   settle()                        {
     return this.in0                          // pure passthrough
   }

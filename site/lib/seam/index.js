@@ -114,7 +114,7 @@ function resolveSource(target         , verb        )                  {
       `data: ${verb}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`,
     )
   throw new Error(
-    'data: ingest() target must be a source — pass the api handle of a $() source or a raw SourceNode (operator views are read-only projections)',
+    `data: ${verb}() target must be a source — pass the api handle of a $() source or a raw SourceNode (operator views are read-only projections)`,
   )
 }
 
@@ -445,7 +445,9 @@ export function versionOf(target              , key        )                    
   if (n instanceof SourceNode) return n.versionOf(key)
   if (n instanceof BackedSource) return n.versionOf(key)
   if (target instanceof BackedSource) return target.versionOf(key)
-  return resolveSource(target, 'versionOf').versionOf(key) // throws, naming what target is
+  throw new Error(
+    'data: versionOf() target must be a source — pass the api handle of a $() or backed() source, or a raw SourceNode (an operator view keeps no version of its own)',
+  )
 }
 
 // ── fromAsync: async / streaming sources ─────────────────────────────────────

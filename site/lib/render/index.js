@@ -83,7 +83,7 @@
              
                                                          
                              
-import { DataNode, SourceNode, backedOf, reheight } from '../kernel/node.js'
+import { DataNode, SourceNode, backedOf, reheight, reup } from '../kernel/node.js'
                                                            
                                                    
 import { Scope, currentScope, runInScope } from '../kernel/scope.js'
@@ -800,10 +800,12 @@ class ListBinding {
     // A view with no arrival order and no order of its own (an unordered
     // view whose rows came from a backed source) would show its rows in the
     // order they came, which differs from server to server (BACKING.md
-    // section 5 item 6): refused, before anything is made.
+    // section 5 item 6): refused, before anything is made. A filter or map
+    // of an ordered view has no order of its own (data 4), so the message
+    // says to order last.
     if (this.view.noArrival && this.view.currentOrder() === null)
       throw new Error(
-        "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view first (az or za)",
+        "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
       )
     this.src = outward(this.view) // text keys, in the view's order
     this.recs = new Map()
@@ -1050,6 +1052,24 @@ export function render(host     , ast                          , _runtime       
 
 // ── mirror() — the re-pointable view slot (the v2 $(view)-swap, done right) ──
 
+// Whether a live DOM list shows n's rows, or the rows of a view whose order
+// is n's (DataNode.keepsOrderOf: a tap of it, a mirror of it, and so on).
+function listedUnder(n               )          {
+  if (liveLists.size === 0) return false
+  const same = new Set               ([n])
+  const stack                  = [n]
+  while (stack.length > 0) {
+    const x = stack.pop()                 
+    for (const c of x.children)
+      if (!same.has(c) && c.keepsOrderOf(x)) {
+        same.add(c)
+        stack.push(c)
+      }
+  }
+  for (const l of liveLists) if (same.has(l.view)) return true
+  return false
+}
+
 const MKEY = 'g'
 
 export class MirrorNode    extends DataNode    {
@@ -1101,11 +1121,19 @@ export class MirrorNode    extends DataNode    {
     return this.parents[0]               
   }
 
+  keepsOrderOf(p               )          {
+    return this.parents[0] === p
+  }
+
   // Re-point at another view. The swap re-parents this node (children/height
   // bookkeeping) and then writes the hidden control source, so the diff is
   // emitted as a REAL commit: it consolidates with data writes in the same
   // batch(), gets a seq, and inherits re-entrancy handling for free.
   set(next     )       {
+    // A disposed mirror reads nothing more: linking it again would make it
+    // a child that no one can dispose (and a backed source would listen
+    // for it for good).
+    if (this.disposed) throw new Error('data: mirror.set() on a disposed mirror — make a new mirror')
     const nextNode = nodeOf(next)               
     const cur = this.parents[0]
     if (nextNode === cur) return
@@ -1123,6 +1151,15 @@ export class MirrorNode    extends DataNode    {
     if (nextNode.noArrival !== this.noArrival)
       throw new Error(
         'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
+      )
+    // A DOM list over this mirror (or over a view whose order is the
+    // mirror's: a tap of it, a mirror of it) would show its rows in the
+    // order they came once the mirror points at an unordered view with no
+    // arrival order: refused, as making the list over that view is
+    // (BACKING.md section 5 item 6).
+    if (this.noArrival && nextNode.currentOrder() === null && listedUnder(this))
+      throw new Error(
+        "data: mirror.set() to an unordered view whose rows came from a backed source, under a DOM list — the list would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
       )
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).
@@ -1147,6 +1184,9 @@ export class MirrorNode    extends DataNode    {
     // its stale materialized view (the library-v3 PROBE A staleness; STATUS
     // gap 5, now closed).
     reheight(this)
+    // data 5: the views with no arrival order it and the views below it
+    // read from (a data 4 mirror has none, before or after)
+    if (this.noArrival) reup(this)
     this.ctl.write(MKEY, [], ++this.gen)
   }
 

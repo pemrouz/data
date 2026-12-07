@@ -20,7 +20,7 @@ import '../ops/quantile.js'
 
 import { registry } from '../ops/registry.js'
 import { Runtime } from '../kernel/runtime.js'
-import { DataNode, SourceNode, attachSettled, leafAt } from '../kernel/node.js'
+import { DataNode, SourceNode, attachSettled, leafAt, makeAll } from '../kernel/node.js'
                                                                         
 import { RESERVED,                     } from '../contract/index.js'
                                                         
@@ -427,7 +427,7 @@ function makeMethod(state             , name        )                          {
     case 'mirror':
       return () => {
         if (state.path.length > 0) throw new Error('data: mirror() applies to a view, not a child path')
-        return handleFor(makeMirror(state.node))
+        return handleFor(makeAll(() => makeMirror(state.node)))
       }
     case 'raf':
       return () => rafWriter((v         ) => doUpdate(state, v))
@@ -570,8 +570,11 @@ function operatorCall(state             , prop        , def     )               
         else return hit
       }
     }
+    // A view whose making throws after it was linked (its first state ran a
+    // user function that threw, a reactive argument was refused) leaves
+    // nothing behind: every node made since the call started is disposed.
     const out = wrap({
-      node: def2.create(state.node, ...args),
+      node: makeAll(() => def2.create(state.node, ...args)),
       source: null,
       path: [],
       children: null,
@@ -695,12 +698,31 @@ export function $                  (v               , opts             )      {
   let src                 
   if (opts === undefined) src = new SourceNode(defaultRuntime, v       )
   else {
-    const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
-    if (!(rt instanceof Runtime)) throw new Error('data: $(value, { runtime }) takes a Runtime')
-    src = new SourceNode(rt, v       , opts.name)
+    const o = optsOf('$(value', opts)
+    src = new SourceNode(o.runtime, v       , o.name)
   }
   void currentScope() // nodes self-register with the ambient scope in their ctor
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
+}
+
+// The options of $(value, opts) and backed(backing, opts) (BACKING.md
+// section 7), checked, since a caller that is not type-checked would
+// otherwise get a source on the wrong runtime and nothing would say so:
+// opts is a plain object (a Runtime given in its place is named), its
+// runtime a Runtime (the module's when left out), its name text.
+function optsOf(call        , opts         )                                                 {
+  if (opts instanceof Runtime)
+    throw new Error(`data: ${call}, opts) takes the runtime as an option — pass { runtime }, not the Runtime itself`)
+  const proto = opts !== null && typeof opts === 'object' ? Object.getPrototypeOf(opts) : undefined
+  if (proto !== Object.prototype && proto !== null)
+    throw new Error(
+      `data: ${call}, opts) takes opts as a plain object { runtime?, name? } (got ${opts === null ? 'null' : Array.isArray(opts) ? 'an array' : typeof opts === 'object' ? 'an object of a class' : typeof opts})`,
+    )
+  const { runtime: rt = defaultRuntime, name } = opts                                         
+  if (!(rt instanceof Runtime)) throw new Error(`data: ${call}, { runtime }) takes a Runtime`)
+  if (name !== undefined && typeof name !== 'string')
+    throw new Error(`data: ${call}, { name }) takes the name as text (got ${name === null ? 'null' : typeof name})`)
+  return { runtime: rt, name }
 }
 
 // Handles for raw nodes (used by tests / the render layer).
@@ -725,9 +747,8 @@ export function handleFor(n               )      {
                             
  
 
-export function backed(backing            , opts             = {})      {
-  const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
-  if (!(rt instanceof Runtime)) throw new Error('data: backed(backing, { runtime }) takes a Runtime')
-  const src = new BackedSource(rt, backing, opts.name)
+export function backed(backing            , opts             )      {
+  const o = opts === undefined ? null : optsOf('backed(backing', opts)
+  const src = new BackedSource(o === null ? defaultRuntime : o.runtime, backing, o === null ? undefined : o.name)
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }

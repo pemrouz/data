@@ -64,6 +64,158 @@ export function backedOf(n               )                   {
 
 let nextNodeId = 1
 
+const NO_UPS                           = Object.freeze([])
+
+// The nodes made while makeAll() runs, in the order made; null when no such
+// call runs. A node is linked to its parents (and a backed source told it
+// came) in DataNode's constructor, before the operator's own constructor
+// builds its first state; when that throws (a user function on a row, a
+// reactive argument refused), the half-made node would stay in its
+// parents' children for good, and a backed source would listen for it.
+let making                         = null
+
+// Run make(), which makes nodes (the api's operator calls); if it throws,
+// dispose every node it made, the last made first, and throw its error. A
+// node whose own constructor threw may not finish its dispose: the base
+// one finishes it. A call inside another one hands its nodes to the outer.
+export function makeAll   (make         )    {
+  const outer = making
+  const mine                  = []
+  making = mine
+  try {
+    return make()
+  } catch (e) {
+    for (let i = mine.length - 1; i >= 0; i--) {
+      const n = mine[i]
+      try {
+        n.dispose()
+      } catch {
+        DataNode.prototype.dispose.call(n)
+      }
+    }
+    throw e
+  } finally {
+    making = outer
+    if (outer !== null) for (let i = 0; i < mine.length; i++) outer.push(mine[i])
+  }
+}
+
+// The views with no arrival order a node over these parents reads from
+// (DataNode.ups): each such parent, then the ones it reads from, each once.
+// A parent with an arrival order adds nothing, nor do the views above it.
+function upsOf(parents                          )                           {
+  let out                         = null
+  let seen                            = null
+  for (let i = 0; i < parents.length; i++) {
+    const p = parents[i]
+    if (!p.noArrival) continue
+    if (out === null) {
+      out = [p, ...p.ups] // p's own list holds each once, and never p
+      continue
+    }
+    if (seen === null) seen = new Set(out)
+    if (!seen.has(p)) {
+      seen.add(p)
+      out.push(p)
+    }
+    for (const u of p.ups)
+      if (!seen.has(u)) {
+        seen.add(u)
+        out.push(u)
+      }
+  }
+  return out ?? NO_UPS
+}
+
+// A mirror moved (render/index.ts MirrorNode.set): its list, and the list
+// of every view below it, made again from their parents, parents first
+// (by height; reheight has run). Each view is visited once.
+export function reup(n               )       {
+  const below                  = []
+  const seen = new Set               ([n])
+  const stack                  = [n]
+  while (stack.length > 0) {
+    const x = stack.pop()                 
+    below.push(x)
+    for (const c of x.children)
+      if (!seen.has(c)) {
+        seen.add(c)
+        stack.push(c)
+      }
+  }
+  below.sort((a, b) => a.height - b.height)
+  for (const x of below) x.ups = upsOf(x.parents)
+}
+
+// data 4 (K3): what a parent gave a node made inside an open batch, when
+// it was made: its rows and order (a collection), or its value (a scalar).
+                        
+                              
+                                            
+                                          
+                         
+ 
+
+const EMPTY_PATH       = Object.freeze([])
+
+function birthOf(p               )        {
+  if (p.kind === 'scalar') return { node: p, rows: null, order: null, value: (p       ).value() }
+  const o = p.currentOrder()
+  return { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
+}
+
+// A parent's change since a node was made, as one batch, legal from what
+// the parent gave then (clause 8): removes, then adds and updates (a row
+// that is not the same value by Object.is, whole), in the parent's order
+// now; the order's change as diffOrder gives it. null: no change.
+function sinceBirth(b       , seq        , origin             )                          {
+  const p = b.node
+  if (b.rows === null) {
+    const next = (p       ).value()
+    if (Object.is(b.value, next)) return null
+    return { seq, origin, rows: [], order: undefined, scalar: { prev: b.value, next } }
+  }
+  const was = b.rows
+  const now = p.snapshot()
+  const rows                  = []
+  for (const [k, prev] of was) if (!now.has(k)) rows.push({ op: 'remove', key: k, prev })
+  for (const [k, row] of now) {
+    if (!was.has(k)) rows.push({ op: 'add', key: k, row })
+    else {
+      const prev = was.get(k)
+      if (!Object.is(prev, row)) rows.push({ op: 'update', key: k, row, prev, path: EMPTY_PATH })
+    }
+  }
+  let order                          
+  const o = p.currentOrder()
+  if (b.order !== null || o !== null) {
+    const d = diffOrder(b.order ?? [], o ?? [])
+    if (d.length > 0) order = d
+  }
+  if (rows.length === 0 && order === undefined) return null
+  return { seq, origin, rows, order, scalar: undefined }
+}
+
+// data 4 (K3): whether a source a node reads from, through any parent, was
+// written in the open batch (it waits in the runtime's dirty list), or is a
+// backed source whose take is open. Walked only for a node made inside an
+// open batch.
+function writtenAbove(parents                          )          {
+  const seen = new Set               ()
+  const stack = parents.slice()
+  while (stack.length > 0) {
+    const x = stack.pop()                 
+    if (seen.has(x)) continue
+    seen.add(x)
+    if (x.kind === 'source') {
+      if ((x                         ).inDirty === true || x.runtime.spanOwner === x) return true
+      continue
+    }
+    for (let i = 0; i < x.parents.length; i++) stack.push(x.parents[i])
+  }
+  return false
+}
+
 export          class DataNode      {
            id        
            kind                                  
@@ -87,6 +239,21 @@ export          class DataNode      {
   // the views over it). Where data 4 uses arrival, such a node uses its
   // keys' order as text (BACKING.md section 5 item 5). Set once, when made.
   noArrival = false
+  // data 5: every view this node reads from (its parents, theirs, and so
+  // on) that has no arrival order, each once, reached through such views
+  // only. A read of a node with no arrival order checks that neither it nor
+  // any of these was disposed (BACKING.md section 5 item 2): one check
+  // each, no walk of the graph. Made once, when the node is made (and again
+  // when a mirror moves); empty, and shared, for every data 4 node.
+  ups                           = NO_UPS
+  // data 4 (K3): a node made inside an open batch, after a write to a
+  // source it reads from, makes its first state with that write in it
+  // (clause 2); the batch's commit then tells it the batch from before that
+  // write, which it would apply a second time. So such a node keeps here
+  // what each parent gave when it was made, and at that commit takes each
+  // parent's change since then in place of the parent's batch (rebirth).
+  // null for every other node, and once that commit has come.
+  birth                 = null
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -127,12 +294,14 @@ export          class DataNode      {
       this.domain = parents[0].domain
       this.noArrival = parents[0].noArrival
     }
+    if (making !== null) making.push(this) // linked next: see makeAll
     let h = 0
     for (const p of parents) {
       if (p.height + 1 > h) h = p.height + 1
       p.children.push(this)
     }
     this.height = h
+    this.ups = upsOf(parents)
     this.scope = currentScope()
     this.scope?.add(this)
     runtime.register(this)
@@ -144,6 +313,35 @@ export          class DataNode      {
         const b = backedOf(parents[i])
         if (b !== null) b.nodeCame(this, reads)
       }
+    // data 4 (K3): made inside an open batch after a write above it: what
+    // its parents give now, kept for the batch's commit (rebirth)
+    if (runtime.midBatch && !this.disposed && parents.length > 0 && writtenAbove(parents)) {
+      this.birth = parents.map(birthOf)
+      runtime.bornIn(this)
+    }
+  }
+
+  // data 4 (K3): at the commit of the batch this node was made in, before
+  // it settles (the runtime calls this): each parent's change since the
+  // node was made, in place of the parent's batch, which runs from before
+  // the batch and so holds the writes the node's first state already has.
+  // A parent that changed nothing since gives nothing; false when none did.
+  rebirth(seq        , origin             )          {
+    const birth = this.birth           
+    this.birth = null
+    this.clearInputs()
+    let changed = false
+    for (let i = 0; i < birth.length; i++) {
+      const b = birth[i]
+      // a mirror that moved since: its control source's change moves it
+      if (!this.parents.includes(b.node)) continue
+      const d = sinceBirth(b, seq, origin)
+      if (d !== null) {
+        this.ingest(b.node, d)
+        changed = true
+      }
+    }
+    return changed
   }
 
   // Accumulate one parent's batch for this commit (runtime calls this).
@@ -210,6 +408,20 @@ export          class DataNode      {
     return this.snapshot().get(key)
   }
 
+  // Whether this node's rows come from parent p, as opposed to a parent
+  // that only makes it run again (a filter's dependency, the hidden source
+  // of a reactive argument or of between's bounds, a mirror's control): its
+  // first parent; every operand of a set operator (which overrides this).
+  takesRowsFrom(p               )          {
+    return this.parents[0] === p
+  }
+
+  // Whether this node's order is parent p's own (a mirror of p, a tap of
+  // p), so that p's order moving moves this node's too. Most nodes: no.
+  keepsOrderOf(_p               )          {
+    return false
+  }
+
   // A node that can no longer be kept right throws here, so no view (in the
   // constructor above, for each parent) and no subscription (connect) is
   // made on it. Only a broken backed source does (data 5, BACKING.md
@@ -249,6 +461,7 @@ export          class DataNode      {
       }
     }
     this.children.length = 0
+    this.birth = null
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations
     this.effects.length = 0
     this.scope?.delete(this)
@@ -256,6 +469,36 @@ export          class DataNode      {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+// data 5: a backed source broke (BACKING.md section 4). Every view over it
+// (each node whose rows come from it, or from a view over it: takesRowsFrom)
+// is told nothing more, from any parent: it is taken out of each parent's
+// children. So a write to a plain source that feeds such a view (a filter's
+// dependency, a reactive argument's hidden source) commits as if the view
+// were not there, and the view keeps its last state. A view whose rows come
+// from elsewhere (a plain view with a dependency over the source) stays, and
+// that dependency is told nothing more.
+export function cutOff(src               )       {
+  const over                  = []
+  const seen = new Set               ([src])
+  const stack                  = [src]
+  while (stack.length > 0) {
+    const x = stack.pop()                 
+    for (const c of x.children)
+      if (!seen.has(c) && c.takesRowsFrom(x)) {
+        seen.add(c)
+        over.push(c)
+        stack.push(c)
+      }
+  }
+  for (const n of over) {
+    n.birth = null // told nothing more: not even the commit it was made in
+    for (const p of n.parents) {
+      const i = p.children.indexOf(n)
+      if (i >= 0) p.children.splice(i, 1)
+    }
+  }
+}
 
 // Clause-7 wrapper for every public snapshot-then-connect site (api sink()/
 // connect(), connectPath, connectRecords, wireSink). Outside a batch the

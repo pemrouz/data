@@ -139,6 +139,11 @@ export class SetOpNode    extends DataNode    {
                                                           // PRIMARY deltas this commit (pre-state reconstruction)
                                                                           // union only: per-parent deltas
 
+  // every operand is a parent whose rows it takes (DataNode.takesRowsFrom)
+  takesRowsFrom(p               )          {
+    return this.parents.includes(p)
+  }
+
   constructor(runtime         , variant            , primary             , others                        ) {
     // Operands validate + dedup BEFORE attach (validatedOperands throws on a
     // non-view operand without touching any parent's children — see its

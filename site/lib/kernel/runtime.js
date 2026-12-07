@@ -90,6 +90,23 @@ export class Runtime {
     }
   }
 
+  // data 4 (K3): the nodes made inside the open batch after a write above
+  // them (DataNode.birth). Each settles at the batch's commit, whether a
+  // parent's batch reaches it or not, from each parent's change since it was
+  // made (DataNode.rebirth): the batch that commits next takes them.
+          born                         = null
+
+  bornIn(n               )       {
+    ;(this.born ??= []).push(n)
+  }
+
+          dropBorn()       {
+    const born = this.born
+    if (born === null) return
+    this.born = null
+    for (let i = 0; i < born.length; i++) born[i].birth = null
+  }
+
   register(node               )       {
     this.registry.add(new WeakRef(node))
   }
@@ -195,12 +212,19 @@ export class Runtime {
 
   // A write-free span commits nothing, so the attaches it deferred run here,
   // against the unchanged state. Each runs even if one before it threw; the
-  // errors come back together (clause 4), as from a commit.
-  closeBatch()       {
+  // errors come back together (clause 4), as from a commit. `onDrop` is
+  // told of each commit of the flush that does not complete (its seq and
+  // error) as it is dropped, before the attaches deferred into it run: a
+  // backed source records its fault there, so they are refused.
+  closeBatch(onDrop                                                 = null)       {
     if (this.batchDepth !== 1) throw new Error('data: closeBatch() without its openBatch(), or with a batch() still open')
     this.batchDepth = 0
     this.span = null
-    if (this.dirty.length > 0) this.flush()
+    if (this.dirty.length > 0) this.flush(onDrop)
+    // A span that commits nothing leaves its nodes as made: a node made in a
+    // take read the backing, which shows the whole take from its begin (B1),
+    // and the take changed nothing in the end, or data did not listen.
+    this.dropBorn()
     if (this.attaches !== null) {
       const errors            = []
       this.drainAttaches(errors)
@@ -228,7 +252,7 @@ export class Runtime {
     return this.drop
   }
 
-          flush()       {
+          flush(onDrop                                                 = null)       {
     this.flushing = true
     this.drop = null
     const errors            = []
@@ -263,6 +287,7 @@ export class Runtime {
           this.dropCommit()
           errors.push(e)
           if (drops++ === 0) this.drop = { seq: this.seq, error: e }
+          if (onDrop !== null) onDrop(this.seq, e)
         }
       }
       // A write-free queued batch can leave deferred attaches with nothing
@@ -297,8 +322,10 @@ export class Runtime {
   // flush() keeps the error and goes on, and throws it at its end. Nothing
   // is rolled back: the views of the commit that threw may be left
   // part-settled (a node that settled before the throw holds the change,
-  // one after it does not; its effects do not run), and a dirty source that
-  // had not settled yet keeps its pending changes for its next commit. The
+  // one after it does not; its effects do not run; a node made inside the
+  // batch that had not settled keeps the state it was made with), and a
+  // dirty source that had not settled yet keeps its pending changes for its
+  // next commit. The
   // write queue drains after it as after any commit, and deferred attaches
   // run at the next commit of this flush, or at its end.
           dropCommit()       {
@@ -309,8 +336,10 @@ export class Runtime {
     for (let i = 0; i < agenda.length; i++) {
       agenda[i].clearInputs()
       agenda[i].settledSeq = 0
+      agenda[i].birth = null
     }
     agenda.length = 0
+    this.dropBorn()
     this._emitN.length = 0
     this._emitB.length = 0
     this._fx.length = 0
@@ -351,12 +380,29 @@ export class Runtime {
     }
     dirty.length = 0
 
+    // data 4 (K3): the nodes made inside the batch after a write above them
+    // settle at its commit, a parent's batch or not (DataNode.rebirth).
+    const born = this.born
+    if (born !== null) {
+      this.born = null
+      for (let i = 0; i < born.length; i++) {
+        const n = born[i]
+        if (n.birth === null) continue // disposed, or cut off from a broken source
+        if (n.settledSeq !== -seq) {
+          n.settledSeq = -seq
+          agenda.push(n)
+        }
+      }
+    }
+
     // Propagate in topological order by height (stable for equal heights).
     agenda.sort(byHeight)
     for (let i = 0; i < agenda.length; i++) {
       const n = agenda[i]
       if (n.settledSeq === seq) continue
       n.settledSeq = seq
+      // made inside the batch: each parent's change since, or nothing to do
+      if (born !== null && n.birth !== null && !n.rebirth(seq, origin)) continue
       const t0 = measure ? performance.now() : 0
       const out = n.settle(seq, origin)
       n.clearInputs()
