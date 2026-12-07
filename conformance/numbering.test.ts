@@ -787,31 +787,42 @@ function show(side: Side): Shown {
     at('rowCount', String(h.rowCount()))
     at('inspect', J(inspect(h).value), null)
     // first() and last(): an ordered view's ends; an unordered view's
-    // smallest and largest text key (left out against P, as is an end that ties)
+    // smallest and largest text key (left out against P, as is an end that
+    // ties). Each read once: over a backed source every read is a backing
+    // call and a decode, with no memo.
     const ends = ordered ? [pairs[0], pairs[pairs.length - 1]] : [undefined, undefined]
-    at('first()', J(h.first()[value]), ordered && (ends[0] === undefined || !out.has(ends[0][0])) ? J(h.first()[value]) : null)
-    at('last()', J(h.last()[value]), ordered && (ends[1] === undefined || !out.has(ends[1][0])) ? J(h.last()[value]) : null)
+    const first = J(h.first()[value])
+    const last = J(h.last()[value])
+    at('first()', first, ordered && (ends[0] === undefined || !out.has(ends[0][0])) ? first : null)
+    at('last()', last, ordered && (ends[1] === undefined || !out.has(ends[1][0])) ? last : null)
     // child reads: a text key coming in
     for (const k of PROBES) {
       const leave = ordered && out.has(k)
-      at(`get(${J(k)})`, J(h.get(k)[value]), leave ? null : J(h.get(k)[value]))
-      at(`get(${J(k)}).get('n')`, J(h.get(k).get('n')[value]), leave ? null : J(h.get(k).get('n')[value]))
+      const row = J(h.get(k)[value])
+      const n = J(h.get(k).get('n')[value])
+      at(`get(${J(k)})`, row, leave ? null : row)
+      at(`get(${J(k)}).get('n')`, n, leave ? null : n)
     }
   }
   return { reads, plain }
 }
 
-// Every subscription's consumer holds what the view reads.
+// Every subscription's consumer holds what the view reads. An output has
+// several subscriptions; it is read once (its rows once, its value once).
 function heldIsRead(side: Side, where: string): void {
+  const reads = new Map<Out, { pairs?: [string, unknown][]; v?: { v: unknown } }>()
+  const of = (o: Out) => reads.get(o) ?? (reads.set(o, {}), reads.get(o)!)
+  const pairsOf = (o: Out): [string, unknown][] => (of(o).pairs ??= readPairs(o.h))
+  const valueOf = (o: Out): unknown => (of(o).v ??= { v: o.h[value] }).v
   for (const s of side.subs) {
     const o = s.out
     let read: string
-    if (o.kind === 'scalar') read = o.set ? asSet(o.h[value]) : J(o.h[value])
+    if (o.kind === 'scalar') read = o.set ? asSet(valueOf(o)) : J(valueOf(o))
     else if (s.form === 'list') {
-      const ps = readPairs(o.h).map((p) => J(p))
+      const ps = pairsOf(o).map((p) => J(p))
       read = o.kind === 'ordered' ? `[${ps.join(',')}]` : sorted(ps)
-    } else if (s.form === 'value') read = o.kind === 'ordered' ? J(o.h[value]) : asSet(o.h[value])
-    else read = pairsCanon(readPairs(o.h), o.kind === 'ordered')
+    } else if (s.form === 'value') read = o.kind === 'ordered' ? J(valueOf(o)) : asSet(valueOf(o))
+    else read = pairsCanon(pairsOf(o), o.kind === 'ordered')
     assert.strictEqual(s.held(), read, `${where}: side ${side.name}: ${s.name} holds what the view does not read`)
   }
 }
