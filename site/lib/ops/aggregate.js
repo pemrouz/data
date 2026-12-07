@@ -19,8 +19,10 @@ import { defineOperator } from './registry.js'
 export          class ScalarNode     extends DataNode        {
                       
 
-  constructor(runtime         , parent              , name        ) {
-    super(runtime, 'scalar', name, [parent])
+  // reads: the row fields this scalar reads (BACKING.md section 6: only a
+  // field aggregate declares them); null, the default: the whole row
+  constructor(runtime         , parent              , name        , reads                           = null) {
+    super(runtime, 'scalar', name, [parent], reads)
   }
 
   snapshot()                     {
@@ -54,15 +56,26 @@ function proj(col                    , row     )          {
   return x === undefined || x === null ? undefined : x
 }
 
+// The fields a field aggregate declares (BACKING.md section 6): its field,
+// when it is given as text; null (the whole row) for a form with no field.
+export function fieldOf(col         )                           {
+  return typeof col === 'string' ? [col] : null
+}
+
+// length() reads no field of a row
+const NO_FIELDS                    = Object.freeze([])
+
 // Exported for extension: the tracked-projection scalar base (sum/avg here,
 // max/min/some/every replicate it in misc.ts) — a custom incremental
-// aggregate supplies delta(old, new) over normalized projections.
+// aggregate supplies delta(old, new) over normalized projections. `reads`:
+// the fields it declares, its column by default (a reactive column, which
+// can change, passes null: the whole row).
 export          class ProjectionAggregate     extends ScalarNode     {
                                  
                                        
 
-  constructor(runtime         , parent              , name        , col         ) {
-    super(runtime, parent, name)
+  constructor(runtime         , parent              , name        , col         , reads                           = fieldOf(col)) {
+    super(runtime, parent, name, reads)
     this.col = col
     this.tracked = new Map()
     parent.each((k, row) => {
@@ -173,7 +186,7 @@ export class LengthNode     extends ScalarNode     {
                        
 
   constructor(runtime         , parent              ) {
-    super(runtime, parent, 'length')
+    super(runtime, parent, 'length', NO_FIELDS) // it reads no field: only adds and removes count
     this.count = parent.rowCount()
     this.cur = this.count
   }

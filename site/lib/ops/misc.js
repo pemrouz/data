@@ -21,7 +21,7 @@
 import { DataNode,                         } from '../kernel/node.js'
 import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.js'
                                                    
-import { ScalarNode } from './aggregate.js'
+import { ScalarNode, fieldOf } from './aggregate.js'
 import { defineOperator } from './registry.js'
 import { V2RecordSink, materialize } from '../compat/v2-records.js'
 
@@ -45,8 +45,9 @@ import { V2RecordSink, materialize } from '../compat/v2-records.js'
     name        ,
     col         ,
     read                        ,
+    reads                           = null, // the fields it declares (BACKING.md section 6)
   ) {
-    super(runtime, parent, name)
+    super(runtime, parent, name, reads)
     this.col = col
     const base = read ?? (col === undefined ? (r     ) => r : (r     ) => r?.[col])
     // Projection normalization: undefined and null are both "not in the set".
@@ -118,8 +119,9 @@ export class MaxNode     extends TrackedScalarNode     {
                        
                         
 
-  constructor(runtime         , parent              , col         ) {
-    super(runtime, parent, 'max', col)
+  // reads: its column, when given as text; a reactive column passes null
+  constructor(runtime         , parent              , col         , reads                           = fieldOf(col)) {
+    super(runtime, parent, 'max', col, undefined, reads)
   }
 
             delta(o         , n         )       {
@@ -161,8 +163,9 @@ export class MinNode     extends TrackedScalarNode     {
                        
                         
 
-  constructor(runtime         , parent              , col         ) {
-    super(runtime, parent, 'min', col)
+  // reads: its column, when given as text; a reactive column passes null
+  constructor(runtime         , parent              , col         , reads                           = fieldOf(col)) {
+    super(runtime, parent, 'min', col, undefined, reads)
   }
 
             delta(o         , n         )       {
@@ -211,8 +214,9 @@ export class MinNode     extends TrackedScalarNode     {
 export class SomeNode     extends TrackedScalarNode     {
                                        
 
-  constructor(runtime         , parent              , fn                      ) {
-    super(runtime, parent, 'some', undefined, (r     ) => !!fn(r))
+  // reads: the column of the column form (W12), which reads that field only
+  constructor(runtime         , parent              , fn                      , reads                           = null) {
+    super(runtime, parent, 'some', undefined, (r     ) => !!fn(r), reads)
   }
 
             delta(o         , n         )       {
@@ -235,8 +239,9 @@ export class SomeNode     extends TrackedScalarNode     {
 export class EveryNode     extends TrackedScalarNode     {
                                        
 
-  constructor(runtime         , parent              , fn                      ) {
-    super(runtime, parent, 'every', undefined, (r     ) => !!fn(r))
+  // reads: the column of the column form (W12), which reads that field only
+  constructor(runtime         , parent              , fn                      , reads                           = null) {
+    super(runtime, parent, 'every', undefined, (r     ) => !!fn(r), reads)
   }
 
             delta(o         , n         )       {
@@ -914,10 +919,10 @@ function colPred   (fnOrCol                                )                    
   return fnOrCol
 }
 export function some   (src             , fn                                )              {
-  return new SomeNode(src.runtime, src, colPred(fn))
+  return new SomeNode(src.runtime, src, colPred(fn), fieldOf(fn))
 }
 export function every   (src             , fn                                )               {
-  return new EveryNode(src.runtime, src, colPred(fn))
+  return new EveryNode(src.runtime, src, colPred(fn), fieldOf(fn))
 }
 // Dispatch mirrors v2: a function-valued second arg selects the 3-arg
 // incremental form (add, remove, init); otherwise (fn, init) general fold.

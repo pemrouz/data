@@ -45,6 +45,13 @@
 // fresh copy of the bytes instead. Nothing is kept between two decodes but a
 // small table of object keys already seen (strings, which are values): two
 // decodes of the same bytes give two different objects.
+//
+// A row cut to some fields (decodeFields, BACKING.md section 6): while a
+// backed source's listeners read only some fields, a row that is an object
+// is made with only those of its own fields, in their order in the bytes;
+// the bytes of the others are skipped, and refused where the whole decode
+// would refuse them. Any other row is made whole: a field read of a text or
+// an array reads what the whole value holds.
 
                                                                                                                     
 
@@ -235,6 +242,92 @@ class Reader {
     for (let i = 0; i < n; i++) a.push(this.value(depth))
     return Object.freeze(a)
   }
+
+  // The row object (its tag read) with only the fields named in `fields`:
+  // the others' bytes are skipped, never made.
+  cut(fields                   )         {
+    const n = this.varint()
+    if (n > (this.end - this.p) >> 1) this.pastEnd('object')
+    const o                          = {}
+    for (let i = 0; i < n; i++) {
+      const k = this.key()
+      if (!fields.includes(k)) {
+        this.skip(1)
+        continue
+      }
+      const v = this.value(1)
+      if (k === '__proto__') Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true })
+      else o[k] = v
+    }
+    return Object.freeze(o)
+  }
+
+  // Past one value at depth `depth`, making nothing: what value(depth)
+  // reads, refused where it would refuse (a text's UTF-8 too).
+  skip(depth        )       {
+    if (this.p >= this.end) this.pastEnd('value')
+    const t = this.u8[this.p++]
+    switch (t) {
+      case 1:
+      case 2:
+      case 3:
+      case 4:
+        return
+      case 5:
+        this.varint()
+        return
+      case 6:
+        if (this.end - this.p < 8) this.pastEnd('float')
+        this.p += 8
+        return
+      case 7:
+        this.skipText(this.varint())
+        return
+      case 8: {
+        if (depth + 1 > MAX_DEPTH) tooDeep(this.p - 1)
+        const n = this.varint()
+        if (n > (this.end - this.p) >> 1) this.pastEnd('object')
+        for (let i = 0; i < n; i++) {
+          this.skipText(this.varint()) // the key
+          this.skip(depth + 1)
+        }
+        return
+      }
+      case 9: {
+        if (depth + 1 > MAX_DEPTH) tooDeep(this.p - 1)
+        const n = this.varint()
+        if (n > this.end - this.p) this.pastEnd('array')
+        for (let i = 0; i < n; i++) this.skip(depth + 1)
+        return
+      }
+      case 10: {
+        const n = this.varint()
+        if (n > this.end - this.p) this.pastEnd('bytes')
+        this.p += n
+        return
+      }
+    }
+    throw new ValueError(
+      'BadTag',
+      `data: value tag ${t} at byte ${this.p - 1} is not one of SHAPES section 4's tags (1 to 10)`,
+    )
+  }
+
+  // Past a text of n bytes, checked to be UTF-8 as text() checks it.
+  skipText(n        )       {
+    const u = this.u8
+    const p = this.p
+    if (n > this.end - p) this.pastEnd('text')
+    this.p = p + n
+    let or = 0
+    for (let i = 0; i < n; i++) or |= u[p + i]
+    if (or < 0x80) return
+    try {
+      UTF8.decode(u.subarray(p, p + n))
+    } catch {
+      throw new ValueError('NotUtf8', `data: a text of ${n} bytes at byte ${p} is not UTF-8 (SHAPES 1)`)
+    }
+  }
 }
 
 function tooDeep(at        )        {
@@ -265,6 +358,19 @@ function ascii(u            , p        , n        )         {
 
 const R = new Reader()
 
+// For the checks (BACKING.md C6 and section 11): told of each value a decode
+// makes, with its number of own fields (-1: not an object). Off (null) but
+// in a test that counts.
+let made                                    = null
+
+export function countMade(hook                                   )       {
+  made = hook
+}
+
+function tell(v         )       {
+  ;(made                            )(v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Uint8Array) ? Object.keys(v).length : -1)
+}
+
 // The value in buf at [at, at + len). Throws a ValueError when the bytes are
 // not one whole value (see the header); never reads outside that range.
 export function decodeValue(buf            , at        , len        )          {
@@ -278,9 +384,35 @@ export function decodeValue(buf            , at        , len        )          {
     const v = r.value(0)
     if (r.p !== r.end)
       throw new ValueError('Trailing', `data: ${r.end - r.p} byte(s) left over after a value (at byte ${r.p})`)
+    if (made !== null) tell(v)
     return v
   } finally {
     r.u8 = EMPTY // keep no buffer alive between decodes, after a throw too
+  }
+}
+
+// The value in buf at [at, at + len), cut to `fields` when it is an object
+// (tag 8): only those of its own fields, in their order in the bytes. Any
+// other value is made whole. Refuses what decodeValue refuses.
+export function decodeFields(buf            , at        , len        , fields                   )          {
+  if (!(at >= 0 && len >= 0 && at + len <= buf.length))
+    throw new ValueError('PastEnd', `data: a value's range [${at}, ${at + len}) is outside its ${buf.length}-byte buffer`)
+  const r = R
+  r.u8 = buf
+  r.p = at
+  r.end = at + len
+  try {
+    let v         
+    if (len > 0 && buf[at] === 8) {
+      r.p = at + 1
+      v = r.cut(fields)
+    } else v = r.value(0)
+    if (r.p !== r.end)
+      throw new ValueError('Trailing', `data: ${r.end - r.p} byte(s) left over after a value (at byte ${r.p})`)
+    if (made !== null) tell(v)
+    return v
+  } finally {
+    r.u8 = EMPTY
   }
 }
 

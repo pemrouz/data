@@ -27,15 +27,33 @@
 // read by text key is one find(); a text key coming in to a view becomes a
 // number through numOf().
 //
-// Step 1 calls listen(true, null) once, at bind, and never again: data
-// always listens, to the whole row. (Step 3 makes listening exact.) So
-// every take after bind must bring full notices: a notice without bytes,
-// or a row's first notice without the row before, breaks a promise and
-// throws, naming it (B4). The take that turns listening on comes as
-// read-again items (B5): data reads each named row as it is now. Each
-// notice's flags, lengths and offsets are checked before anything of it is
-// kept (B3): bits 6 and 7 are 0, bit 4 is refused while data asks for
-// whole rows, and a row's bytes are at least one byte inside the take's.
+// Listening (step 3, BACKING.md section 6). The source listens while it
+// has a child node or an effect: the kernel tells it when one comes or goes
+// (RowDomain.nodeCame, nodeLeft, effectsMoved), and it calls the backing's
+// listen(true, fields) at the first, listen(false, null) at the last, and
+// listen(true, fields) again when the fields change, each at once. The
+// fields are the union of what its child nodes declare (a field aggregate
+// over a field given as text: sum('price'), length() with none); one other
+// child, or any effect, makes it the whole row (null). Nothing listens at
+// bind. A broken source calls nothing more.
+//
+// What data asked before a take's begin decides the take (the backing
+// switches at the next take). A take that began while data listened must
+// bring full notices: a notice without bytes, or a row's first notice
+// without the row before, breaks a promise and throws, naming it (B4); its
+// read-again items (B5, or a window that overflowed) are read again, each
+// row as it is now. A take that began while data did not listen is lean:
+// each notice and item is checked (B3) and skipped, no row is made and
+// nothing read, and at its end the key cache is dropped, since a place may
+// have gone to another key unseen. Each notice's flags, lengths and offsets
+// are checked before anything of it is kept (B3): bits 6 and 7 are 0, bit 4
+// is refused unless data asked for a list of fields, and a row's bytes are
+// at least one byte inside the take's.
+//
+// Rows cut to the fields: while the source's fields are a list, a change
+// record's row and row before are made with only those fields (decodeFields:
+// an object row's own fields in the list; any other row whole), decided
+// when the record is first read. Reads and first states stay whole.
 //
 // A take's change records follow data's own merge rules for two changes
 // to one row in one commit (SourceNode.applyAdd/applyRemove/recordUpdate):
@@ -69,7 +87,7 @@
 import { DataNode,                } from '../kernel/node.js'
                                                    
                                                                                             
-import { decodeValue } from './value.js'
+import { decodeValue, decodeFields } from './value.js'
                                                                           
 import { BEFORE, SAME, FIELDS, OUT } from './backing.js'
 
@@ -88,15 +106,29 @@ class ReadSlot                    {
 
 // One take, while it is told. `ending` turns true when end() starts its
 // commit; `open` turns false when that commit is done: change records
-// refuse reads from then on.
+// refuse reads from then on. `listened` and `cut`: what data asked before
+// its begin (the backing switches at the next take).
 class Take {
   open = true
   ending = false
            bytes            
            dead          // the source was disposed: the take is ignored
-  constructor(bytes            , dead         ) {
+           src                   
+           listened          // false: a lean take, skipped (B7)
+           cut                           // the fields data asked for; null: whole rows
+  constructor(bytes            , dead         , src                   ) {
     this.bytes = bytes
     this.dead = dead
+    this.src = src
+    this.listened = src.on
+    this.cut = src.on ? src.fields : null
+  }
+
+  // A change record's row from bytes: cut to the source's fields while they
+  // are a list (BACKING.md section 6), decided as the record is first read.
+  make(b            , at        , len        )          {
+    const f = this.src.fields
+    return f === null ? decodeValue(b, at, len) : decodeFields(b, at, len, f)
   }
 }
 
@@ -137,13 +169,13 @@ class BackedChange {
 
   get row()          {
     if (!this.take.open) throw stale('row')
-    if (this.r === UNSET) this.r = this.op === 'remove' || this.rb === null ? undefined : decodeValue(this.rb, this.ra, this.rl)
+    if (this.r === UNSET) this.r = this.op === 'remove' || this.rb === null ? undefined : this.take.make(this.rb, this.ra, this.rl)
     return this.r
   }
 
   get prev()          {
     if (!this.take.open) throw stale('prev')
-    if (this.p === UNSET) this.p = this.op === 'add' || this.pb === null ? undefined : decodeValue(this.pb, this.pa, this.pl)
+    if (this.p === UNSET) this.p = this.op === 'add' || this.pb === null ? undefined : this.take.make(this.pb, this.pa, this.pl)
     return this.p
   }
 
@@ -198,6 +230,14 @@ function beforeInside(pat        , plen        , size        )          {
   return inside(pat, plen, size)
 }
 
+// Two field lists, each in order: the same? (null: the whole row)
+function sameFields(a                          , b                          )          {
+  if (a === null || b === null) return a === b
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
 // The Teller the backing gets at bind(): each call lands on the source.
 class BackedTeller                   {
                    src                   
@@ -228,7 +268,9 @@ export class BackedSource              extends DataNode                         
                                        // the key cache: the text key of each row number seen
                            
                                                 // the take's rows, by row number
-                                           // the fields data asked for at listen(); null: whole rows
+                      // what data last asked: listening (BACKING.md section 6)
+                                           // what data last asked: the fields, in order; null: whole rows (or not listening)
+                                                              // each child node, and the fields it reads (null: whole)
                               // the first fault: once set, the source is broken (BACKING.md section 4)
 
   constructor(runtime         , backing            , name = 'backed') {
@@ -239,12 +281,68 @@ export class BackedSource              extends DataNode                         
     this.keys = []
     this.take = null
     this.changes = new Map()
+    this.on = false
     this.fields = null
+    this.heard = new Map()
     this.fault = null
     this.domain = this // its keys, and its views' keys, are this backing's row numbers
     this.noArrival = true // its pass order is its row numbers' order: never given out
-    backing.bind(new BackedTeller(this))
-    backing.listen(true, this.fields) // step 1: always listening, to the whole row
+    backing.bind(new BackedTeller(this)) // nothing listens yet: no listen() call (B7)
+  }
+
+  // ── listening (BACKING.md section 6) ──────────────────────────────────────
+
+  nodeCame(n               , reads                          )       {
+    this.heard.set(n, reads)
+    this.relisten()
+  }
+
+  nodeLeft(n               )       {
+    this.heard.delete(n)
+    this.relisten()
+  }
+
+  effectsMoved()       {
+    this.relisten()
+  }
+
+  // Tell the backing, at once, when whether the source listens or to which
+  // fields has changed. A broken source calls nothing more; a disposed one
+  // said listen(false, null) as it went.
+          relisten()       {
+    if (this.fault !== null || this.disposed) return
+    const kids = this.children
+    const on = kids.length > 0 || this.effects.length > 0
+    let fields                           = null
+    if (on && this.effects.length === 0) {
+      // the union of the child nodes' fields; one whole-row child (or one
+      // this source was not told of) makes it the whole row
+      let union                     = new Set()
+      for (let i = 0; i < kids.length; i++) {
+        const r = this.heard.get(kids[i])
+        if (r === undefined || r === null) {
+          union = null
+          break
+        }
+        for (let j = 0; j < r.length; j++) union.add(r[j])
+      }
+      if (union !== null) fields = Object.freeze([...union].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+    }
+    if (on === this.on && (!on || sameFields(fields, this.fields))) return
+    this.on = on
+    this.fields = fields
+    this.backing.listen(on, fields)
+  }
+
+  dispose()       {
+    const was = this.on && this.fault === null && !this.disposed
+    super.dispose()
+    this.heard.clear()
+    if (was) {
+      this.on = false
+      this.fields = null
+      this.backing.listen(false, null)
+    }
   }
 
   // ── the key domain (BACKING.md section 5) ─────────────────────────────────
@@ -425,7 +523,7 @@ export class BackedSource              extends DataNode                         
     }
     if (!(bytes instanceof Uint8Array)) throw this.fail(broken('B2', 'begin() takes the take\'s bytes, a Uint8Array'))
     if (this.disposed) {
-      this.take = new Take(bytes, true)
+      this.take = new Take(bytes, true, this)
       return
     }
     const rt = this.runtime
@@ -439,7 +537,7 @@ export class BackedSource              extends DataNode                         
     } catch (e) {
       throw this.fail(broken('B2', `a take was told from inside a data call (a batch or an effect): ${(e         ).message}`))
     }
-    this.take = new Take(bytes, false)
+    this.take = new Take(bytes, false, this)
   }
 
   takeNotice(flags        , num           , ver        , at        , len        , pat        , plen        )       {
@@ -483,6 +581,11 @@ export class BackedSource              extends DataNode                         
       take.open = false
       return
     }
+    // A take that began while data did not listen made no change record.
+    // Its window need not have named a row whose place went to another key
+    // (B7), so the key cache is dropped, before the commit: no view is keyed
+    // by these numbers, and the next listener's pass, or a read, fills it.
+    if (!take.listened) this.keys = []
     // A key is read only for a row the take makes a delta for, when the
     // cache does not hold it: here, before the commit, so a number with no
     // key (B6) drops the take whole
@@ -569,12 +672,14 @@ export class BackedSource              extends DataNode                         
     // inside the take's bytes)
     if (flags !== (flags & 0x3f))
       throw broken('B3', `a notice's flags are ${String(flags)}: bits 6 and 7 are 0, and nothing above them is set`)
-    if ((flags & FIELDS) !== 0 && this.fields === null)
-      throw broken('B3', 'a notice has flag bit 4 (only the listeners\' fields) while data asked for whole rows')
+    if ((flags & FIELDS) !== 0 && take.cut === null)
+      throw broken('B3', `a notice has flag bit 4 (only the listeners' fields) while data asked for ${take.listened ? 'whole rows' : 'nothing (it did not listen)'}`)
     if (!rowInside(at, len, bytes.length))
       throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes, or at -1 with length 0 (no bytes)`)
     if (!beforeInside(pat, plen, bytes.length))
       throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0 (not given)`)
+    // a lean take (B7): nothing more is read of it
+    if (!take.listened) return
     const before = (flags & BEFORE) !== 0
     // A row that was not there: its number may be another key's now (a
     // place given again, B6), so the cache drops the number's entry, and a
@@ -628,6 +733,8 @@ export class BackedSource              extends DataNode                         
     const bytes = take.bytes
     if (!beforeInside(pat, plen, bytes.length))
       throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0`)
+    // a lean take (B7): the row is not read
+    if (!take.listened) return
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
     if (now) this.keys[num] = r.key // the read gives the key; a row not there now needs none here

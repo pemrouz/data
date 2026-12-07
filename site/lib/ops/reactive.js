@@ -451,7 +451,7 @@ export class SumRNode    extends SumNode    {
                                
 
   constructor(runtime         , parent             , paramSrc                     , col0                    ) {
-    super(runtime, parent, 'sum', col0)
+    super(runtime, parent, 'sum', col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)
@@ -511,7 +511,7 @@ export class AvgRNode    extends AvgNode    {
                                
 
   constructor(runtime         , parent             , paramSrc                     , col0                    ) {
-    super(runtime, parent, 'avg', col0)
+    super(runtime, parent, 'avg', col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)
@@ -636,7 +636,7 @@ export class MaxRNode    extends MaxNode    {
                                
 
   constructor(runtime         , parent             , paramSrc                     , col0                    ) {
-    super(runtime, parent, col0)
+    super(runtime, parent, col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)
@@ -677,7 +677,7 @@ export class MinRNode    extends MinNode    {
                                
 
   constructor(runtime         , parent             , paramSrc                     , col0                    ) {
-    super(runtime, parent, col0)
+    super(runtime, parent, col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)

@@ -64,6 +64,10 @@ export { domLinks, liveLists } from '../render/index.js'
 export const value = Symbol.for('data.v4.value')
 export const node = Symbol.for('data.v4.node')
 
+// The module's default runtime: runtime() and batch() are always on it, a
+// source given another runtime ($(value, { runtime }), backed(backing,
+// { runtime })) included. A batch on another runtime is that runtime's own
+// batch(fn).
 const defaultRuntime = new Runtime()
 export function runtime()          {
   return defaultRuntime
@@ -666,7 +670,19 @@ function childHandle(state             , name        )      {
 
 // ── $ ────────────────────────────────────────────────────────────────────────
 
-export function $                  (v               )      {
+// $(value, { runtime, name }) (data 5, BACKING.md section 7): a plain source
+// that commits on the Runtime the caller passes, as backed() does, with that
+// name in the graph. So one process can hold several servers and their
+// clients, each on a runtime of its own (fero's simulator); lane() and
+// ingest() on such a source commit on its runtime, and a view over sources
+// on two runtimes throws when it is made. With no second argument, $() is
+// data 4's, path and cost.
+                             
+                                                                                     
+                                                                  
+ 
+
+export function $                  (v               , opts             )      {
   // $(handle) fail-fast: SourceNode's constructor would walk Object.keys(v)
   // THROUGH the live proxy, minting a source whose rows are child-handle
   // proxies — membership frozen at construction, field reads leaking through
@@ -676,7 +692,13 @@ export function $                  (v               )      {
     throw new Error(
       'data: $(handle) would copy through the live proxy — use handle.mirror() for a re-pointable slot, or $(structuredClone(handle[value])) to fork a plain snapshot',
     )
-  const src = new SourceNode(defaultRuntime, v       )
+  let src                 
+  if (opts === undefined) src = new SourceNode(defaultRuntime, v       )
+  else {
+    const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
+    if (!(rt instanceof Runtime)) throw new Error('data: $(value, { runtime }) takes a Runtime')
+    src = new SourceNode(rt, v       , opts.name)
+  }
   void currentScope() // nodes self-register with the ambient scope in their ctor
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }
@@ -704,7 +726,7 @@ export function handleFor(n               )      {
  
 
 export function backed(backing            , opts             = {})      {
-  const rt = opts.runtime ?? defaultRuntime
+  const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
   if (!(rt instanceof Runtime)) throw new Error('data: backed(backing, { runtime }) takes a Runtime')
   const src = new BackedSource(rt, backing, opts.name)
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
