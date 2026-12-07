@@ -238,12 +238,12 @@ test('ref backing B5/B7: lean notices while nothing listens; the take that turns
   assert.deepStrictEqual(read(b, 'a'), { v: 12 })
   // from then on, full notices
   b.write('a', ['v'], 13)
-  assert.deepStrictEqual(b.take(), { kind: 'notices', items: 1 })
+  assert.deepStrictEqual(b.take(), { kind: 'notices', items: 1, again: 0 })
   assert.deepStrictEqual(t.last[0].prev, { v: 12 })
   // and off again: lean
   b.listen(false, null)
   b.set('a', 0)
-  assert.deepStrictEqual(b.take(), { kind: 'lean', items: 1 })
+  assert.deepStrictEqual(b.take(), { kind: 'lean', items: 1, again: 0 })
   assert.deepStrictEqual(b.listens, [{ on: true, fields: null }, { on: false, fields: null }])
 })
 
@@ -275,17 +275,17 @@ test('ref backing B7: a take made while nothing listens is told by its lean noti
     })
     b.set('a', { v: 10 })
     b.remove('b')
-    assert.deepStrictEqual(b.take(), { kind: 'lean', items: lean === 'told' ? 2 : 0 }, lean)
+    assert.deepStrictEqual(b.take(), { kind: 'lean', items: lean === 'told' ? 2 : 0, again: 0 }, lean)
     // the rows change all the same: reads show the take
     assert.deepStrictEqual(read(b, 'a'), { v: 10 }, lean)
     assert.strictEqual(read(b, 'b'), 'no row', lean)
     assert.strictEqual(b.size(), 1, lean)
     // an empty window tells nothing, in every mode
-    assert.deepStrictEqual(b.take(), { kind: 'none', items: 0 }, lean)
+    assert.deepStrictEqual(b.take(), { kind: 'none', items: 0, again: 0 }, lean)
     // listening: the next take is told in full (read again) in every mode
     b.listen(true, null)
     b.set('c', 3)
-    assert.deepStrictEqual(b.take(), { kind: 'again', items: 1 }, lean)
+    assert.deepStrictEqual(b.take(), { kind: 'again', items: 1, again: 1 }, lean)
     told.push(calls)
   }
   assert.deepStrictEqual(told, [
@@ -308,7 +308,7 @@ test('ref backing B5: a take whose window had listening off at any moment reads 
   b.listen(false, null)
   b.set('b', { v: 20 })
   b.listen(true, ['v'])
-  assert.deepStrictEqual(b.take(), { kind: 'again', items: 1 })
+  assert.deepStrictEqual(b.take(), { kind: 'again', items: 1, again: 1 })
   assert.deepStrictEqual(t.last, [{ kind: 'again', num: 1, prev: { v: 2 } }])
   b.set('b', { v: 21 })
   assert.strictEqual(b.take().kind, 'notices')
@@ -335,8 +335,62 @@ test('ref backing B5: a take whose window had listening off at any moment reads 
   b2.set('a', { v: 2 })
   assert.strictEqual(b2.take().kind, 'notices') // listening went off and on while it was told
   b2.set('a', { v: 3 })
-  assert.deepStrictEqual(b2.take(), { kind: 'again', items: 1 })
+  assert.deepStrictEqual(b2.take(), { kind: 'again', items: 1, again: 1 })
   assert.deepStrictEqual(t2.last, [{ kind: 'again', num: 0, prev: { v: 2 } }])
   b2.set('a', { v: 4 })
   assert.strictEqual(b2.take().kind, 'notices')
+})
+
+test('ref backing B5: with overflow, every n-th take with rows tells some rows as read-again items beside notices for the others', () => {
+  const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+  const run = (numbering: 'arrival' | { seed: number }, tell: 'change' | 'number', lean: boolean): { kinds: string[]; again: string[][]; notices: string[][] } => {
+    const b = new RefBacking({ numbering, tell, overflow: 2 })
+    const t = new Recorder()
+    b.bind(t)
+    for (const k of keys) b.set(k, { v: 0 })
+    b.take() // nothing listens: unbound to data's listening, a lean take
+    if (!lean) {
+      b.listen(true, null)
+      assert.strictEqual(b.take().kind, 'none') // the switch, empty
+    }
+    const kinds: string[] = []
+    const again: string[][] = []
+    const notices: string[][] = []
+    for (let i = 1; i <= 6; i++) {
+      for (const k of keys) b.write(k, ['v'], i)
+      b.remove('h')
+      b.set('h', { v: -i })
+      const rep = b.take()
+      kinds.push(`${rep.kind} ${rep.again > 0 ? 'mixed' : 'plain'}`)
+      const told = t.last
+      const ag = told.filter((x) => x.kind === 'again').map((x) => b.keyOf(x.num as RowNumber) as string)
+      const no = told.filter((x) => x.kind === 'notice').map((x) => b.keyOf(x.num as RowNumber) as string)
+      assert.strictEqual(rep.again, ag.length)
+      // a row is told one way or the other, never both; once as read-again
+      for (const k of ag) assert.ok(!no.includes(k), `${k} told both ways`)
+      assert.strictEqual(new Set(ag).size, ag.length)
+      // every row of the window is told
+      assert.deepStrictEqual(new Set([...ag, ...no]), new Set(keys))
+      if (!lean) {
+        for (const x of told) if (x.kind === 'again') assert.deepStrictEqual(x.prev, b.keyOf(x.num as RowNumber) === 'h' ? { v: -(i - 1) } : { v: i - 1 })
+        else assert.ok(x.row !== 'none' || (x.flags as number) & OUT, 'a full notice')
+      } else for (const x of told) if (x.kind === 'notice') assert.strictEqual(x.row, 'none', 'a lean notice')
+      again.push(ag.sort())
+      notices.push([...new Set(no)].sort())
+    }
+    return { kinds, again, notices }
+  }
+  const a = run('arrival', 'change', false)
+  // every second take with rows overflows (the first take with rows, made
+  // before the loop, is one); the others are told as notices alone
+  assert.deepStrictEqual(a.kinds, ['notices mixed', 'notices plain', 'notices mixed', 'notices plain', 'notices mixed', 'notices plain'])
+  assert.ok(a.again.every((g, i) => i % 2 === 1 ? g.length === 0 : g.length > 0 && g.length < keys.length), JSON.stringify(a.again))
+  assert.ok(new Set(a.again.filter((g) => g.length > 0).map((g) => g.join())).size > 1, 'other rows from one overflow to the next')
+  // two numberings, telling in two orders, choose the same rows
+  const b = run({ seed: 5 }, 'number', false)
+  assert.deepStrictEqual(b, a)
+  // while nothing listens: read-again items beside lean notices
+  const l = run('arrival', 'change', true)
+  assert.deepStrictEqual(l.kinds.map((k) => k.split(' ')[0]), Array(6).fill('lean'))
+  assert.deepStrictEqual(l.again, a.again)
 })

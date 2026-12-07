@@ -981,12 +981,16 @@ function side(name: Side['name'], init: Record<string, unknown>, seed: number): 
     }
   }
   // A and B: two numberings of the same rows; half the runs give freed
-  // places to new keys (B6); B tells a take's rows in number order
+  // places to new keys (B6); B tells a take's rows in number order; half
+  // the runs overflow (every first, second or third take with rows tells
+  // some rows as read-again items beside notices for the others, B5), with
+  // places given again and without
   const ref = new RefBacking({
     rows: structuredClone(init),
     numbering: name === 'A' ? { seed: seed * 2 + 1 } : seed % 3 === 0 ? 'arrival' : { seed: seed * 2 + 2 },
     reuse: seed % 2 === 1,
     tell: name === 'B' ? 'number' : 'change',
+    overflow: overflowOf(seed),
   })
   const t = tapped(ref)
   const X = backed(t.backing, { runtime: new Runtime() })
@@ -1005,6 +1009,10 @@ function side(name: Side['name'], init: Record<string, unknown>, seed: number): 
   }
 }
 
+// The seeded run's overflow, by seed: half the runs, with places given
+// again (seed % 4 is 1) and without (2).
+const overflowOf = (seed: number): number => (seed % 4 === 1 || seed % 4 === 2 ? 1 + (seed % 3) : 0)
+
 // What the live listeners call for: off with none; else the union of
 // their fields, or the whole row if one reads it.
 function wantOf(active: Iterable<Kind>): Asked {
@@ -1021,7 +1029,7 @@ function wantOf(active: Iterable<Kind>): Asked {
 const sameAsked = (a: Asked, b: Asked): boolean => J(a) === J(b)
 
 test(`C6: listeners come and go between and inside takes; two numberings agree exactly, and with a plain source (${SEEDS} seeded runs of ${TAKES} takes)`, () => {
-  const tally = { again: 0, lean: 0, leanCounted: 0, listCounted: 0, listRows: 0, inTake: 0, lists: 0, wholes: 0, offs: 0 }
+  const tally = { again: 0, lean: 0, leanCounted: 0, listCounted: 0, listRows: 0, inTake: 0, lists: 0, wholes: 0, offs: 0, mixed: 0, leanAgain: 0 }
   for (let seed = 1; seed <= SEEDS; seed++) {
     const r = new Rand(seed * 6151 + 7)
     const init: Record<string, unknown> = {}
@@ -1125,6 +1133,8 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
         assert.strictEqual(ran, fired, `${where(i)}: both sides were told from inside their takes, or neither`)
         if (!ran) inside(s, false) // an empty window: done after the take
         kind = rep.kind
+        if (s === A && rep.again > 0 && rep.kind === 'notices') tally.mixed++
+        if (s === A && rep.again > 0 && rep.kind === 'lean') tally.leanAgain++
         // counted: a take with nothing done inside it
         if (sizes !== null && !acts) {
           if (rep.kind === 'lean') {
@@ -1177,4 +1187,5 @@ test(`C6: listeners come and go between and inside takes; two numberings agree e
   assert.ok(tally.listCounted >= SEEDS / 2 && tally.listRows >= SEEDS, `takes counted under a list of fields: ${tally.listCounted}, rows ${tally.listRows}`)
   assert.ok(tally.inTake >= SEEDS * 5, `takes with a leave or an attach inside: ${tally.inTake}`)
   assert.ok(tally.lists >= SEEDS && tally.wholes >= SEEDS && tally.offs >= SEEDS, `listen calls: ${J(tally)}`)
+  assert.ok(tally.mixed >= 60 && tally.leanAgain >= 10, `overflowing takes, told in full and lean: ${J(tally)}`)
 })

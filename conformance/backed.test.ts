@@ -46,7 +46,13 @@
 // backing runs one to four takes before backed() binds (listening comes on
 // mid-run), and the first take after it is a read-again take with rows in
 // it. Some seeds hand out Node Buffers, and some give a removed row's
-// number to a new key (the reference backing's options).
+// number to a new key (the reference backing's options). The same seeds
+// run again with the reference backing's overflow on: every first, second
+// or third take with rows tells some of its rows as read-again items
+// beside notices for the others (BACKING.md B5, fero's ROWSTORE part 5).
+// In such a take the keys touched are those of its changing notices and of
+// its read-again items, and an update of equal content may come on a key a
+// read-again item named.
 //
 // The writes are made to hit the cases the merge rules care about: adds,
 // whole sets of an equal primitive (bit 3), field writes of the same leaf,
@@ -149,6 +155,7 @@ type Write =
 const hit = {
   add: 0, sameWhole: 0, sameField: 0, nothingRemoved: 0, absentRemove: 0, onPrimitive: 0,
   twoOnOneRow: 0, threeOnOneRow: 0, toldSame: 0, toldOut: 0, againFirst: 0, againRows: 0, oneSided: 0,
+  mixed: 0, mixedAgain: 0,
 }
 
 // The reference backing, with the Teller it is bound to wrapped to see what
@@ -203,12 +210,13 @@ class World {
   readonly told = new Map<string, unknown>() // the rows as the plain source's sink was told them
   ver = 1
   readonly shape: Shape
-  constructor(seed: number, shape: Shape) {
+  constructor(seed: number, shape: Shape, overflow: number) {
     this.shape = shape
     this.b = new RefBacking({
       numbering: seed % 2 === 0 ? 'arrival' : { seed },
       reuse: seed % 4 === 3,
       nodeBuffers: seed % 5 === 0,
+      overflow,
     })
     this.counting = new Counting(this.b)
     this.P = $({})
@@ -410,7 +418,7 @@ function sameCommit(p: Seen[], b: Seen[], where: string, report: TakeReport, c: 
       // more changing records touched or in a read-again take
       const ok =
         bs !== undefined && bs.op === 'update' && sameAtLaw(bs.row, bs.prev) &&
-        ((c.changing.get(k) ?? 0) >= 2 || (report.kind === 'again' && c.again.has(k)))
+        ((c.changing.get(k) ?? 0) >= 2 || c.again.has(k))
       const one = (ps ?? bs) as Seen
       assert.ok(ok, `${where}: key ${JSON.stringify(k)}: only the ${ps ? 'plain' : 'backed'} side has ${show(one)} (changing records on it: ${c.changing.get(k) ?? 0}; take: ${report.kind})`)
       hit.oneSided++
@@ -424,7 +432,11 @@ function sameCommit(p: Seen[], b: Seen[], where: string, report: TakeReport, c: 
 // The backed commit of one take against the reads before and after it.
 function fromReads(b: Seen[], before: Map<string, unknown>, after: Map<string, unknown>, where: string, report: TakeReport, c: Counting): void {
   const bm = new Map(b.map((s) => [s.key, s]))
-  const touched = report.kind === 'again' ? c.again : new Set(c.changing.keys())
+  // the keys the take's changing notices touched, and those its read-again
+  // items named (every row of a read-again take; some of an overflow's)
+  const touched = new Set([...c.changing.keys(), ...c.again])
+  assert.strictEqual(c.again.size, report.again, `${where}: the read-again items named ${c.again.size} keys, the backing told ${report.again}`)
+  if (report.kind === 'again') assert.strictEqual(c.changing.size, 0, `${where}: a read-again take has no notice`)
   for (const k of bm.keys())
     assert.ok(touched.has(k), `${where}: key ${JSON.stringify(k)}: the backed side has ${show(bm.get(k))}, but no changing record touched it`)
   for (const k of touched) {
@@ -514,11 +526,11 @@ const numericA = (r: any): boolean => r !== null && typeof r === 'object' && typ
 
 const SHAPES: readonly Shape[] = ['empty', 'again', 'late']
 
-test(`C2: a backed source over the reference backing reads and tells as a plain source (${SEEDS} seeds x ${TAKES} takes)`, () => {
+function c2(overflowOf: (seed: number) => number): void {
   for (let seed = 1; seed <= SEEDS; seed++) {
     const r = new Rand(seed * 0x9e3779b1)
     const shape = SHAPES[seed % 3]
-    const w = new World(seed, shape)
+    const w = new World(seed, shape, overflowOf(seed))
     if (shape === 'late') {
       // the backing runs before data binds: its takes tell no one
       for (let i = 1 + r.int(4); i > 0; i--) {
@@ -555,12 +567,20 @@ test(`C2: a backed source over the reference backing reads and tells as a plain 
         hit.againFirst++
       }
       if (report.kind === 'again') hit.againRows += report.items
+      else if (report.again > 0) {
+        hit.mixed++
+        hit.mixedAgain += report.again
+      }
       reads = check(w, at, pc, bc, views, report, reads)
     }
     for (const v of views) v.dispose()
     w.B.dispose()
     w.P.dispose()
   }
+}
+
+test(`C2: a backed source over the reference backing reads and tells as a plain source (${SEEDS} seeds x ${TAKES} takes)`, () => {
+  c2(() => 0)
   // the writes hit what they are for
   // (the seeds are fixed, so the counts are too: these are about half of
   // them, so a change to the writes that stops hitting a case fails here)
@@ -572,6 +592,17 @@ test(`C2: a backed source over the reference backing reads and tells as a plain 
     assert.ok(hit[k] >= want[k], `the writes hit ${k} only ${hit[k]} times (want ${want[k]}): ${JSON.stringify(hit)}`)
   // every seed of the second and third shapes began with a read-again take with rows
   assert.strictEqual(hit.againFirst, SEEDS - Math.floor(SEEDS / 3)) // seed % 3 is 1 or 2
+  assert.strictEqual(hit.mixed, 0, 'no overflow')
+})
+
+test(`C2 with overflow: some rows of every first, second or third take come as read-again items beside notices (${SEEDS} seeds x ${TAKES} takes)`, () => {
+  for (const k of Object.keys(hit) as (keyof typeof hit)[]) hit[k] = 0
+  c2((seed) => 1 + (seed % 3))
+  // the overflows came, with rows read again beside notices; the floors are
+  // about half of what the fixed seeds give
+  const want = { mixed: 2100, mixedAgain: 3400, oneSided: 400, add: 5000, twoOnOneRow: 3200, toldOut: 2900 }
+  for (const k of Object.keys(want) as (keyof typeof want)[])
+    assert.ok(hit[k] >= want[k], `the overflow run hit ${k} only ${hit[k]} times (want ${want[k]}): ${JSON.stringify(hit)}`)
 })
 
 // ── by hand ─────────────────────────────────────────────────────────────────

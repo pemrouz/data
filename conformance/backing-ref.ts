@@ -23,7 +23,13 @@
 //   before (the take that turns listening on, or one after listening went
 //   off and on again, between two takes or inside the take before), sends
 //   read-again items instead of notices: one per row its window changed,
-//   with the row as of the take before.
+//   with the row as of the take before. With { overflow: n }, every n-th
+//   take with rows tells some of its rows as read-again items beside
+//   notices (or lean notices) for the others, as fero's ROWSTORE part 5
+//   hands them out when a region's window overflows: a row is told one way
+//   or the other, never both. Which rows is fixed by their text keys and
+//   the count of takes with rows, so two numberings given the same writes
+//   in the same takes choose the same rows.
 // - B6. A row number keeps its key while data may hold it: by default a
 //   removed row keeps its number and key, and the same key coming back
 //   gets the same number (fero's slice 1). With { reuse: true } a number
@@ -114,6 +120,10 @@ export interface RefBackingOpts {
   // default) with its lean notices; 'unnamed' with begin and end only;
   // 'silent' not at all (its rows still change, as reads show)
   readonly lean?: 'told' | 'unnamed' | 'silent'
+  // every n-th take with rows tells some rows as read-again items beside
+  // notices for the others (ROWSTORE part 5's overflow; B5); 0, the
+  // default: never
+  readonly overflow?: number
 }
 
 // One record of the open window.
@@ -129,10 +139,20 @@ interface Rec {
 // What a take told data.
 export interface TakeReport {
   readonly kind: 'none' | 'notices' | 'lean' | 'again'
-  readonly items: number
+  readonly items: number // the items told (notices and read-again items)
+  readonly again: number // of them, the read-again items
 }
 
 const BLOCK = 64 // a seeded permutation numbers keys in blocks of 64 numbers
+
+// An overflowing take tells a row as a read-again item when this is true:
+// by the row's text key and the count of takes with rows, so the same rows
+// on every numbering, and other rows from one such take to the next.
+function pickByKey(key: string, take: number): boolean {
+  let h = take
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0
+  return (h & 2) === 0
+}
 
 export class RefBacking implements RowBacking {
   // the counter each record takes its version from, unless one is passed
@@ -150,6 +170,8 @@ export class RefBacking implements RowBacking {
   private readonly reuse: boolean
   private readonly byNumber: boolean
   private readonly lean: 'told' | 'unnamed' | 'silent'
+  private readonly overflow: number
+  private takesWithRows = 0
   // numbers whose remove a take has told, in that order: a new key takes
   // the first (reuse only)
   private readonly freed = new Set<number>()
@@ -183,6 +205,7 @@ export class RefBacking implements RowBacking {
     this.reuse = opts.reuse === true
     this.byNumber = opts.tell === 'number'
     this.lean = opts.lean ?? 'told'
+    this.overflow = opts.overflow ?? 0
     this.takeBuf = this.alloc(256)
     this.readBuf = this.alloc(256)
     if (opts.rows) {
@@ -316,26 +339,38 @@ export class RefBacking implements RowBacking {
     // each with the row as the last take left it (the row data was last told)
     const before = new Map<number, Uint8Array | null>()
     for (const r of win) if (!before.has(r.num)) before.set(r.num, this.taken[r.num] ?? null)
+    // an overflowing take: the rows it tells as read-again items
+    if (win.length > 0) this.takesWithRows++
+    const over = this.overflow > 0 && win.length > 0 && this.takesWithRows % this.overflow === 0
+    const readAgain = (num: number): boolean => over && pickByKey(this.numKey[num] as string, this.takesWithRows)
 
     // the take's bytes: one buffer, cleared and reused (the shell may reuse it)
     this.takeBuf.fill(0, 0, this.takeUsed)
     this.takeUsed = 1 // offset 0 holds nothing, so no reader can count on at 0
     const items: (() => void)[] = []
     let kind: TakeReport['kind']
+    let agains = 0
     const t = (): Teller => this.teller as Teller
+    // a row's read-again item, with the row as of the take before
+    const againItem = (num: number): void => {
+      const [pat, plen] = this.put(before.get(num) as Uint8Array | null)
+      agains++
+      items.push(() => t().again(num as RowNumber, pat, plen))
+    }
     if (win.length === 0) kind = 'none'
     else if (again) {
       kind = 'again' // B5: the window was open while data did not listen
-      for (const [num, prev] of before) {
-        const [pat, plen] = this.put(prev)
-        items.push(() => t().again(num as RowNumber, pat, plen))
-      }
+      for (const num of before.keys()) againItem(num)
     } else if (listenNow) {
       kind = 'notices'
       const told = new Set<number>()
       for (const r of win) {
         const first = !told.has(r.num)
         told.add(r.num)
+        if (readAgain(r.num)) {
+          if (first) againItem(r.num) // an overflow: the row once, read again
+          continue
+        }
         const flags = r.type | (first ? BEFORE : 0) | (r.same ? SAME : 0) | (r.out ? OUT : 0)
         const [at, len] = r.same || r.out ? [-1, 0] : this.put(r.after)
         const [pat, plen] = first ? this.put(before.get(r.num) as Uint8Array | null) : [-1, 0]
@@ -343,11 +378,19 @@ export class RefBacking implements RowBacking {
       }
     } else {
       kind = 'lean' // B7: lean notices, or begin and end alone, or nothing
-      if (this.lean === 'told')
+      if (this.lean === 'told') {
+        const told = new Set<number>()
         for (const r of win) {
+          const first = !told.has(r.num)
+          told.add(r.num)
+          if (readAgain(r.num)) {
+            if (first) againItem(r.num) // an overflow while nothing listens: data reads none of it
+            continue
+          }
           const flags = r.type | (r.same ? SAME : 0) | (r.out ? OUT : 0)
           items.push(() => t().notice(flags, r.num as RowNumber, r.ver, -1, 0, -1, 0))
         }
+      }
     }
 
     // the taken rows switch now: reads made while the take is told show it (B1)
@@ -379,7 +422,7 @@ export class RefBacking implements RowBacking {
         this.telling = false
       }
     }
-    return { kind, items: items.length }
+    return { kind, items: items.length, again: agains }
   }
 
   // Bytes into the take buffer: [offset, length]; null is "no row" (length 0).

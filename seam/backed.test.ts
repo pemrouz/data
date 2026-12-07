@@ -779,6 +779,109 @@ test('backed: a key is read only for a row the take makes a delta for; a number 
   assert.throws(() => L[value], /is broken, since: .*B6/)
 })
 
+test('backed: a read-again item in a take told in full takes its row\'s key from its read, never from the cache (B5)', () => {
+  // fero's ROWSTORE part 5 hands a window out as read-again items when it
+  // overflows, while data has listened all along. A place data was told
+  // was freed (it keeps the old key until the place is given again) goes
+  // to a new key, and the new row comes as a read-again item with no row
+  // before: its key is the one the read gives.
+  const ref = new RefBacking({ reuse: true, rows: { a: { n: 1 }, b: { n: 2 } } })
+  const { backing, teller } = byHand(ref)
+  const h = backed(backing)
+  const seen = record(h)
+  void h[value] // a pass: data holds each number with its key
+  const aNum = ref.numOf('a') as RowNumber
+  ref.remove('a')
+  ref.take()
+  const one = takeBytes([{ n: 1 }])
+  teller().begin(one.bytes)
+  teller().notice(2 | BEFORE | OUT, aNum, 3, -1, 0, one.at[0][0], one.at[0][1])
+  teller().end()
+  ref.set('z', { n: 26 }) // a's place
+  ref.take()
+  assert.strictEqual(ref.numOf('z'), aNum)
+  teller().begin(takeBytes([{ n: 2 }]).bytes)
+  teller().again(aNum, 1, 0) // no row before: an add, its key from the read
+  teller().end()
+  assert.deepStrictEqual(seen.batches, [
+    [{ op: 'remove', key: 'a', prev: { n: 1 } }],
+    [{ op: 'add', key: 'z', row: { n: 26 } }],
+  ])
+  assert.deepStrictEqual(h[value], { b: { n: 2 }, z: { n: 26 } })
+})
+
+test('backed: a take mixes notices for some rows with read-again items for others, as a plain source tells the same writes (B5)', () => {
+  const rows = { a: { v: 1 }, b: { v: 2 }, c: { v: 3 }, e: 5 }
+  const ref = new RefBacking({ rows })
+  const { backing, teller } = byHand(ref)
+  const h = backed(backing)
+  const P = $(structuredClone(rows)) as any
+  const seenH = record(h)
+  const seenP = record(P)
+  const sumH = h.sum('v')
+  const sumP = P.sum('v')
+  // a: a notice (one region); b, c, d, e: read-again items (another region's
+  // window overflowed): an update, a remove, an add, a primitive left as it was
+  ref.write('a', ['v'], 10)
+  ref.write('b', ['v'], 20)
+  ref.remove('c')
+  ref.set('d', { v: 4 })
+  ref.set('e', 6)
+  ref.set('e', 5)
+  ref.take()
+  batch(() => {
+    P.get('a').set('v', 10)
+    P.get('b').set('v', 20)
+    P.get('c').remove()
+    P.set('d', { v: 4 })
+  })
+  const { bytes, at } = takeBytes([{ v: 1 }, { v: 10 }, { v: 2 }, { v: 3 }, 5])
+  teller().begin(bytes)
+  teller().notice(BEFORE, ref.numOf('a') as RowNumber, 9, at[1][0], at[1][1], at[0][0], at[0][1])
+  teller().again(ref.numOf('b') as RowNumber, at[2][0], at[2][1])
+  teller().again(2 as RowNumber, at[3][0], at[3][1]) // c, taken out
+  teller().again(ref.numOf('d') as RowNumber, 1, 0)
+  teller().again(ref.numOf('e') as RowNumber, at[4][0], at[4][1])
+  teller().end()
+  const byKey = (bs: Delta[][]): Record<string, Delta> => Object.fromEntries(bs.flat().map((d) => [d.key as string, { ...d, path: undefined }]))
+  assert.deepStrictEqual(byKey(seenH.batches), byKey(seenP.batches))
+  assert.deepStrictEqual(Object.keys(byKey(seenH.batches)).sort(), ['a', 'b', 'c', 'd'])
+  assert.strictEqual(seenH.batches.length, 1)
+  assert.strictEqual(sumH[value], sumP[value])
+  assert.deepStrictEqual(h[value], P[value])
+})
+
+test('backed: a row told both as a notice and as a read-again item in one take, or twice read again, breaks the source (B5)', () => {
+  const cases: [string, (t: Teller, num: RowNumber, at: [number, number][]) => void][] = [
+    ['a notice, then a read-again item', (t, n, at) => {
+      t.notice(BEFORE, n, 2, at[1][0], at[1][1], at[0][0], at[0][1])
+      t.again(n, at[0][0], at[0][1])
+    }],
+    ['a read-again item, then a notice', (t, n, at) => {
+      t.again(n, at[0][0], at[0][1])
+      t.notice(BEFORE, n, 2, at[1][0], at[1][1], at[0][0], at[0][1])
+    }],
+    ['a read-again item twice', (t, n, at) => {
+      t.again(n, at[0][0], at[0][1])
+      t.again(n, at[0][0], at[0][1])
+    }],
+  ]
+  for (const [name, tell] of cases) {
+    const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+    const { backing, teller } = byHand(ref)
+    const h = backed(backing)
+    const seen = record(h)
+    ref.write('a', ['v'], 10)
+    ref.take()
+    const { bytes, at } = takeBytes([{ v: 1 }, { v: 10 }])
+    teller().begin(bytes)
+    assert.throws(() => tell(teller(), ref.numOf('a') as RowNumber, at), /broke B5.*row "a"/, name)
+    assert.strictEqual(runtime().midBatch, false, `${name}: the take is dropped`)
+    assert.deepStrictEqual(seen.batches, [], name)
+    assert.throws(() => h[value], /is broken, since: .*B5/, name)
+  }
+})
+
 // The reference backing, as a kernel that reads call 7 as one flag while it
 // applies each record (fero's ROWSTORE part 2) would tell it: a record
 // applied while data's last listen() said off gets a lean notice (B7 lets
