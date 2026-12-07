@@ -11,6 +11,7 @@ import { deeplyFrozen } from '../conformance/value-kit.ts'
 import type { Teller } from '../seam/backing.ts'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
+import { scope, runInScope } from '../kernel/scope.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -3401,6 +3402,59 @@ test('the copy a view cut off keeps reads each parent it reads from once: a unio
     same(JSON.stringify(U2[value]), want2, `${kind}: a later copy holds the rows of then`)
     same(U2[node].kept.rows.size, L[node].rowCount())
   }
+})
+
+// Disposing a big graph costs about what it did before views were cut off.
+// A scope's end disposes its nodes in the order they were made, parents
+// first: each read-through parent with a view below it copied its rows, and
+// cut the views below it off, though the same scope disposed them next.
+// And a cut took each view cut off out of each parent's children with an
+// indexOf and a splice, its parents' children squared for a fan.
+test('a scope\'s end copies nothing and cuts nothing off for the views it disposes, keeping its order, and a cut takes the views cut off out of a parent\'s children in one pass (work counted)', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+  const sc = scope()
+  let Z: any, F: any, T: any
+  runInScope(sc, () => {
+    Z = S.az('n')
+    F = Z.filter(() => true)
+    T = Z.tap(() => {})
+  })
+  const outside = T.filter(() => true) // made outside the scope: it stays, cut off
+  const order: string[] = []
+  for (const [name, h] of [['az', Z], ['filter', F], ['tap', T]] as const) {
+    const n = h[node]
+    const d = n.dispose.bind(n)
+    n.dispose = () => {
+      order.push(`${name}${n.held ? ' (cut off)' : ''}`)
+      d()
+    }
+  }
+  sc.dispose()
+  same(order, ['az', 'filter', 'tap'], 'made first, disposed first, none cut off before its own dispose')
+  same(Z[node].kept, null, 'the az copied nothing: the views below it in its scope went with it')
+  same(T[node].kept !== null, true, 'the tap, read below by a view outside the scope, copied its rows')
+  same(outside[node].held, true)
+  S.set('c', { n: 0 })
+  same(outside[value], { a: { n: 1 }, b: { n: 2 } })
+  // a fan below a filter, with a shared dependency: dispose the filter
+  const N = 200
+  const D = $({ t: 0 }, { runtime: rt })
+  const P = S.filter(() => true)
+  for (let i = 0; i < N; i++) P.filter((r: any) => r.n > D.t[value], D)
+  const kids = D[node].children
+  same(kids.length, N)
+  let calls = 0
+  for (const m of ['indexOf', 'splice']) {
+    const f = (kids as any)[m]
+    ;(kids as any)[m] = function (this: unknown, ...a: unknown[]) {
+      calls++
+      return f.apply(this, a)
+    }
+  }
+  P.dispose()
+  same(kids.length, 0)
+  same(calls, 0, 'one pass over the dependency\'s children, no search and splice for each view')
 })
 
 test("a mirror moved in a batch to a view disposed in that batch reads its last state at the commit; a view made in a batch and cut off in it keeps the rows it was made with; one made over a disposed view and a live one keeps its first state; an order data stops (clause 4) leaves a view below it its last state", () => {
