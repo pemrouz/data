@@ -311,6 +311,28 @@ function writtenAbove(parents: readonly DataNode<any>[]): boolean {
   return false
 }
 
+// data 4 (K3): whether p, or any node above it through parents, is
+// disposed. A disposed node takes no batch of its own parents, so the state
+// of every node below it is stale. Each node visited once; walked only at
+// the commit of a node made inside an open batch (rebirth).
+function disposedAbove(p: DataNode<any>): boolean {
+  if (p.disposed) return true
+  const seen = new Set<DataNode<any>>([p])
+  const stack: DataNode<any>[] = [p]
+  while (stack.length > 0) {
+    const x = stack.pop() as DataNode<any>
+    for (let i = 0; i < x.parents.length; i++) {
+      const q = x.parents[i]
+      if (q.disposed) return true
+      if (!seen.has(q)) {
+        seen.add(q)
+        stack.push(q)
+      }
+    }
+  }
+  return false
+}
+
 export abstract class DataNode<Out> {
   readonly id: number
   readonly kind: 'source' | 'operator' | 'scalar'
@@ -439,9 +461,10 @@ export abstract class DataNode<Out> {
       const b = birth[i]
       // a mirror that moved since: its control source's change moves it. A
       // parent disposed since takes no batch of its own parents, so what it
-      // gives now is stale: this node keeps what it was made with (reads
-      // below a disposed parent promise nothing)
-      if (b.node.disposed || !this.parents.includes(b.node)) continue
+      // gives now is stale, and so is a parent whose state comes through a
+      // node disposed above it: this node keeps what it was made with
+      // (reads below a disposed node promise nothing)
+      if (!this.parents.includes(b.node) || disposedAbove(b.node)) continue
       const d = sinceBirth(b, seq, origin)
       if (d !== null) {
         this.ingest(b.node, d)
