@@ -1616,6 +1616,40 @@ test('backed: a take\'s commit that unwinds breaks the source, naming it, and en
   assert.strictEqual(plain.batches.length, 1)
 })
 
+test('backed: a plain source written inside a take whose row throws as clause 8 reads it does not break the source: the take commits (B2)', () => {
+  // A plain source's settle reads, for a row written twice in the batch,
+  // its leaves along the paths written (clause 8). A getter there that
+  // threw unwound the commit, and the take's with it when that source was
+  // written inside the take: the backed source broke. Now the read counts
+  // the row as changed, and the commit completes.
+  const one = handTold({ a: { v: 1 } })
+  const seen = record(one.h)
+  let armed = false
+  const row = {
+    get g() {
+      if (armed) {
+        armed = false
+        throw new Error('the getter threw')
+      }
+      return { z: 1 }
+    },
+  }
+  const P = $({ r: row, s: 1 }) as any
+  const pSeen = record(P)
+  one.t.begin(one.bytes)
+  one.t.notice(1 | BEFORE, one.num.a, 1, one.at.a[0], one.at.a[1], 0, 0)
+  P.get('r').get('g').set('z', 2)
+  P.get('r').get('g').set('z', 1)
+  armed = true
+  one.t.end()
+  assert.strictEqual(armed, false) // the settle read the row
+  assert.strictEqual(one.h[node].broken, false)
+  assert.deepStrictEqual(seen.batches, [[{ op: 'add', key: 'a', row: { v: 1 } }]])
+  assert.deepStrictEqual(pSeen.batches.length, 1)
+  assert.deepStrictEqual(pSeen.batches[0].map((d) => [d.op, d.key, d.path]), [['update', 'r', []]])
+  assert.strictEqual(runtime().spanOwner, null)
+})
+
 test('backed: a sink asked for inside a take whose commit is dropped is refused, naming the fault; end() throws both errors (section 4, B2)', () => {
   // The fault is recorded as the commit is dropped, before the take's
   // deferred attaches run. Before the fix the sink attached first, its

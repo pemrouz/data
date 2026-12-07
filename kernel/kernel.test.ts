@@ -1493,6 +1493,58 @@ test('batch consolidation: a field write, then the row before written back whole
   same((batches[0].rows[0] as any).path, [])
 })
 
+test('batch consolidation: clause 8\'s read of a row written twice counts a getter or a Proxy trap that throws as changed: the commit completes with a whole-row update', () => {
+  // The source's settle reads the leaves along the paths written to see if
+  // the row came back (clause 8); a getter or a Proxy trap on the row runs
+  // there. Before the fix its throw unwound the commit: no sink was told,
+  // and the error came out of the write. As sameContent does, a throw while
+  // data reads counts as changed and is not kept.
+  const boom = new Error('the row threw as it was read')
+  for (const how of ['a getter', 'a Proxy trap'] as const) {
+    let armed = false
+    const once = (): void => {
+      if (armed) {
+        armed = false
+        throw boom
+      }
+    }
+    const row =
+      how === 'a getter'
+        ? {
+            get g() {
+              once()
+              return { z: 1 }
+            },
+          }
+        : new Proxy({ g: { z: 1 } }, {
+            get(t, k) {
+              once()
+              return (t as any)[k]
+            },
+          })
+    const rt = new Runtime()
+    const src = new SourceNode<any>(rt, { r: row, s: 1 })
+    const other = new SourceNode<number>(rt, { x: 0 })
+    const f = filter(src, () => true)
+    conform(f)
+    const seen: string[] = []
+    src.connect({ wantsOrder: false, origin: null, apply: (b) => seen.push(b.rows.map((d) => `${d.op}:${String(d.key)}:${JSON.stringify((d as any).path ?? null)}`).join(',')) })
+    rt.batch(() => {
+      src.write('r', ['g', 'z'], 2)
+      src.write('r', ['g', 'z'], 1) // back: the settle reads the leaf
+      src.write('s', [], 2)
+      armed = true
+    })
+    same(armed, false, `${how}: the settle read the row`)
+    same(rt.dropped, null, how) // the commit completed
+    same(seen, ['update:r:[],update:s:[]'], how) // r counts as changed, whole-row
+    same(f.snapshot().get('s'), 2, how)
+    other.write('x', [], 1) // the next commit, on any source, is clean
+    src.write('s', [], 3)
+    same(seen.length, 2, how)
+  }
+})
+
 // Views and effects are exception-isolated (SCHEDULE clause 4, VERSION 5), so only
 // a fault in the runtime's own fan-out can still unwind a commit. Whatever unwinds
 // it, the next commit must start clean: the stale agenda and emit lists used to

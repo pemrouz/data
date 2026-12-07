@@ -1313,17 +1313,28 @@ export class SourceNode<T> extends DataNode<T> {
   // pending update kept in `merged` whose every written leaf reads as in its
   // prev, with every container along the way kept (see keptAlong). A list
   // that belongs to an update since replaced (a remove, a remove and an add,
-  // a whole-row write of the prev) is stale and skipped.
+  // a whole-row write of the prev) is stale and skipped. The check reads
+  // the row as user code does: a getter or a Proxy trap on it runs. One
+  // that throws makes the row count as changed, as sameContent does, and
+  // the error is not kept (no user function was called; data chose to read
+  // the row): the update is sent whole-row (path []), since data could not
+  // read the leaf, and a later read of it could make a path's update look
+  // like a phantom. Before, the throw unwound the commit.
   private dropNetZero(merged: Map<RowKey, Merged<T>>): void {
     for (const [key, m] of merged) {
       const u = m.u
       if (this.pending.get(key) !== u) continue
       let zero = true
-      for (const p of m.paths) {
-        if (!keptAlong(u.prev, p) || !Object.is(leafAt(u.prev, p), leafAt(u.row, p))) {
-          zero = false
-          break
+      try {
+        for (const p of m.paths) {
+          if (!keptAlong(u.prev, p) || !Object.is(leafAt(u.prev, p), leafAt(u.row, p))) {
+            zero = false
+            break
+          }
         }
+      } catch {
+        this.pending.set(key, { op: 'update', key, row: u.row, prev: u.prev, path: [] })
+        continue
       }
       if (zero) this.pending.delete(key)
     }
