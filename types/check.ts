@@ -26,6 +26,7 @@ import type {
   RowNumber,
   RowRead,
   Teller,
+  SurfaceRuntime,
 } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -172,8 +173,10 @@ const bkRow: Row = bk.a[value] // expect: property sugar reads a row
 const bkVal: number = bk.get('a').val[value] // expect: get(k) and deeper children read
 const bkBig: ReadonlyData<Rows> = bk.filter((r) => r.val > 10) // expect: operators over a backed handle
 const bkSum: number = bk.sum('val')[value] // expect: aggregates key-check against R
+const ownRuntime: SurfaceRuntime = { seq: 0, batch: (fn) => fn() }
+const bkOn = backed<Row>(noRows, { name: 'orders', runtime: ownRuntime }) // expect: a runtime of its own
 
-void bkRow; void bkVal; void bkBig; void bkSum
+void bkRow; void bkVal; void bkBig; void bkSum; void bkOn
 void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
 void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter

@@ -59,6 +59,14 @@ export abstract class DataNode<Out> {
   settledSeq = 0
 
   constructor(runtime: Runtime, kind: DataNode<Out>['kind'], opName: string, parents: readonly DataNode<any>[]) {
+    // One runtime a graph: a commit settles only its own runtime's nodes, so
+    // a view over parents on two runtimes would miss one parent's commits
+    // (BACKING.md section 2). Refused before anything is linked.
+    for (let i = 0; i < parents.length; i++)
+      if (parents[i].runtime !== runtime)
+        throw new Error(
+          `data: a ${opName} view over parents on two runtimes — every node of a view's graph commits on one Runtime`,
+        )
     this.id = nextNodeId++
     this.kind = kind
     this.opName = opName

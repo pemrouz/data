@@ -239,6 +239,8 @@ const myBacking: RowBacking = {
   listen: (_on: boolean, _fields: readonly string[] | null) => {},
 }
 const bopts: BackedOpts = { name: 'orders' }
+const onItsOwn = backed<Row>(myBacking, { name: 'server-2', runtime: new Runtime() }) // expect: a runtime of its own
+const onDefault = backed<Row>(myBacking, { runtime: runtime() }) // expect: the module's runtime, named
 // not annotated: the negatives below test backed()'s own return type
 const bk = backed<Row>(myBacking, bopts)
 const bkRead: ReadonlyData<Rows> = bk // expect: a read handle over Record<string, R>
@@ -279,10 +281,13 @@ myBacking.read(3, slot)
 told?.again(3, -1, 0)
 // @ts-expect-error — a backing implements every call (listen missing)
 backed({ bind: () => {}, size: () => 0, find: () => false, read: () => false, numOf: () => -1, keyOf: () => undefined, pass: () => {} })
-// @ts-expect-error — BackedOpts has a name and nothing else
+// @ts-expect-error — BackedOpts has a name and a runtime, and nothing else
 backed(myBacking, { name: 'x', origin: Symbol('o') })
+// @ts-expect-error — BackedOpts' runtime is a Runtime, not any object
+backed(myBacking, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
 
 void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst; void bkRead
+void onItsOwn; void onDefault
 void ver; void verNum
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived

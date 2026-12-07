@@ -1093,6 +1093,8 @@ export class MirrorNode<T> extends DataNode<T> {
     if (nextNode === cur) return
     if (nextNode.kind === 'scalar')
       throw new Error('data: mirror.set() expects a collection view, got a scalar node')
+    if (nextNode.runtime !== this.runtime)
+      throw new Error('data: mirror.set() to a view on another runtime — every node of a view\'s graph commits on one Runtime')
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).
     const stack: DataNode<any>[] = [nextNode]

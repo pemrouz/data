@@ -660,9 +660,15 @@ export function handleFor(n: DataNode<any>): any {
 
 export interface BackedOpts {
   readonly name?: string // the node's name in the graph (devtools); default 'backed'
+  // the Runtime the source commits on; default: this module's (runtime()).
+  // Several servers can run in one process, each on its own runtime (fero's
+  // simulator runs three). A view over parents on two runtimes throws.
+  readonly runtime?: Runtime
 }
 
 export function backed(backing: RowBacking, opts: BackedOpts = {}): any {
-  const src = new BackedSource(defaultRuntime, backing, opts.name)
+  const rt = opts.runtime ?? defaultRuntime
+  if (!(rt instanceof Runtime)) throw new Error('data: backed(backing, { runtime }) takes a Runtime')
+  const src = new BackedSource(rt, backing, opts.name)
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }

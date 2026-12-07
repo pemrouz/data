@@ -1253,6 +1253,10 @@ export interface Teller {
 
 export interface BackedOpts {
   readonly name?: string // the node's name in the graph (devtools); default 'backed'
+  // the Runtime the source commits on; default: the module's (runtime()).
+  // Several servers can run in one process, each on its own runtime. A view
+  // over parents on two runtimes throws when it is made.
+  readonly runtime?: Runtime
 }
 
 // R is the row type: rows are keyed by text key. backed() calls

@@ -424,8 +424,17 @@ export interface Teller {
   end(): void
 }
 
+// A structural stand-in for kernel/runtime.ts's Runtime (this program must
+// not import the kernel; see the typedDollar note above). public.d.ts names
+// its declared Runtime class.
+export interface SurfaceRuntime {
+  readonly seq: number
+  batch<R>(fn: () => R): R
+}
+
 export interface BackedOpts {
   readonly name?: string
+  readonly runtime?: SurfaceRuntime
 }
 
 export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>> {

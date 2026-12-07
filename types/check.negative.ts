@@ -141,5 +141,7 @@ bk.insert({ region: 'x', val: 0, nested: { deep: 0 } })
 bk.ingest([])
 // @ts-expect-error — a plain number is not a row number (only a backing gives one out)
 const rn: RowNumber = 3
+// @ts-expect-error — BackedOpts' runtime is a Runtime, not a name
+backed<Row>(null as unknown as RowBacking, { runtime: 'default' })
 
 void north; void prices; void rn

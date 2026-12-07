@@ -5,7 +5,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor } from '../api/index.ts'
+import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor, Runtime, runtime } from '../api/index.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 import { conform, conformScalar } from '../conformance/harness.ts'
 import { deeplyFrozen } from '../conformance/value-kit.ts'
@@ -431,6 +431,88 @@ test('backed: a sink attached while a take that commits nothing is told attaches
   ref.set('a', 5)
   ref.take()
   assert.deepStrictEqual(applied, [['update:a']])
+})
+
+test('backed: backed(backing, { runtime }) commits on that runtime; two servers in one process commit apart', () => {
+  const rtA = new Runtime()
+  const rtB = new Runtime()
+  const refA = new RefBacking({ rows: { a: 1 } })
+  const refB = new RefBacking({ rows: { a: 10 } })
+  // B's take is told from inside A's, between two of A's notices: each
+  // runtime has its own batch, so neither take is "inside a data call"
+  let hook: (() => void) | null = null
+  const A = backed(
+    {
+      bind: (t: Teller) =>
+        refA.bind({
+          begin: (bytes) => t.begin(bytes),
+          notice: (...a) => {
+            t.notice(...a)
+            const f = hook
+            hook = null
+            f?.()
+          },
+          again: (...a) => t.again(...a),
+          end: () => t.end(),
+        }),
+      size: () => refA.size(),
+      find: (k, o) => refA.find(k, o),
+      read: (n, o) => refA.read(n, o),
+      numOf: (k) => refA.numOf(k),
+      keyOf: (n) => refA.keyOf(n),
+      pass: (o, v) => refA.pass(o, v),
+      listen: (on, f) => refA.listen(on, f),
+    },
+    { name: 'server-a', runtime: rtA },
+  )
+  const B = backed(refB, { name: 'server-b', runtime: rtB })
+  assert.strictEqual(A[node].runtime, rtA)
+  assert.strictEqual(B[node].runtime, rtB)
+  assert.notStrictEqual(A[node].runtime, runtime())
+  refA.take()
+  refB.take()
+  const sumA = A.sum()
+  const sumB = B.sum()
+  assert.strictEqual(sumA[node].runtime, rtA) // a view commits on its parent's runtime
+  const seenA = record(A)
+  const seenB = record(B)
+  const seqA = rtA.seq
+  const seqB = rtB.seq
+  const seqDefault = runtime().seq
+  refA.set('a', 2)
+  refA.set('b', 3)
+  refB.set('a', 20)
+  hook = () => refB.take()
+  refA.take()
+  assert.strictEqual(hook, null)
+  assert.deepStrictEqual(seenA.batches, [[{ op: 'update', key: 'a', row: 2, prev: 1, path: [] }, { op: 'add', key: 'b', row: 3 }]])
+  assert.deepStrictEqual(seenB.batches, [[{ op: 'update', key: 'a', row: 20, prev: 10, path: [] }]])
+  assert.strictEqual(rtA.seq, seqA + 1)
+  assert.strictEqual(rtB.seq, seqB + 1)
+  assert.strictEqual(runtime().seq, seqDefault) // the module's runtime saw neither
+  assert.strictEqual(sumA[value], 5)
+  assert.strictEqual(sumB[value], 20)
+  assert.throws(() => backed(new RefBacking(), { runtime: 'default' as any }), /takes a Runtime/)
+})
+
+test('backed: a view whose parents are on two runtimes throws when it is made', () => {
+  const rt = new Runtime()
+  const ref = new RefBacking({ rows: { a: 1 } })
+  const A = backed(ref, { runtime: rt })
+  ref.take()
+  const P = $({ a: 2, z: 3 }) // on the module's runtime
+  const kids = A[node].children.length
+  assert.throws(() => A.union(P), /parents on two runtimes/)
+  assert.throws(() => P.union(A), /parents on two runtimes/)
+  assert.strictEqual(A[node].children.length, kids) // nothing was linked
+  assert.strictEqual(P[node].children.length, 0)
+  // a mirror moved to a view on another runtime throws too
+  const m = P.mirror()
+  assert.throws(() => m[node].set(A), /another runtime/)
+  assert.deepStrictEqual(m[value], { a: 2, z: 3 })
+  // a view over one runtime's nodes is made as before
+  const local = $({}) as any
+  assert.doesNotThrow(() => P.union(local))
 })
 
 // ── broken promises, told by hand ────────────────────────────────────────────
