@@ -154,105 +154,146 @@ All timed on one 4-core machine, Node 22.23, with no other heavy job running
 
 BACKING.md section 9, step 1. A **backed source** keeps its rows in a
 backing (on a fero server, the kernel's row store) and makes a row from its
-bytes only when the row is read.
+bytes only when the row is read. Step 1 was built on 2026-12-06, read by two
+reviewers, and fixed on 2026-12-07 (the review's F1 to F17; what changed is
+in the bullets below and in the log).
 
 - **The value form** (`seam/value.ts`). `decodeValue(buf, at, len)` reads
   fero's SHAPES section 4 (tags 1 to 10). It trusts canonical form and
   never reads past `at + len`. It refuses an unknown tag, a value past the
-  end, nesting deeper than 60 and bytes left over, each with a
+  end, nesting deeper than 60, bytes left over, a varint longer than 10
+  bytes (`BadVarint`) and text that is not UTF-8 (`NotUtf8`), each with a
   `ValueError` and its `code`. Objects and arrays are frozen as they are
-  made; bytes are a fresh copy at each decode. `encodeValue(v)` writes a
-  whole number within i32 that is not -0 as an int (tag 5) and every other
-  number as a float (tag 6), keys in JavaScript's order, and keeps fields
-  that hold `undefined`. It refuses a text with a lone surrogate (it has no
-  UTF-8 form, and fero's texts are UTF-8), a bigint, symbol or function, a
-  class instance, a typed array other than `Uint8Array`, and nesting
-  deeper than 60.
+  made; bytes are a fresh `Uint8Array` at each decode, even from a Node
+  `Buffer` (whose `slice()` shares memory). A decode keeps no buffer once it
+  returns or throws. `encodeValue(v)` writes a whole number within i32 that
+  is not -0 as an int (tag 5) and every other number as a float (tag 6),
+  keys in JavaScript's order, and keeps fields that hold `undefined`. It
+  refuses a text with a lone surrogate (it has no UTF-8 form, and fero's
+  texts are UTF-8), a bigint, symbol or function, a class instance, a typed
+  array other than `Uint8Array`, and nesting deeper than 60.
 - **fero's value files** (`conformance/golden/value/`, copied from fero's
   `crates/wire/golden` at `a42517fc`, with a README) and check C1
   (`conformance/value.test.ts`): the 17 good files decode to their stated
-  value and encode back to the same bytes; 4 bad files are refused (too
-  deep, past the end, tags 0 and 11); 5 bad files are about canonical form
-  only and are trusted, each named with why and what it reads as (an int
-  with a long varint, a key twice, an int past i32, a key that is not
-  UTF-8, a float: fero's step B11). A seeded round trip of 10,000 values
-  (with -0, NaN, infinities, undefined fields, bytes and astral text) gives
-  each value back with its key order *(checked, tests)*.
-- **The calls** (`seam/backing.ts`): `RowBacking`, `RowRead`, `Teller`, the
-  branded `RowNumber`, and the notice flags of fero's SHAPES 10.6.
+  value and encode back to the same bytes; 5 bad files are refused (too
+  deep, past the end, tags 0 and 11, a key that is not UTF-8); exactly 4
+  bad files are trusted, because they break only canonical form or are a
+  float (fero's step B11), each named with why and what it reads as (an int
+  with a long varint, a key twice, an int past i32, a float). A seeded
+  round trip of 10,000 values (with -0, NaN, infinities, undefined fields,
+  bytes and astral text) gives each value back with its key order
+  *(checked, tests)*.
+- **The calls** (`seam/backing.ts`, and as types from the main entry):
+  `RowBacking`, `RowRead`, `Teller` (with `abort(reason)`), the branded
+  `RowNumber`, and the notice flags of fero's SHAPES 10.6.
 - **The reference backing** (`conformance/backing-ref.ts`): rows as bytes,
   B1 to B7, numbering in arrival order or a seeded order, a removed row
-  keeping its number and key and getting them back when it returns, writes
-  into an open window by data's own laws (`pathCopy`, `pathDelete`,
-  `Object.is`; a write that changes nothing is told with bit 3 and still
-  moves the version), reads as of the last take, the switch of `listen` at
-  the next take (read-again items, B5) and lean notices while nothing
-  listens (B7). Its own tests count its calls.
-- **One take, one commit.** `Runtime.openBatch()` and `closeBatch()` open a
-  batch in one call and commit it in another, only between commits; a
-  backed source opens one at a take's `begin()` and commits at `end()`.
-  Nothing else uses them.
+  keeping its number and key and getting them back when it returns (or,
+  with `{ reuse: true }`, its number given to a new key after a later
+  take), writes into an open window by data's own laws (`pathCopy`,
+  `pathDelete`, `Object.is`; a write that changes nothing is told with bit 3
+  and still moves the version), reads as of the last take, the switch of
+  `listen` at the next take (read-again items, B5), lean notices while
+  nothing listens (B7), `abort()` when a notice throws, and Node `Buffer`s
+  on `{ nodeBuffers: true }`. Its header names where it differs from fero's
+  kernel as built. Its own tests count its calls.
+- **One take, one commit.** `Runtime.openBatch(owner)` and `closeBatch()`
+  open a batch in one call and commit it in another, only between commits;
+  a backed source opens one at a take's `begin()` and commits at `end()`.
+  `closeBatch()` runs the attaches it deferred even if one throws, and
+  throws their errors together. A settle that throws inside a commit no
+  longer leaves the runtime unable to commit: the commit's lists are
+  cleared and the error goes to the caller.
 - **`backed(backing, opts?)`** (`seam/backed.ts`, from the main entry).
-  `BackedSource` is a new kind of node; `SourceNode`, `Store`, the lane and
-  `ingest` are not changed. It binds the backing and calls `listen(true,
-  null)` once. Each read goes to the backing and makes a new frozen value:
-  a read by key (`get`, a child handle, a child's child) is one `find()`
-  and one decode; `[value]`, `each` and `snapshot` are one `pass()`; there
-  is no memo. `versionOf` reads the backing's version (NaN there is
-  `undefined`). A take's notices are merged by data's own rules for two
-  changes to one row in one commit; every update is whole-row (path `[]`);
-  bit 3 and a primitive set back to its value make no delta. A change
-  record makes its row on first read, shares it with the commit's other
-  listeners, and throws if read after the take's end. A take that breaks
-  a promise (B2 to B6) throws naming it and leaves the runtime able to
-  commit. Every write verb throws, naming the backing. `first()`/`last()`
-  give the smallest and largest text key.
-- **Types.** `types/public.d.ts` gains `backed()`, `BackedOpts`,
-  `RowBacking`, `RowRead`, `Teller` and `RowNumber`, used only in those
-  three; the handle is a `ReadonlyData`, so no write verb type-checks on
-  it. `types/surface.ts` has the twin, with fixtures in `check.ts`,
-  `check.negative.ts` and `check.public.ts`. Still four programs.
+  `BackedSource` is a new kind of node. It binds the backing and calls
+  `listen(true, null)` once. Each read goes to the backing and makes a new
+  frozen value: a read by key (`get`, a child handle, a child's child) is
+  one `find()` and one decode; `[value]`, `each` and `snapshot` are one
+  `pass()`; there is no memo. Bytes data keeps past a call are copied into
+  a `Uint8Array` of its own. `versionOf` reads the backing's version (NaN
+  there is `undefined`). A notice's flags, lengths and offsets are checked
+  before anything of it is kept (B3). A take's notices are merged by data's
+  own rules for two changes to one row in one commit; every update is
+  whole-row (path `[]`); bit 3 and a primitive set back to its value make no
+  delta. A change record makes its row on first read, shares it with the
+  commit's other listeners, and throws if read after the take's end. Every
+  write verb throws, naming the backing. `first()`/`last()` give the
+  smallest and largest text key. `opts.runtime` puts the source on a
+  runtime of its own; a view whose parents are on two runtimes throws.
+- **A broken source** (BACKING.md section 4). A take that breaks a promise
+  (B2 to B6), or the shell's `abort()`, drops the take, closes data's batch
+  and marks the source broken: from then on every read, take, view and
+  sink made on it throws, naming the first fault. The runtime and other
+  sources go on. A `begin()` told from inside a data call, or while another
+  backed source's take is open on the same runtime (one take at a time on a
+  runtime), is refused and breaks the source, since the backing's reads may
+  already show the refused take. A call from inside the take's own commit
+  is refused and leaves that commit to complete. `end()` may throw clause
+  4's AggregateError after a completed commit; that does not break it.
+- **Types.** `types/public.d.ts` gains `backed()`, `BackedOpts` (with
+  `runtime`), `RowBacking`, `RowRead`, `Teller` and `RowNumber`, used only
+  in those; the handle is a `ReadonlyData`, so no write verb type-checks on
+  it, and the negatives test `backed()`'s own return type. `types/surface.ts`
+  has the twin, with fixtures in `check.ts`, `check.negative.ts` and
+  `check.public.ts`. Still four programs, run under TypeScript 5.7.2 (the
+  lockfile's, installed) *(checked)*.
 - **C2** (`conformance/backed.test.ts`): 200 seeds of 50 takes, a backed
   source over the reference backing against a plain `$()` given the same
-  writes and versions. After every take: `get` of every key, `[value]`,
-  `each`, `rowCount`, `versionOf`, the sinks' deltas as sets, three views
-  under `conform()`, and every backed read new and deeply frozen. The
-  places where the two may differ are listed at the top of the file, each
-  with its law, and the test counts that the writes hit each case.
-- **Tests:** 413, up 72 from 341 *(counted)*: value 14, C1 28, runtime 2,
-  reference backing 9, backed source by hand 14, C2 5.
+  writes and versions, in three run shapes (an empty first take; a first
+  take that reads again with rows; takes before data binds). After every
+  take: `get` of every key, `[value]`, `each`, `rowCount`, `versionOf`, the
+  sinks' deltas as sets, three views under `conform()`, every backed read
+  new and deeply frozen, and each backed batch exactly the change between
+  the reads before and after the take, for exactly the keys its changing
+  records touched. Only BACKING.md's two differences pass: the update's
+  path, and an update of equal content sent by the backed side only, on a
+  key two or more changing records touched or in a read-again take.
+- **C3** (`conformance/backed-schedule.test.ts`): SCHEDULE clauses 1 to 5
+  and 7 over a backed source (one commit a take, reads while a take is
+  told, isolated effects and end()'s AggregateError, a write from an effect
+  as the next commit, attaches inside a batch, a take and an effect);
+  clause 8 through `conform()` here and in C2.
+- **data 4 faults fixed in `SourceNode`** (each with its regression test;
+  no SCHEDULE text changed: they make data obey clause 8 and delta.ts):
+  a remove then an add of an `Object.is`-equal row in one batch now sends
+  nothing; a same-path merge whose write made a parent (`n` in `n.y`, or a
+  row that was not an object) is now a whole-row update, though its leaf
+  comes back; a field write then the row before written back whole now
+  sends nothing; and a change merged to nothing (a field set, then set back
+  to undefined) keeps the row before the batch as the next change's prev.
+- **Tests:** 437, up 96 from 341 *(counted)*: value 17, C1 28, kernel and
+  runtime 7, reference backing 9, backed source by hand 25, C2 5, C3 5.
 - **Planted mistakes**, each in a scratch copy, each turned the suite red
-  *(checked)*: undefined read as null (C1's good file and round trip, the
-  value tests, C2); a varint that drops its top byte (C1's int files and
-  round trip, the value tests, C2); a memo that gives one object twice
-  (C2, the backed hand tests); a row read unfrozen (C2, the hand tests);
-  a remove that loses its row before when it merges with an update (C2,
-  the hand tests).
-- **Perf:** the four gates pass before and after, no ceiling widened.
-  Three runs of m1 to m3 on each code, turn about: m1 bare 0.912 to 1.041
-  µs at the start, 0.931 to 1.254 now; chain 1.389 to 1.670 and 1.403 to
-  1.835; m2 brush 0.206 to 0.313 ms and 0.214 to 0.285; m3 frame-16 best
-  0.489 to 0.784 µs and 0.531 to 0.538. The ranges overlap *(measured)*.
+  *(checked)*. At the build: undefined read as null; a varint that drops
+  its top byte; a memo that gives one object twice; a row read unfrozen; a
+  remove that loses its row before when it merges with an update. At the
+  review's fixes: each fix's old code (its regression test failed), the
+  review's bit-3 phantom (C2) and read-again "no row before" (C2's
+  legality), and deferred attaches run before the take's commit (C3).
+- **Perf:** the four gates pass at the start and at the end of the review's
+  fixes, no ceiling widened. At the end, three runs of each, turn about,
+  against the reviewed step 1 code: m1 bare 0.825 to 1.152 µs there, 0.903
+  to 1.219 here; chain 1.315 to 1.877 and 1.370 to 1.834; m2 brush 0.211 to
+  0.246 ms and 0.213 to 0.309; m3 frame-16 0.500 to 0.680 µs and 0.517 to
+  0.723, and in five more m3 runs, turn about, 0.476 to 0.823 and 0.499 to
+  0.689. The ranges overlap *(measured)*.
 - **What a read costs** (a probe, not in the repo, one run of 7): a decode
   of a 7-field row holding an array and an object, 538 to 581 ns; a backed
   read by key over the reference backing at 10^4 rows, 664 to 682 ns; a
   plain source's read, 88 to 93 ns *(measured)*. fero's probe had 984 ns
   for a first read by key through its shell.
 
-**Found in data 4, not changed here** (a plain source must keep its
-behaviour; each is in C2's notes):
+**Found in data 4, not changed here:**
 
-- A remove then an add of an equal primitive in one batch sends an update
-  whose row is its row before: a phantom by clause 8, which `conform()`
-  reports. A backed source sends nothing.
-- A field write that makes an object on its way (`n` in `n.y`), then a
-  write of `undefined` at the same path in the same batch, merge to no
-  delta, though the row now holds `n: { y: undefined }`. The source's sinks and
-  views then differ from its reads. C2 met it 7 times in 10,000 takes.
 - A field write on a primitive row: `pathCopy` spreads the row itself, so
-  a text row `'p'` becomes `{ 0: 'p', ... }` (the clean-vivify fix covers
-  the objects on the way, not the row). And a field write then its remove
-  on the row `5` in one batch leaves `{}` with no delta.
+  a text row `'p'` becomes `{ 0: 'p', ... }` and bytes become an object of
+  their numbers (the clean-vivify fix covers the objects on the way, not
+  the row). Both sides of C2 do the same.
+- The replay harness (`conformance/replay.ts`) tells a field holding
+  `undefined` from no field, where clause 10 does not: a source whose
+  same-batch merge leaves `{ n: { y: undefined } }` as `{ n: {} }` at the
+  law fails replay under `conform()`. C2 and the kernel tests keep that
+  case out of `conform()`.
 
 **Left open after step 1:**
 
@@ -262,17 +303,29 @@ behaviour; each is in C2's notes):
   `RowNumber` out of every other public type. Step 1 keys by text inside
   and keeps a key cache by number only to read notices.
 - Step 3 (data-backing.3 and .4): `listen` on the fly, fields declared by
-  operators, rows made with only those fields (flag bit 4 is not read yet),
-  read-again after a switch beyond the first take.
+  operators, rows made with only those fields (flag bit 4 is refused while
+  data asks for whole rows), read-again after a switch beyond the first
+  take.
+- From the review, for later steps: `az(fn)` and `top(n, fn)` fail
+  `conform()` over a plain source when rows hold -0 and 0 (data 4; step 2's
+  C4 will meet it); a row key `'__proto__'`; backed rows typed `R`, not
+  `Readonly<R>`; an operator made between two notices of a take applies
+  the take twice (data 4 too, for an operator made mid-batch); `between`,
+  `limit` and `top` call `parent.rowAt` per row, a backing read each; `'k'
+  in h` and `Object.keys(h)` on a backed handle decode every row; the main
+  entry now loads three more modules (value, backing, backed).
+- A view over a view of a broken source is not refused when it is made;
+  its reads throw, as every read through the broken source does. A notice
+  with change type 3 is not refused (step 1 does not read the change type).
+- After a settle throws inside a commit, the write queue and deferred
+  attaches are left as they are; the views that settled before the throw
+  hold the change, those after it do not (nothing is rolled back).
 - The module-level `ingest()` and `lane()` take any object in the types,
   so a backed handle there type-checks and throws at run time (as an
   operator view does).
-- `npm run typecheck` needs TypeScript 5.7 (the lockfile's), which this
-  machine could not install offline; the four programs were run under 6.0
-  with `--types node` (and `--ignoreDeprecations 6.0` for the automatic-JSX
-  program) and pass. The site's honesty audit was not run (no browser);
-  `site/lib` and `site/gen` were made again from the sources. fero's suite
-  was not run against this branch.
+- The site's honesty audit was not run (no browser); `site/lib` and
+  `site/gen` were made again from the sources. fero's suite was not run
+  against this branch.
 
 ### Next
 
@@ -465,4 +518,13 @@ million rows read at fero's batch line or over it.
   section 4 value codec and fero's value files (C1), the reference
   backing, a batch that spans two calls, `backed()` with its types, and
   the seeded check against a plain source (C2). Suite 413/413, the four
-  type programs clean (under TypeScript 6.0), the four perf gates green.
+  type programs clean, the four perf gates green.
+- 2026-12-07 — STEP 1'S REVIEW FIXED (see "data 5" above). BACKING.md
+  changed first; then each finding in its own commit: backing bytes copied
+  from Node Buffers, notices checked before they are kept, a decoder that
+  refuses non-UTF-8 text and long varints, a runtime that commits again
+  after a settle throws, a broken source with `Teller.abort()`, a
+  `runtime` option, four data 4 merge faults fixed in `SourceNode`, C2 cut
+  to BACKING.md's two differences with the exact check from reads, and C3.
+  Suite 437/437, the four type programs clean under TypeScript 5.7.2, the
+  four perf gates green.
