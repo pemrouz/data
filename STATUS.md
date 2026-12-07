@@ -297,11 +297,7 @@ in the bullets below and in the log).
 
 **Left open after step 1:**
 
-- Step 2 (data-backing.2 and .5): keys by row number inside, the numbered
-  domain on every node, `TextKeys` and every outward place of BACKING.md
-  section 5, ties and orders by text key, the type check that keeps
-  `RowNumber` out of every other public type. Step 1 keys by text inside
-  and keeps a key cache by number only to read notices.
+- Step 2 (data-backing.2 and .5): built on 2026-12-07 (below).
 - Step 3 (data-backing.3 and .4): `listen` on the fly, fields declared by
   operators, rows made with only those fields (flag bit 4 is refused while
   data asks for whole rows), read-again after a switch beyond the first
@@ -326,6 +322,113 @@ in the bullets below and in the log).
 - The site's honesty audit was not run (no browser); `site/lib` and
   `site/gen` were made again from the sources. fero's suite was not run
   against this branch.
+
+### What landed: the backing, step 2 (fero v5's data-backing.2 and .5)
+
+BACKING.md section 5, built on 2026-12-07: row numbers inside, text keys
+outward. Two choices the page did not settle were written into it first,
+each in its own commit: which parents count for a key domain, what has no
+order and how C4 compares (before the code), and that a bucket view over a
+backing has no arrival order either (after C4's first run found it).
+
+- **Row numbers inside.** A backed source keys its rows by its backing's
+  row numbers: the take's batch, every view's state and every order over
+  it. Every node records, when it is made, whose row numbers its keys are
+  (`domain`: null, or the backed source): an operator takes its first
+  parent's; `group`, `lengthBuckets`, `distinct` and scalars have none. A
+  set operator over two domains throws when it is made; a mirror moved to
+  a view of another domain throws. A parent that only makes a view run
+  again (`filter`'s dep, a reactive argument, `between`'s bounds) does not
+  count.
+- **The key cache.** An array by row number on each backed source. A
+  key is read from the backing at most once per number (`keyOf`, or the
+  key a `pass` or a read by number fills); a notice that brings a row that
+  was not there drops the number's entry first, so a reused place never
+  shows an old key. A number with no key breaks the source (B6).
+- **The `TextKeys` edge** (`kernel/textkeys.ts`). Every subscription on a
+  numbered node (a sink, `connect`'s record forms, `connectRecords`,
+  `connectPath`, `wireSink`, a DOM list, `tap`'s records) attaches to the
+  node's edge: one per node, made on first use outside any scope, dropped
+  with its last consumer. It turns keys and order into text keys and makes
+  the rows it passes out, so a public consumer never meets a change
+  record; its first state is the node's with text keys (clause 7).
+  `wireSink`'s `keyDomain` is `'string'`. `connect(obj, prop)` and the
+  DOM's text and attribute bindings give out no key and listen to the node
+  itself. On a node with no domain every one of these is the data 4 path.
+- **Reads** (`[value]`, `snapshot`, `each`, `first`, `last`, child reads,
+  devtools' `inspect`, a reactive argument's value) turn keys into text as
+  they read and make no listener. A text key coming in is one `find` (the
+  source) or one `numOf` (a view).
+- **User functions get text keys** (`filter`, with a dep too, `map`,
+  `group`, `length(fn)`, both `reduce` forms, a list's row function), and
+  keys as values are text (`keys()`'s rows, `group`'s member names, the
+  object `to()` gets).
+- **No arrival order.** A numbered node, and a view whose rows came from
+  one (a bucket view over a backed source and the views over it,
+  `noArrival`), gives no arrival order: ties in `az`, `za` and `top` break
+  by text key (UTF-16 code units, JavaScript's `<`); `limit(n)` keeps the
+  n smallest text keys and `reverse()` gives them largest first; `first()`
+  and `last()` of an unordered one give the smallest and largest key;
+  `distinct` shows the holder with the smallest text key; the two-argument
+  `reduce` folds in text-key order, the three-argument one its first state.
+  A mirror moved between such a view and one with an arrival order throws.
+- **C4** (`conformance/numbering.test.ts`): 8 seeded runs of 12 takes. Two
+  reference backings with two numberings (half the runs with places
+  reused, half with Node Buffers) and a plain source get the same writes;
+  every registry operator (the test fails if one is not built), reactive
+  arguments, set operators, chains and a mirror that moves, each with
+  every read and every subscription. After the first state and every take:
+  A and B byte-equal (sets where nothing is ordered), each consumer holds
+  what its view reads, A and the plain source agree as sets (ties, ends of
+  unordered views and non-commuting folds left out), every key given out
+  is text, and every output (and its edge) runs under `conform()`.
+- **C5** (`conformance/public-types.test.ts`): `RowNumber` is named in the
+  shipped types only in `RowRead`, `RowBacking` and `Teller`; the type
+  programs stay four; `check.public.ts` keeps `backed()`, `RowBacking`,
+  `versionOf` on a backed handle and the negatives.
+- **By hand** (`seam/numbered.test.ts`, 13 tests): domains, the two-domain
+  and mirror refusals, the key cache counted (`keyOf`, `find`, `numOf`,
+  `read`) and a reused place, the edge's life, a mid-batch attach, user
+  functions, reads and the wire, ties, `distinct`, and bucket views.
+- **Tests:** 453, up 16 from 437; 452 pass *(counted)*. The one that fails
+  is C2's hand test "a change record's row read after end() throws": it
+  reads change records through a public sink, and BACKING.md sections 4
+  and 5 say a public consumer never meets one (the edge makes the rows).
+  It is left unchanged for the lead to decide; seam/backed.test.ts now
+  checks the same law through the node itself (an operator's view of the
+  records, which still throw after end) and that the public row is kept.
+- **Planted mistakes**, in a scratch copy *(checked)*: C4 turned red for
+  each of the page's four (a tie broken by row number, a batch key given
+  out by number, caught by the edge's `conform()`; a user function given a
+  number; `first()` by row number); C5 for an exported function returning
+  a `RowNumber`. The new hand tests for ties, `distinct` and bucket views
+  fail on the code before their fixes.
+- **Perf:** the four gates pass, no ceiling widened; three runs of each,
+  turn about, against 409d84a: m1 bare 0.879 to 1.187 µs there, 0.654 to
+  0.953 here; chain 1.404 to 1.577 and 1.341 to 1.697; m2 brush 0.207 to
+  0.231 ms and 0.200 to 0.217; m3 frame-16 best 0.525 to 0.628 µs and
+  0.526 to 0.679, and in five more m3 runs 0.417 to 0.749 and 0.505 to
+  0.691; m4 B3 best 0.829 to 1.164 and 1.165 to 1.416. The ranges overlap
+  *(measured, on a shared box)*.
+
+**Left open after step 2:**
+
+- C2's hand test above, until the lead decides.
+- fero's suite was not run against this branch (its v2 checkout is not on
+  this box).
+- `az(fn)` and `top(n, fn)` over rows holding -0 and 0 (from step 1's
+  list): C4's rows hold whole numbers, so it does not meet it.
+- Set operators across two backings (section 12), and across a backed
+  view and a plain one: refused when made.
+- The edge shows in `graph()` as a node named `textKeys`.
+- A numbered view's `rowAt` and `hasRow` are one backing read each when
+  they reach the source; `between`, `limit`, `top` and the set operators
+  call them per row.
+- The three-argument `reduce` over a backing folds each commit's rows in
+  the order the commit gives them, which is not promised; `to()`'s object
+  and an unordered view's `[value]` have no promised key order (BACKING.md
+  item 6).
+- Steps 3 and 4.
 
 ### Next
 
@@ -528,3 +631,8 @@ million rows read at fero's batch line or over it.
   to BACKING.md's two differences with the exact check from reads, and C3.
   Suite 437/437, the four type programs clean under TypeScript 5.7.2, the
   four perf gates green.
+- 2026-12-07 — THE BACKING, STEP 2 (see "data 5" above): rows keyed by
+  row number inside, text keys outward through the `TextKeys` edge, ties
+  and orders by text key, C4 and C5. BACKING.md settled two choices first.
+  Suite 452/453 (C2's hand test on public change records left for the
+  lead), the four type programs clean, the four perf gates green.
