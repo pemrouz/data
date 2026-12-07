@@ -652,6 +652,58 @@ test('numbered: every output with no order of its own comes in text-key order, n
   assert.deepStrictEqual(host.children.filter((c: any) => c.tag === 'li').map((c: any) => c.text), ['z', 'a', 'c', 'aa', 'b'])
 })
 
+test('numbered: the rows of one commit of an ordered view come in text-key order; its order deltas keep their own sequence (section 5 item 6)', () => {
+  type Step = [string, number | null][] // one commit: whole-row sets, null a remove
+  const steps: Step[] = [
+    [['z', 1], ['a', 9], ['k', 6], ['c', 3]], // in az's order z c k a; in text order a c k z
+    [['m', 0], ['z', null], ['b', 4], ['a', 2]], // a remove, an add, two moves
+    [['k', -1], ['c', 10], ['aa', 7]],
+  ]
+  const shape = (bt: any): string =>
+    bt.rows.map((d: any) => d.op[0] + d.key).join(',') + ' | ' + (bt.order ?? []).map((o: any) => `${o.op}:${o.key}@${o.index}${o.from === undefined ? '' : '<' + o.from}`).join(',')
+  // a plain source with the same writes: its rows come in the view's own
+  // order (data 4), its order deltas are the ones to keep
+  const P = $({ m: { n: 5 } }) as any
+  const plain: Record<string, string[]> = { az: [], za3: [] }
+  P.az('n').sink({ wantsOrder: true, apply: (bt: any) => plain.az.push(shape(bt)) })
+  P.za('n', 3).sink({ wantsOrder: true, apply: (bt: any) => plain.za3.push(shape(bt)) })
+  for (const step of steps)
+    batch(() => {
+      for (const [k, n] of step) n === null ? P.get(k).remove() : P.set(k, { n })
+    })
+  assert.strictEqual(plain.az[0], 'az,ac,ak,aa | orderInsert:z@0,orderInsert:c@1,orderInsert:k@3,orderInsert:a@4')
+  const textOrder = (line: string): string => {
+    const [rows, order] = line.split(' | ')
+    const sorted = rows.split(',').sort((x, y) => (x.slice(1) < y.slice(1) ? -1 : x.slice(1) > y.slice(1) ? 1 : 0))
+    return sorted.join(',') + ' | ' + order
+  }
+  for (const numbering of ['arrival', { seed: 1 }, { seed: 2 }, { seed: 7 }] as const)
+    for (const tell of ['change', 'number'] as const) {
+      const at = `numbering ${JSON.stringify(numbering)}, told by ${tell}`
+      const b = new RefBacking({ rows: { m: { n: 5 } }, numbering, tell })
+      const X = backed(b) as any
+      const got: Record<string, string[]> = { az: [], za3: [], limit3: [], reverse: [] }
+      const views: Record<string, any> = { az: X.az('n'), za3: X.za('n', 3), limit3: X.limit(3), reverse: X.reverse() }
+      for (const [name, v] of Object.entries(views)) v.sink({ wantsOrder: true, apply: (bt: any) => got[name].push(shape(bt)) })
+      b.take() // listening is on from here: every take is told in full
+      for (const step of steps) {
+        for (const [k, n] of step) n === null ? b.remove(k) : b.set(k, { n })
+        assert.strictEqual(b.take().kind, 'notices', at)
+      }
+      // each commit's rows in text-key order, each key once
+      for (const [name, lines] of Object.entries(got))
+        for (const line of lines) {
+          const keys = line.split(' | ')[0].split(',').map((r) => r.slice(1))
+          for (let i = 1; i < keys.length; i++) assert.ok(keys[i - 1] < keys[i], `${at}: ${name}: ${line}`)
+        }
+      // az and za: the plain source's rows, in text-key order, and its order deltas as they are
+      assert.deepStrictEqual(got.az, plain.az.map(textOrder), `${at}: az`)
+      assert.deepStrictEqual(got.za3, plain.za3.map(textOrder), `${at}: za('n', 3)`)
+      assert.strictEqual(got.az[0], 'aa,ac,ak,az | orderInsert:z@0,orderInsert:c@1,orderInsert:k@3,orderInsert:a@4', at)
+      assert.ok(got.limit3.length > 0 && got.reverse.length > 0, at)
+    }
+})
+
 test('numbered: both reduce forms fold an ordered view in its order, as over a plain source; text order only where it has none', () => {
   const rows = { a: { n: 3 }, b: { n: 1 }, c: { n: 2 } }
   const add = (acc: string, _r: unknown, k: string): string => acc + k
