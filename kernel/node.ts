@@ -164,15 +164,58 @@ function birthOf(p: DataNode<any>): Birth {
   return { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
 }
 
+// data 4 (K3): whether two values hold the same content. The same value by
+// Object.is; or two arrays, two plain objects or two byte arrays (of one
+// kind) whose items, fields or bytes hold the same content, objects with the
+// same keys in the same order. Any other object (a Date, a Map, a class's)
+// only by Object.is. A parent whose read makes its rows again (a map read
+// inside a batch, a backed source, whose every read makes a row from bytes)
+// gives a row of the same content where nothing changed; any change a write
+// can make (a leaf not Object.is the one before, a field added or taken
+// out) gives one of other content.
+function sameContent(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  const pa = Object.getPrototypeOf(a)
+  if (pa !== Object.getPrototypeOf(b)) return false
+  if (pa === Array.prototype) {
+    const x = a as unknown[]
+    const y = b as unknown[]
+    if (x.length !== y.length) return false
+    for (let i = 0; i < x.length; i++) if (!sameContent(x[i], y[i])) return false
+    return true
+  }
+  if (ArrayBuffer.isView(a)) {
+    const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+    const v = b as ArrayBufferView
+    const y = new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
+    if (x.length !== y.length) return false
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
+    return true
+  }
+  if (pa !== Object.prototype && pa !== null) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i]
+    if (k !== kb[i] || !sameContent((a as any)[k], (b as any)[k])) return false
+  }
+  return true
+}
+
 // A parent's change since a node was made, as one batch, legal from what
 // the parent gave then (clause 8): removes, then adds and updates (a row
-// that is not the same value by Object.is, whole), in the parent's order
-// now; the order's change as diffOrder gives it. null: no change.
+// whose content is not the same, whole: sameContent, so a row the parent
+// made again unchanged gives nothing, as it gives nothing to a node made
+// after the batch), in the parent's order now; the order's change as
+// diffOrder gives it. A scalar parent: its value, by the same rule. null:
+// no change.
 function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any> | null {
   const p = b.node
   if (b.rows === null) {
     const next = (p as any).value()
-    if (Object.is(b.value, next)) return null
+    if (sameContent(b.value, next)) return null
     return { seq, origin, rows: [], order: undefined, scalar: { prev: b.value, next } }
   }
   const was = b.rows
@@ -183,7 +226,7 @@ function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any
     if (!was.has(k)) rows.push({ op: 'add', key: k, row })
     else {
       const prev = was.get(k)
-      if (!Object.is(prev, row)) rows.push({ op: 'update', key: k, row, prev, path: EMPTY_PATH })
+      if (!sameContent(prev, row)) rows.push({ op: 'update', key: k, row, prev, path: EMPTY_PATH })
     }
   }
   let order: OrderDelta[] | undefined

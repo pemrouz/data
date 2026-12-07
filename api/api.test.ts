@@ -926,6 +926,91 @@ test('a view made in a batch queued by an effect, over a reactive view whose par
   assert.deepStrictEqual(bad, [])
 })
 
+// A parent whose read makes its rows again (a map, inside a batch) gives
+// rows of the same content but not the same object. A view made in the
+// batch takes its parent's change since its making at the commit: a row
+// whose content did not change is no change (clause 8's no-phantom rule, as
+// a view made after the batch is given nothing for it).
+test('a view made inside a batch over a map is given no update for a row whose content did not change since its making', () => {
+  const rows: Record<string, KRow> = {}
+  for (let i = 0; i < 1000; i++) rows['k' + i] = { n: i }
+  const s = $(rows)
+  const m = s.map((r: KRow) => ({ n: r.n * 10 }))
+  const given: any[] = []
+  const recs: any[] = []
+  let f: any
+  batch(() => {
+    s.get('k0').set('n', -1) // before the making: in the first state
+    f = m.filter((r: KRow) => r.n >= 0)
+    conform(f[node])
+    f[node].connect({ wantsOrder: true, origin: null, apply: (b: any) => given.push(...b.rows) })
+    m.tap((r: any) => recs.push(r))
+    s.get('k1').set('n', 7) // after it: the commit gives this alone
+  })
+  assert.deepStrictEqual(given, [{ op: 'update', key: 'k1', row: { n: 70 }, prev: { n: 10 }, path: [] }])
+  assert.deepStrictEqual(recs.slice(1), [{ type: 'update', key: ['k1'], value: { n: 70 } }])
+  assert.strictEqual(f.rowCount(), 999)
+  // a write before the making, put back after it: the row goes back, and
+  // no other row comes
+  recs.length = 0
+  batch(() => {
+    s.get('k2').set('n', 5)
+    m.filter((r: KRow) => r.n >= 0).tap((r: any) => recs.push(r))
+    s.get('k2').set('n', 2)
+  })
+  assert.deepStrictEqual(recs.slice(1), [{ type: 'update', key: ['k2'], value: { n: 20 } }])
+})
+
+test('data 5: a view made between two notices of a take is given no update for a row whose content did not change since its making; what it reads of the backing, counted', () => {
+  const rows: Record<string, { v: number }> = {}
+  for (let i = 0; i < 100; i++) rows['k' + i] = { v: i }
+  const b = new RefBacking({ rows })
+  const X = backed(b)
+  X.sink({ apply() {} }) // data listens from the first take on
+  b.take()
+  b.set('k0', { v: -1 }) // told before the making
+  b.set('k1', { v: 50 }) // told after it, but the backing shows it already (B1)
+  const real = (b as any).teller
+  const given: any[] = []
+  const recs: any[] = []
+  let f: any
+  let made = false
+  let atMaking = { pass: 0, read: 0 }
+  ;(b as any).teller = {
+    begin: (bytes: Uint8Array) => real.begin(bytes),
+    again: (...a: unknown[]) => real.again(...a),
+    end: () => real.end(),
+    abort: (why: string) => real.abort(why),
+    notice: (...a: unknown[]) => {
+      real.notice(...a)
+      if (made) return
+      made = true
+      atMaking = { pass: b.calls.pass, read: b.calls.read }
+      f = X.filter((r: any) => r.v >= 0)
+      f[node].connect({ wantsOrder: true, origin: null, apply: (bt: any) => given.push(...bt.rows) })
+      X.tap((r: any) => recs.push(r))
+    },
+  }
+  const before = { pass: b.calls.pass, read: b.calls.read }
+  b.take()
+  ;(b as any).teller = real
+  assert.ok(made)
+  // the first states held the whole take: the commit gives nothing
+  assert.deepStrictEqual(given, [])
+  assert.deepStrictEqual(recs.slice(1), [])
+  assert.strictEqual(f.rowCount(), 99)
+  assert.deepStrictEqual(f.get('k1')[value], { v: 50 })
+  // Counted: the take reads the backing by passes only. Each of the two
+  // views reads the whole source once at its making (the filter's first
+  // state, the tap's), and each keeps its birth: a pass at its making and
+  // one at the commit. No read by key.
+  assert.deepStrictEqual(
+    { pass: b.calls.pass - before.pass, read: b.calls.read - before.read },
+    { pass: 6, read: 0 },
+  )
+  assert.deepStrictEqual({ pass: atMaking.pass - before.pass, read: atMaking.read - before.read }, { pass: 0, read: 0 })
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)
