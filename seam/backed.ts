@@ -394,6 +394,14 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     return k
   }
 
+  // A key the backing filled in a RowRead (read(), pass()): text, or the
+  // source breaks (section 3): any other key would leave data as a key.
+  private textKey(k: unknown, num: number, from: string): string {
+    if (typeof k !== 'string')
+      throw this.fail(broken('B6', `${from} gave row number ${num} the key ${String(k)} (${typeof k}): every key the backing gives is text`))
+    return k
+  }
+
   // ── reads: each one goes to the backing and makes a new value ─────────────
 
   // A row by text key: one find(), one value made (a handle's read; a text
@@ -425,7 +433,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     if (typeof num !== 'number') return false
     const r = this.rr
     if (!this.backing.read(num as RowNumber, r)) return false
-    this.keys[num] = r.key
+    this.keys[num] = this.textKey(r.key, num, 'read()')
     return true
   }
 
@@ -454,7 +462,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     const r = new ReadSlot() // its own: fn may read rows by key while the pass runs
     const keys = this.keys
     this.backing.pass(r, () => {
-      keys[r.num] = r.key
+      keys[r.num] = this.textKey(r.key, r.num, 'pass()')
       fn(r.num, decodeValue(r.buf, r.at, r.len) as T)
     })
   }
@@ -474,7 +482,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     let best: string | undefined
     const r = new ReadSlot()
     this.backing.pass(r, () => {
-      const k = r.key
+      const k = this.textKey(r.key, r.num, 'pass()')
       if (best === undefined || (first ? k < best : k > best)) best = k
     })
     return best
@@ -794,7 +802,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     if (!take.listened) return
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
-    if (now) this.keys[num] = r.key // the read gives the key; a row not there now needs none here
+    if (now) this.keys[num] = this.textKey(r.key, num, "a read-again item's read()") // the read gives the key; a row not there now needs none here
     if (this.changes.has(num)) throw broken('B5', `row ${this.label(num)} came more than once in a take that reads again`)
     const c = new BackedChange(num, take)
     c.again = true

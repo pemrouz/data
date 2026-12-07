@@ -791,6 +791,77 @@ test('backed: a key at two row numbers in one take breaks the source, and nothin
   }
 })
 
+test('backed: a key that is not text, from keyOf, read, pass or a read-again item\'s read, breaks the source (section 3, B6)', () => {
+  // Every key the backing gives data is text; data checks each where it
+  // takes it. Before the fix a key 42 from pass() or read() went into the
+  // key cache and left data as a key: each() and a filter gave out 42.
+  const row = encodeValue({ n: 1 })
+  const make = (bad: 'keyOf' | 'read' | 'pass'): { h: any; t: () => Teller } => {
+    let teller: Teller | null = null
+    const keyFor = (from: typeof bad): string => (from === bad ? (42 as unknown as string) : 'a')
+    const fill = (o: RowRead, key: string): void => {
+      o.num = 0 as RowNumber
+      o.key = key
+      o.ver = 1
+      o.buf = row
+      o.at = 0
+      o.len = row.length
+    }
+    const backing: RowBacking = {
+      bind: (t) => void (teller = t),
+      size: () => 1,
+      find: (k, o) => (k === 'a' ? (fill(o, o.key), true) : false),
+      read: (n, o) => (n === 0 ? (fill(o, keyFor('read')), true) : false),
+      numOf: (k) => (k === 'a' ? (0 as RowNumber) : -1),
+      keyOf: (n) => (n === 0 ? keyFor('keyOf') : undefined),
+      pass: (o, visit) => {
+        fill(o, keyFor('pass'))
+        visit()
+      },
+      listen: () => {},
+    }
+    return { h: backed(backing), t: () => teller as Teller }
+  }
+  const named = (from: RegExp) => (e: Error): boolean => /broke B6/.test(e.message) && from.test(e.message) && /42/.test(e.message)
+  const isBroken = (h: any, from: RegExp): void => {
+    assert.strictEqual(h[node].broken, true)
+    assert.throws(() => h.a[value], (e: Error) => /is broken, since/.test(e.message) && from.test(e.message))
+  }
+  // pass(): a read of every row, and first() (the smallest text key)
+  for (const read of [(h: any) => h[value], (h: any) => h.each(() => {}), (h: any) => h.first()[value], (h: any) => h.keys()[value]]) {
+    const { h } = make('pass')
+    assert.throws(() => read(h), named(/pass\(\)/))
+    isBroken(h, /pass\(\)/)
+  }
+  // read(): a row by number, as an operator asks it
+  {
+    const { h } = make('read')
+    assert.throws(() => h[node].hasRow(0), named(/read\(\)/))
+    isBroken(h, /read\(\)/)
+  }
+  // keyOf(): a row the take makes a delta for
+  {
+    const { h, t } = make('keyOf')
+    const seen = record(h)
+    const { bytes, at } = takeBytes([{ n: 2 }])
+    t().begin(bytes)
+    t().notice(1 | BEFORE, 0 as RowNumber, 2, at[0][0], at[0][1], -1, 0)
+    assert.throws(() => t().end(), (e: Error) => /broke B6/.test(e.message) && /has no key|keyOf/.test(e.message))
+    assert.deepStrictEqual(seen.batches, [])
+    isBroken(h, /keyOf|has no key/)
+  }
+  // a read-again item's read(): the take is dropped
+  {
+    const { h, t } = make('read')
+    const seen = record(h)
+    t().begin(new Uint8Array(1))
+    assert.throws(() => t().again(0 as RowNumber, -1, 0), named(/read-again item's read\(\)/))
+    assert.deepStrictEqual(seen.batches, [])
+    isBroken(h, /read-again item's read\(\)/)
+    assert.strictEqual(runtime().spanOwner, null)
+  }
+})
+
 test('backed: a key is read only for a row the take makes a delta for; a number data never held is never asked (B6)', () => {
   const b = new OnlyHeldKeys({ rows: { a: { n: 1 } } })
   const h = backed(b)
