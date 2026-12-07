@@ -697,6 +697,43 @@ test('numbered: both reduce forms fold an ordered view in its order, as over a p
   }
 })
 
+test('numbered: the three-argument reduce over an ordered view folds each commit\'s rows in the order the commit gives them, exactly as over a plain source', () => {
+  // a fold whose steps do not commute; every n differs, so the order has no tie
+  const add = (acc: string, _r: unknown, k: string): string => acc + k
+  const rem = (acc: string, _r: unknown, k: string): string => acc.replace(k, '')
+  type Step = [string, number | null][] // one commit: whole-row sets, null a remove
+  const steps: Step[] = [
+    [['z', 1], ['a', 9], ['k', 3]], // three adds: in its order z k a, in text order a k z
+    [['a', 0], ['m', 7], ['b', 4]], // two rows move, one comes
+    [['z', null], ['c', 2], ['k', 8]], // one goes, one comes, one moves
+    [['b', 10], ['a', 11]], // two rows move to the end: b then a, in its order
+  ]
+  const P = $({ m: { n: 5 } }) as any
+  const pr = P.az('n').reduce(add, rem, '')
+  const plain: string[] = [pr[value]]
+  for (const step of steps) {
+    batch(() => {
+      for (const [k, n] of step) n === null ? P.get(k).remove() : P.set(k, { n })
+    })
+    plain.push(pr[value])
+  }
+  assert.deepStrictEqual(plain, ['m', 'mzka', 'zkabm', 'abmck', 'mckba'])
+  for (const numbering of ['arrival', { seed: 1 }, { seed: 2 }, { seed: 5 }] as const)
+    for (const tell of ['change', 'number'] as const) {
+      const b = new RefBacking({ rows: { m: { n: 5 } }, numbering, tell })
+      const X = backed(b) as any
+      const xr = X.az('n').reduce(add, rem, '')
+      b.take() // listening is on from here: every take is told in full
+      const got: string[] = [xr[value]]
+      for (const step of steps) {
+        for (const [k, n] of step) n === null ? b.remove(k) : b.set(k, { n })
+        assert.strictEqual(b.take().kind, 'notices')
+        got.push(xr[value])
+      }
+      assert.deepStrictEqual(got, plain, `numbering ${JSON.stringify(numbering)}, told by ${tell}`)
+    }
+})
+
 test('numbered: a read of a disposed view over a backed source, or of one whose parent was, throws, saying so', () => {
   // a place freed and given to another key: a cut-off view's row numbers
   // would show the old row under the new key
