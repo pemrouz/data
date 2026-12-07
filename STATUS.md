@@ -980,27 +980,38 @@ now holds for the shapes below, and clauses 2, 7 and 8 read as before.
   the commit, and a `tap` made in a batch or in a take was told every row
   again, each equal to its first state. Now an update goes out only when
   the row's content differs, and a scalar parent's value is compared the
-  same way. As the round below left it: two arrays, or two plain objects,
-  of one prototype, are the same when their own keys
+  same way. As the two rounds below left it: two arrays, or two plain
+  objects, of one prototype, are the same when their own keys
   (`Reflect.ownKeys`: indices, names and symbols, enumerable or not) come
   in the same order with the same content under each, a hole being a key
-  that is not there; two byte views of one kind when their bytes are;
-  anything else (a Date, a Map, a class's object) only by `Object.is`.
-  Not compared: a key's attributes (enumerable, writable, a getter in
-  place of a value) and whether an object is frozen. The walk goes at
-  most 64 arrays and objects down and into at most 10,000 of them for one
-  row; past either, the row counts as changed and gives an update. (This
-  round's first version read `Object.keys` and array indices, so it
-  missed a change to a symbol, to a field that is not enumerable, to an
-  array's named field or a hole; and it had no bound.) A view made in
-  the batch keeps its own object for a row whose content did not change:
-  after a whole-row write of an equal object, the source and the views
-  made before and after the batch hold the new object (the one made
-  before was given an update), the view made in the batch the object it
-  was given at its making, with no update: legal (clause 8), and this
-  round's choice. Tests over a map and over a take *(each fails on the
-  code before)*; counted in the take's test: 4 passes of the backing and
-  no read by key.
+  that is not there; two byte views of one kind when their bytes are, and
+  only their bytes: a named field set on a byte view, and which buffer it
+  views at which offset, are not compared (clause 11 makes binary values
+  opaque leaf values); anything else (a Date, a Map, an `ArrayBuffer`, a
+  class's object) only by `Object.is`. Not compared: a key's attributes
+  (enumerable, writable, a getter in place of a value) and whether an
+  object is frozen. The compare reads a row as user code would: it runs
+  getters and a Proxy's traps, and compares what they give at the
+  commit. A throw while it reads (a getter or a trap that throws, a
+  revoked Proxy, a strict-mode `arguments` object, a byte view over a
+  detached buffer) counts as changed, and the error is not kept: no user
+  function threw, data chose to read the value. The walk goes at most 64
+  arrays and objects down and into at most 10,000 of them for one row;
+  past either, the row counts as changed and gives an update. Once one
+  compare has gone into 1,000 of them, it remembers each pair of objects
+  that compared the same, and a pair met again is the same at once (a
+  pair still being compared, met again through a cycle, is walked again,
+  to the depth bound). (This round's first version read `Object.keys`
+  and array indices, so it missed a change to a symbol, to a field that
+  is not enumerable, to an array's named field or a hole; and it had no
+  bound.) A view made in the batch keeps its own object for a row whose
+  content did not change: after a whole-row write of an equal object,
+  the source and the views made before and after the batch hold the new
+  object (the one made before was given an update), the view made in the
+  batch the object it was given at its making, with no update: legal
+  (clause 8), and this round's choice. Tests over a map and over a take
+  *(each fails on the code before)*; counted in the take's test: 4
+  passes of the backing and no read by key.
 - **G11's test** makes each view over a filter made before the batch too,
   and has a filter whose second parent is a scalar view. Planted: a walk
   of direct parents only turns 35 of its cases red, a scalar parent's
@@ -1084,22 +1095,31 @@ now holds for the shapes below, and clauses 2, 7 and 8 read as before.
   data. Its contract ride is `conformance/schedule.test.ts`, which passes
   in the suite.
 
-**Left open after the recheck** (the first four each `data` 4's own,
+**Left open after the recheck** (the first six each `data` 4's own,
 or the same at db25ec9, the last this fix's cost; the seeded run leaves
 the second and third out):
 
-- A view made in a batch over a view disposed later in the same batch
-  keeps the state it was made with, as at db25ec9: stale, and reads below
-  a disposed parent promise nothing. (Until the round below it read, at
-  the commit, the disposed parent's own stale state; for a set operator,
-  an ordered view or a between that named rows that were gone, the
-  view's function threw, and the whole commit was dropped.)
+- A view made in a batch over a view disposed later in the same batch,
+  or over a view below one disposed later in it, keeps the state it was
+  made with, as at db25ec9: stale, and reads below a disposed node
+  promise nothing. (Before the two rounds below, it read, at the commit,
+  the stale state of the disposed parent, or of a parent below a disposed
+  node; for a set operator, an ordered view, a between or a limit that
+  named rows that were gone, the view's function threw, and the whole
+  commit was dropped.)
 - A mirror over a mirror (or over a tap of one) whose inner view moves
   from an ordered view to an unordered one keeps an empty order and reads
   `[]`.
 - A child that outlives its disposed parent (a filter with a dependency)
   calls the user's function with undefined rows at a later commit.
 - A few `between` and `za` replay mismatches under heavy mirror moves.
+- `data` 4's own: a write made by an attach that runs at the end of a
+  flush (a sink made in a write-free batch an effect queued, whose first
+  call writes) waits in the queue until some later write on the runtime;
+  waits on the throw-path work.
+- `data` 4's own: a queued write that throws ends the flush, so the rest
+  of the queue waits for a later write and the errors collected earlier
+  in that flush are never thrown; waits on the throw-path work.
 - A chain of views made in a batch after a write costs about twice what
   it did before births (above).
 
@@ -1226,10 +1246,143 @@ No SCHEDULE clause changed; the shipped types did not change.
   100 `sum('n')` made after a write 152 to 154, 135 to 172; the same made
   before any write 147 to 160, 148 to 151; a chain of 50 filters 3,447 to
   3,791, 3,340 to 3,591; 50 filters over a map 148 to 171, 154 to 166.
-  No change *(measured, on a shared box)*.
-- fero's suite was not run: this machine has no fero v4 checkout beside
-  data. Its contract ride is `conformance/schedule.test.ts`, which passes
-  in the suite.
+  No change on these *(measured, on a shared box)*, but their rows are
+  flat (`{ n }`), and the compare costs more on rows with more keys, most
+  of all on rows that hold arrays. Measured in the round below, at
+  0b0c27e, here and at that round's tip (which compares the same keys):
+  one filter made in a batch after a write, over a map of 5,000 rows, the
+  median of 21 batches, three runs of each, turn about, under the box's
+  lock, ms a batch *(measured, on a shared box)*:
+
+  | Rows | 0b0c27e | here | the round below |
+  |---|---|---|---|
+  | `{ n, v }` | 3.7 to 4.1 | 6.2 to 8.7 | 6.4 to 6.8 |
+  | fero's probe shape, `{ name, n, tags: ['a', 'b'] }` | 4.2 to 4.7 | 9.7 to 13.0 | 9.1 to 13.1 |
+  | `{ n, a }`, `a` an array of 5 numbers | 6.6 to 6.9 | 10.0 to 11.4 | 10.6 to 13.2 |
+  | `{ n, a }`, `a` an array of 100 numbers | 15.7 to 16.1 | 80.0 to 97.0 | 62.2 to 79.0 |
+
+  Why: `Reflect.ownKeys` makes a new array of every own key at each call,
+  for an array a string for each index (100 for 100 numbers) and
+  `length`; the compare before walked an array by its indices and read a
+  plain object's keys with `Object.keys`, which V8 answers from a cache.
+  It is kept, as decided: an index loop misses a change to an array's
+  named field (the fault this round fixed), and JavaScript has no cheap
+  way to list an array's keys that are not indices. Only a view made in a
+  batch after a write pays it, once for each row of its parents at that
+  batch's commit; a write, and a view made outside a batch, do not.
+- **fero's suite** at 88ecdcd, run by the recheck after this round
+  (fero's main, 3e3fa799, beside it): 1,182 pass, 29 fail, 5 cancelled,
+  the same 34 names as at db25ec9; `test:contract` 18/18. 8 of the
+  failing tests expect per-row view fault messages from a `data` that is
+  on no branch of this repo. (A first run failed one name more, an example
+  whose client drew nothing for 10 s on a loaded box; it passed alone
+  three times and in the full rerun.)
+
+### The recheck of the round above, fixed
+
+A recheck of the round above found one fault that drops a commit, one
+more shape of a fault that round fixed, and six notes. What to do with
+each was decided before any code. Each fix ships a test that fails on the
+code before it (88ecdcd), and each mistake planted in a scratch copy
+turns the suite red *(checked)*. No SCHEDULE clause changed; the shipped
+types did not change.
+
+- **A row the compare cannot read dropped the commit.** The compare at
+  the commit reads a row as user code would, so a value clause 11 allows
+  could make it throw: a getter that throws (the round above made it read
+  ones that are not enumerable or have a symbol key, and a strict-mode
+  `arguments` object's `callee`), a revoked Proxy, a Proxy whose trap
+  throws, a byte view over a detached buffer. The error left the settle,
+  the whole commit was dropped, and a view made before the batch, with
+  nothing to do with that row, was told nothing. Now a throw inside the
+  compare counts as changed: an update, always legal, as past the bounds;
+  the error is not kept, since no user function threw. *(The test, six
+  such rows each written whole after a view was made in a batch after a
+  write, fails on the code before in all six.)*
+- **A view made in a batch over a view below one disposed later in it**
+  dropped the commit. The round above skipped a parent disposed later in
+  the batch, but not a parent whose own state comes through a node
+  disposed above it: with a = `az`, `between` or `intersect` and p a
+  union, an except, an `az`, a `between` or a `limit` over it, p named
+  rows that were gone, the view's function threw on them, and views that
+  had nothing to do with it were told nothing (36 of the recheck's 82
+  shapes; without births all 82 commit). Now the commit skips a parent
+  with a disposed node at it or anywhere above it through parents (a walk
+  that visits each node once, only for a node made in a batch), and the
+  view keeps the state it was made with. *(The test crosses four kinds of
+  a with ten views p over it, made before the batch and in it, with a
+  sink on an unrelated view; it fails on the code before in 36 of the 80
+  cases. The recheck's probe: 82 of 82 commit.)*
+- **A row whose objects are reached by many paths** (each level holding
+  the next twice) cost 10,000 steps at every compare and then counted as
+  changed, so it gave an update though nothing in it changed. Now, once
+  one compare has taken 1,000 steps, it remembers each pair of objects
+  that compared the same (by identity, so no user code runs), and a pair
+  met again is the same at once; a pair still being compared, met again
+  through a cycle, is walked again, as before. A row below 1,000 steps
+  allocates nothing, and the bounds stay. One filter made in a batch
+  after a write, over a map whose rows are 14 such levels deep, ms a
+  batch: 100 rows 288 before, 32 here; 5,000 rows 15,432 before (5,000
+  updates), 1,687 here (none). Flat rows and rows of fero's probe shape
+  cost what they did (5,000 rows, the median of 21 batches, three runs
+  each, turn about: flat 8.2 to 8.5 before, 6.5 to 8.0 here; fero's shape
+  9.8 to 13.7, 11.4 to 12.4), and so does the compare alone (the
+  recheck's microbenchmark, each version in a process of its own, six or
+  ten processes turn about, medians in ns a call, 88ecdcd then here:
+  fero's probe shape 814 to 850, 750 to 1,025; five flat numbers 445 to
+  494, 411 to 451; nested objects 1,330 to 1,522, 1,285 to 1,422; an
+  array of 10 objects 4,219 to 4,393, 3,992 to 4,223; an array of 100
+  numbers 11,223 to 11,852, 11,426 to 11,843) *(measured, on a shared
+  box)*. *(The test, a DAG row 14 levels deep unchanged, fails on the code
+  before: it gave an update. A second test pins the cycle rule:
+  remembering a pair when its compare starts, planted, turns it red.)*
+- **A flush that ends at the cascade cap keeps its births.** The flush
+  drops the births no commit is left to take after its loop, not in its
+  finally, but no test held it. The test runs an effect loop past the
+  1,000-commit cap, each batch inserting a row and then making a filter
+  and a sum over it (and disposing the last batch's): the next write
+  tells the last filter that write only (`conform()`), and the sum reads
+  125,351. Planted, the drop in the finally turns it red (the filter
+  told the insert again, the sum 125,851) *(checked)*.
+- **What the compare compares is written down**, in the comment above
+  `sameContent` and in "No update for a row that did not change" two
+  rounds above: byte views by their bytes only (a named field on a byte
+  view, or its buffer and offset, is not compared: clause 11 makes
+  binary values opaque leaves); getters and Proxy traps run; a throw
+  counts as changed; pairs are remembered past 1,000 steps.
+- **What the compare costs on rows with arrays** is recorded in the
+  round above's cost paragraph: the round above's "no change" was
+  measured on flat rows only; on rows that hold an array of 100 numbers
+  the commit of one view made in a batch costs four to five times what
+  it did at 0b0c27e, and on fero's probe shape two to three times. The
+  exact compare is kept (the reason is there).
+- **Two faults of `data` 4's own in the flush stay open** (on "Left
+  open after the recheck", above): a write from an attach at the end of a flush waits for a later
+  write, and a queued write that throws strands the rest of the queue and
+  loses the errors collected before it. They sit in the same code as the
+  unfinished work on what happens when a commit throws, and wait on it.
+- **The seeded run of views made in batches**, 2,000 more seeds (31 to
+  2,030; 178,339 views made, 95,929 with a birth, 17,541 disposes) and 600
+  with bases drawn from reactive views, pass here *(checked)*.
+- **Tests:** 537 before, 542 after (five new), all passing; the four type
+  programs pass. The suite took 17.0 to 19.5 s in three runs here, 17.5
+  to 18.5 s in three at 88ecdcd, turn about *(measured, on a shared
+  box)*.
+- **Perf:** the four gates pass every run, no ceiling widened; three runs
+  of each, turn about, 88ecdcd then here: m1 bare 0.840 to 1.018 µs,
+  0.814 to 0.925; chain 1.242 to 1.585, 1.202 to 1.542; ratio 1.329 to
+  1.711, 1.427 to 1.846; m2 brush 0.166 to 0.188 ms, 0.166 to 0.217;
+  batch 0.038 to 0.041, 0.035 to 0.040; m3 frame-16 best 0.482 to 0.549
+  µs, 0.479 to 0.518, with versions 0.468 to 0.538, 0.413 to 0.484; m4 B1
+  132.3 to 132.7 and 128.7 to 128.9 B a record, 132.3 to 132.6 and 128.7
+  to 128.9; B2 below 0 both; B3 best 0.267 to 1.456, 0.712 to 1.455; B4
+  best 0.704 to 0.737, 0.673 to 0.800; B5 best 0.556 to 0.633, 0.521 to
+  0.644. No write path changed: this round's code runs only at the commit
+  of a view made in a batch after a write *(measured, on a shared box)*.
+- **fero's suite** here (fero's main, 3e3fa799, beside it): 1,182 pass,
+  29 fail, 5 cancelled, the same 34 names as at 88ecdcd and db25ec9;
+  `test:contract` 18/18, run on its own (`npm test` chains it after the
+  first half, which is red) *(checked)*.
 
 ### Next
 
@@ -1532,3 +1685,16 @@ million rows read at fero's batch line or over it.
   skipped while one waits in the queue (`data` 4's own); the seeded run
   of views made in batches makes the shapes that found it. Suite 537/537,
   the four type programs clean, the four perf gates green.
+- 2026-12-07 — THE RECHECK OF THAT ROUND FIXED (see "data 5" above).
+  Each in its own commit: a row the commit's compare cannot read (a
+  getter or a Proxy trap that throws, a revoked Proxy, detached bytes)
+  counts as changed, so it no longer drops the commit; a view made in a
+  batch skips a parent below a node disposed later in it; past 1,000
+  steps the compare remembers the pairs that compared the same, so a row
+  reached by many paths costs its objects, not its paths; tests pin the
+  births a flush keeps at the cascade cap and the cycle rule past 1,000
+  steps; the comment above `sameContent` says what it compares, reads
+  and skips. STATUS records what the exact compare costs on rows with
+  arrays, fero's suite at 88ecdcd, and two flush faults of `data` 4's
+  own left open. Suite 542/542, the four type programs clean, the four
+  perf gates green.
