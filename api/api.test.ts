@@ -1020,6 +1020,124 @@ test('a view made inside a batch over a map is given no update for a row whose c
   assert.deepStrictEqual(recs.slice(1), [{ type: 'update', key: ['k2'], value: { n: 20 } }])
 })
 
+// The compare's branches past flat rows: rows that hold arrays, nested
+// objects, bytes, a symbol, a field that is not enumerable, an array's named
+// field or holes, and rows that are arrays. Made again by a map at each read,
+// such a row has the same content where nothing changed: no update.
+test('a view made inside a batch over a map whose rows hold arrays, bytes, nested objects, symbols, hidden fields or holes, or are arrays, is given no update for an unchanged row', () => {
+  const sym = Symbol('s')
+  const shapes: [string, (r: KRow) => unknown][] = [
+    ['an array field', (r) => ({ n: r.n, a: [r.n, [r.n + 1]] })],
+    ['an array row', (r) => [r.n, r.n + 1]],
+    ['a Uint8Array field', (r) => ({ n: r.n, b: new Uint8Array([r.n & 255, 7]) })],
+    ['a DataView field', (r) => ({ n: r.n, b: new DataView(new Uint8Array([r.n & 255]).buffer) })],
+    ['a nested object', (r) => ({ n: r.n, o: { x: r.n, y: { z: [r.n] } } })],
+    ['a symbol-keyed field', (r) => ({ n: r.n, [sym]: r.n })],
+    ['a field that is not enumerable', (r) => Object.defineProperty({ n: r.n }, 'h', { value: r.n, enumerable: false })],
+    ["an array's named field", (r) => ({ n: r.n, a: Object.assign([r.n], { tag: 'x' }) })],
+    ['an array with a hole', (r) => ({ n: r.n, a: [r.n, , 3] })],
+  ]
+  const bad: string[] = []
+  for (const [name, make] of shapes) {
+    const rt = new Runtime()
+    const rows: Record<string, KRow> = {}
+    for (let i = 0; i < 20; i++) rows['k' + i] = { n: i }
+    const s = $(rows, { runtime: rt })
+    const m = s.map(make)
+    const given: string[] = []
+    rt.batch(() => {
+      s.get('k0').set('n', 100) // before the making: in the first state
+      const f = m.filter(() => true)
+      conform(f[node])
+      f[node].connect({ wantsOrder: true, origin: null, apply: (b: any) => given.push(...b.rows.map((d: any) => `${d.op} ${d.key}`)) })
+      s.get('k1').set('n', 50) // after it: the commit gives this alone
+    })
+    if (given.join() !== 'update k1') bad.push(`${name}: [${given.join(', ')}]`)
+  }
+  assert.deepStrictEqual(bad, [])
+})
+
+// A whole-row write that only puts the keys in another order changes the
+// row: the source sends an update, and a view made in the batch takes it.
+test('a view made inside a batch takes a whole-row write that only puts the keys in another order', () => {
+  const s = $({ k: { a: 1, b: 2 }, z: { n: 0 } })
+  const recs: string[] = []
+  let v: any
+  batch(() => {
+    s.get('z').set('n', 1) // a write above: the views made next keep a birth
+    v = s.filter(() => true)
+    conform(v[node])
+    s.filter(() => true).tap((r: any) => recs.push(`${r.type} ${r.key}`))
+    s.set('k', { b: 2, a: 1 })
+  })
+  assert.strictEqual(v[node].snapshot().get('k'), s[node].snapshot().get('k'))
+  assert.deepStrictEqual(Object.keys(v.get('k')[value]), ['b', 'a'])
+  assert.deepStrictEqual(recs.slice(1), ['update k'])
+})
+
+test('data 5: a view made between two notices of a take, over rows that hold arrays and bytes, is given no update for an unchanged row', () => {
+  const rows: Record<string, unknown> = {}
+  for (let i = 0; i < 30; i++) rows['k' + i] = { v: i, a: [i, [i, 'x']], b: new Uint8Array([i, 255 - i]) }
+  rows.list = [1, [2, new Uint8Array([3])]] // a row that is an array
+  const b = new RefBacking({ rows })
+  const X = backed(b)
+  X.sink({ apply() {} }) // data listens from the first take on
+  b.take()
+  b.set('k0', { v: -1, a: [], b: new Uint8Array(0) }) // told before the making
+  b.set('k1', { v: 50, a: [50], b: new Uint8Array([50]) }) // told after it, but the backing shows it already (B1)
+  const real = (b as any).teller
+  const given: string[] = []
+  let made = false
+  let f: any
+  ;(b as any).teller = {
+    begin: (bytes: Uint8Array) => real.begin(bytes),
+    again: (...a: unknown[]) => real.again(...a),
+    end: () => real.end(),
+    abort: (why: string) => real.abort(why),
+    notice: (...a: unknown[]) => {
+      real.notice(...a)
+      if (made) return
+      made = true
+      f = X.filter(() => true)
+      conform(f[node])
+      // the node's own batches: its keys are row numbers
+      f[node].connect({ wantsOrder: true, origin: null, apply: (bt: any) => given.push(...bt.rows.map((d: any) => d.op)) })
+    },
+  }
+  b.take()
+  ;(b as any).teller = real
+  assert.ok(made)
+  assert.deepStrictEqual(given, []) // its first state held the whole take
+  assert.strictEqual(f.rowCount(), 31)
+  // a later take: only the row it changes
+  b.set('k2', { v: 2, a: [2, [2, 'y']], b: new Uint8Array([2, 253]) })
+  b.take()
+  assert.deepStrictEqual(given, ['update'])
+  assert.deepStrictEqual(f.get('k2')[value].a, [2, [2, 'y']])
+})
+
+// A scalar parent whose value is made again at each read (a to() that
+// returns an object) gives a value of the same content where nothing
+// changed. A view made in the batch with it as a dependency is given no
+// change from it at the commit, so its function does not run again.
+test('a view made inside a batch with a dependency whose value is an object made again at each read does not run its function at the commit when the value did not change (counted)', () => {
+  const s = $({ a: { n: 1 }, b: { n: 2 }, c: { n: 3 } })
+  const t = s.to((o: object) => ({ count: Object.keys(o).length })) // a new object at each read
+  let calls = 0
+  let v: any
+  batch(() => {
+    s.get('a').set('n', 5) // a write above: the view made next keeps a birth
+    v = s.filter((r: KRow) => {
+      calls++
+      return r.n > 0
+    }, t)
+    conform(v[node])
+    calls = 0
+  })
+  assert.strictEqual(calls, 0)
+  assert.strictEqual(v.rowCount(), 3)
+})
+
 // A row may hold any value (clause 11): a cycle, or nesting thousands
 // deep. The commit's compare of such a row with the one a view made in the
 // batch was given goes a bounded depth down and then counts the row as
