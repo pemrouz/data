@@ -81,6 +81,17 @@ test('value: every object and array is frozen as it is made; bytes are a fresh c
   }, TypeError)
 })
 
+test('value: bytes read from a Node Buffer are a plain Uint8Array of their own', () => {
+  // a Buffer's slice() is a view that shares memory with the Buffer
+  const b = Buffer.from(encodeValue({ bin: new Uint8Array([1, 2, 3]) }))
+  const v = dec(b) as any
+  assert.strictEqual(Object.getPrototypeOf(v.bin), Uint8Array.prototype)
+  assert.notStrictEqual(v.bin.buffer, b.buffer)
+  v.bin[0] = 99
+  assert.deepStrictEqual([...b.subarray(b.length - 3)], [1, 2, 3]) // the Buffer is unchanged
+  assert.deepStrictEqual((dec(b) as any).bin, bytes(1, 2, 3))
+})
+
 test('value: a value is read at [at, at + len) and never past it', () => {
   const v = encodeValue({ a: 'text', b: [1, 2] })
   const buf = new Uint8Array(v.length + 6).fill(0x07)

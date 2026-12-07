@@ -320,6 +320,39 @@ test('backed: a sink attached while a take is told waits for its commit (clause 
   assert.deepStrictEqual(applied, [['a']])
 })
 
+test('backed: over a backing of Node Buffers, every row data keeps or hands out has bytes of its own', () => {
+  // A native shell may hand out Node Buffers: their slice() shares memory.
+  const b = new RefBacking({ nodeBuffers: true })
+  const h = backed(b)
+  b.set('a', { x: 1, bin: new Uint8Array([7, 7]) })
+  b.set('z', { x: 2, bin: new Uint8Array([8]) })
+  const { batches } = record(h)
+  const kept: any[] = []
+  h.sink({ apply: (bt: any) => { for (const d of bt.rows) if (d.op !== 'remove') kept.push(d.row) } })
+  // the take that turns listening on: read-again items, each row read from
+  // the backing's one read slot, which the next read overwrites
+  assert.strictEqual(b.take().kind, 'again')
+  assert.deepStrictEqual(new Map(batches[0].map((d) => [d.key, d])), new Map<unknown, Delta>([
+    ['a', { op: 'add', key: 'a', row: { x: 1, bin: new Uint8Array([7, 7]) } }],
+    ['z', { op: 'add', key: 'z', row: { x: 2, bin: new Uint8Array([8]) } }],
+  ]))
+  // a read: write into its bytes, and the backing is unchanged
+  const r = h.a[value]
+  assert.strictEqual(Object.getPrototypeOf(r.bin), Uint8Array.prototype)
+  r.bin[0] = 99
+  assert.deepStrictEqual(h.a[value].bin, new Uint8Array([7, 7]))
+  // a row kept from a take does not change when the backing reuses its take
+  // buffer for the next take
+  b.set('a', { x: 3, bin: new Uint8Array([2, 2, 2]) })
+  b.take()
+  const fromTake = kept[kept.length - 1]
+  assert.deepStrictEqual(fromTake.bin, new Uint8Array([2, 2, 2]))
+  b.set('a', { x: 4, bin: new Uint8Array([9, 9, 9]) })
+  b.take()
+  assert.deepStrictEqual(fromTake.bin, new Uint8Array([2, 2, 2]))
+  assert.deepStrictEqual(h.a[value].bin, new Uint8Array([9, 9, 9]))
+})
+
 // ── broken promises, told by hand ────────────────────────────────────────────
 
 // A backing that keeps the Teller and answers reads from a fixed table.

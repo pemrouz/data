@@ -186,7 +186,11 @@ class Reader {
         const p = this.p
         if (n > this.end - p) this.pastEnd('bytes')
         this.p = p + n
-        return this.u8.slice(p, p + n) // a fresh copy each decode
+        // a fresh copy each decode, into a plain Uint8Array of its own: a
+        // Node Buffer's slice() is a view on the backing's memory
+        const out = new Uint8Array(n)
+        out.set(this.u8.subarray(p, p + n))
+        return out
       }
     }
     throw new ValueError(

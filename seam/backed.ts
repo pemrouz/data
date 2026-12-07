@@ -429,7 +429,11 @@ export class BackedSource<T = unknown> extends DataNode<T> {
     }
     c.live = now
     if (now) {
-      c.rb = r.buf.slice(r.at, r.at + r.len) // the read's buffer is the backing's to reuse
+      // the read's buffer is the backing's to reuse: copy the row into a
+      // plain Uint8Array of its own (a Node Buffer's slice() is a view)
+      const own = new Uint8Array(r.len)
+      own.set(r.buf.subarray(r.at, r.at + r.len))
+      c.rb = own
       c.ra = 0
       c.rl = r.len
       c.op = plen > 0 ? 'update' : 'add'

@@ -45,7 +45,9 @@
 // To catch a reader that keeps bytes too long, the backing reuses its
 // buffers: each read copies the row into one shared read buffer, at an
 // offset that changes, and each take writes into one take buffer, cleared
-// first, that the next take overwrites.
+// first, that the next take overwrites. With { nodeBuffers: true } both
+// are Node Buffers, as a native shell's may be, to catch a reader that
+// copies with slice() (a Buffer's slice shares memory).
 
 import type { RowBacking, RowNumber, RowRead, Teller } from '../seam/backing.ts'
 import { BEFORE, SAME, OUT } from '../seam/backing.ts'
@@ -60,6 +62,10 @@ export interface RefBackingOpts {
   readonly numbering?: Numbering
   // rows there before data binds: written, then taken (no one is told)
   readonly rows?: Readonly<Record<string, unknown>>
+  // hand out Node Buffers (as a native shell may) for the take's bytes and
+  // the read slot, instead of plain Uint8Arrays: a Buffer's slice() is a
+  // view that shares memory, where a Uint8Array's is a copy
+  readonly nodeBuffers?: boolean
 }
 
 // One record of the open window.
@@ -106,14 +112,18 @@ export class RefBacking implements RowBacking {
   private on = false
   private passing = 0
   private telling = false
-  private takeBuf = new Uint8Array(256)
+  private readonly alloc: (n: number) => Uint8Array
+  private takeBuf: Uint8Array
   private takeUsed = 0
-  private readBuf = new Uint8Array(256)
+  private readBuf: Uint8Array
   private readFlip = 0
 
   constructor(opts: RefBackingOpts = {}) {
     const n = opts.numbering ?? 'arrival'
     this.rand = n === 'arrival' ? null : new Rand(n.seed)
+    this.alloc = opts.nodeBuffers === true ? (size) => Buffer.alloc(size) : (size) => new Uint8Array(size)
+    this.takeBuf = this.alloc(256)
+    this.readBuf = this.alloc(256)
     if (opts.rows) {
       for (const k of Object.keys(opts.rows)) this.set(k, opts.rows[k])
       this.take()
@@ -292,7 +302,7 @@ export class RefBacking implements RowBacking {
     if (at + b.length > this.takeBuf.length) {
       let size = this.takeBuf.length * 2
       while (size < at + b.length) size *= 2
-      const next = new Uint8Array(size)
+      const next = this.alloc(size)
       next.set(this.takeBuf.subarray(0, at))
       this.takeBuf = next
     }
@@ -359,7 +369,7 @@ export class RefBacking implements RowBacking {
     const b = this.taken[n]
     if (b == null) return false
     const at = 1 + 2 * (this.readFlip ^= 1)
-    if (at + b.length > this.readBuf.length) this.readBuf = new Uint8Array(2 * (at + b.length))
+    if (at + b.length > this.readBuf.length) this.readBuf = this.alloc(2 * (at + b.length))
     this.readBuf.set(b, at)
     out.num = n as RowNumber
     if (withKey) out.key = this.numKey[n] as string
