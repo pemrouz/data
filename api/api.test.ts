@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { $, value, node, batch, lane, ingest, HOT, versionOf, runtime, Runtime, backed } from './index.ts'
-import { conform } from '../conformance/harness.ts'
+import { conform, conformScalar } from '../conformance/harness.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 
 const same = assert.deepStrictEqual
@@ -663,4 +663,200 @@ test('data 5: a view over a broken backed source is told nothing more from any p
   P.set('z', 1)
   assert.deepStrictEqual(Object.keys(pw[value]), ['t', 'col', 'z'])
   assert.deepStrictEqual(commits, ['t', 'col', 'w', 'z'])
+})
+
+// data 4 (K3): a view made inside an open batch() makes its first state with
+// the batch's writes so far in it (clause 2); the batch's commit, which runs
+// from before the batch, must not give it those writes a second time (clause
+// 3). Each view is made in a batch with writes before and after it, and its
+// own output, from its first state on, is checked for legality and replayed
+// against its state (clause 8). Its read is then checked against the same
+// view made over a source told the same writes in a batch, after that batch
+// and after a commit more. limit() and reverse() follow the order their rows
+// came in, and length(fn) keeps a bucket that empties, so these differ for a
+// view made in the batch: they are checked by their output only.
+type KRow = { n: number }
+const kOdd = (r: KRow) => (r.n % 2 ? 'odd' : 'even')
+const kViews: [string, (h: any, c: any) => any, boolean?][] = [
+  ['sum', (h) => h.sum('n')],
+  ['avg', (h) => h.avg('n')],
+  ['length', (h) => h.length()],
+  ['max', (h) => h.max('n')],
+  ['min', (h) => h.min('n')],
+  ['median', (h) => h.median('n')],
+  ['some', (h) => h.some((r: KRow) => r.n > 6)],
+  ['every', (h) => h.every((r: KRow) => r.n > 1)],
+  ['reduce', (h) => h.reduce((a: number, r: KRow) => a + r.n, 0)],
+  ['reduce, three arguments', (h) => h.reduce((a: number, r: KRow) => a + r.n, (a: number, r: KRow) => a - r.n, 0)],
+  ['to', (h) => h.to((o: object) => Object.keys(o).length)],
+  ['filter', (h) => h.filter((r: KRow) => r.n > 2)],
+  ['filter with a dependency', (h, c) => h.filter((r: KRow) => r.n > 2, c)],
+  ['map', (h) => h.map((r: KRow) => ({ m: r.n * 2 }))],
+  ['az', (h) => h.az('n')],
+  ['za, a window of 2', (h) => h.za('n', 2)],
+  ['za, a reactive window', (h, c) => h.za('n', c.get('k'))],
+  ['gt, a reactive threshold', (h, c) => h.gt('n', c.get('t'))],
+  ['between', (h) => h.between('n', [2, 10])],
+  ['group', (h) => h.group(kOdd)],
+  ['length(fn)', (h) => h.length(kOdd), true], // keeps a bucket that empties
+  ['distinct', (h) => h.distinct((r: KRow) => r.n % 3)],
+  ['keys', (h) => h.keys()],
+  ['values', (h) => h.values()],
+  ['mirror', (h) => h.mirror()],
+  ['tap', (h) => h.tap(() => {})],
+  ['filter, then az over it', (h) => h.filter((r: KRow) => r.n > 2).az('n')],
+  ['map, then sum over it', (h) => h.map((r: KRow) => ({ n: r.n * 2 })).sum('n')],
+  ['az, then limit(2)', (h) => h.az('n').limit(2), true],
+  ['az, then reverse()', (h) => h.az('n').reverse(), true],
+]
+const kShapes: [string, () => any, (h: any, c: any) => void, (h: any, c: any) => void][] = [
+  [
+    'keyed rows',
+    () => $({ a: { n: 1 }, b: { n: 2 }, e: { n: 5 } }),
+    (h, c) => {
+      h.get('a').set('n', 10)
+      h.set('c', { n: 3 })
+      h.get('b').remove()
+      c.set('k', 3)
+      c.set('t', 4)
+    },
+    (h, c) => {
+      h.set('d', { n: 4 })
+      h.get('a').set('n', 11)
+      h.get('c').remove() // a row the view was made with, gone in the end
+      h.set('b', { n: 7 }) // a row gone when the view was made, back in the end
+      c.set('t', 3)
+    },
+  ],
+  [
+    'keyed rows, every write put back after the view is made',
+    () => $({ a: { n: 1 }, b: { n: 2 } }),
+    (h, c) => {
+      h.get('a').set('n', 10)
+      h.get('b').remove()
+      c.set('t', 9)
+    },
+    (h, c) => {
+      h.get('a').set('n', 1)
+      h.set('b', { n: 2 })
+      c.set('t', 2)
+    },
+  ],
+  [
+    // the source's batch nets to nothing: no batch reaches the view at all
+    'keyed rows, one write put back after the view is made',
+    () => $({ a: { n: 1 }, b: { n: 2 } }),
+    (h) => h.get('a').set('n', 10),
+    (h) => h.get('a').set('n', 1),
+  ],
+  [
+    'array rows',
+    () => $([{ n: 1 }, { n: 2 }, { n: 5 }]),
+    (h, c) => {
+      h.insert({ n: 3 })
+      h.get(0).set('n', 10)
+      h.get(1).remove()
+      c.set('k', 1)
+    },
+    (h, c) => {
+      h.insert({ n: 4 }, 0)
+      h.get(0).set('n', 11)
+      c.set('k', 3)
+    },
+  ],
+  ['keyed rows, the view made before any write', () => $({ a: { n: 1 }, b: { n: 2 } }), () => {}, (h) => h.get('a').set('n', 6)],
+]
+
+test('a view made inside an open batch applies that batch once: its first state has the writes made before it, its commit the rest (a plain source)', () => {
+  const plain = (v: any) => JSON.parse(JSON.stringify(v[value] ?? null))
+  const bad: string[] = []
+  for (const [shape, make, before, after] of kShapes)
+    for (const [name, view, byOutputOnly] of kViews) {
+      const h = make()
+      const c = $({ k: 2, t: 2 })
+      let v: any
+      try {
+        batch(() => {
+          before(h, c)
+          v = view(h, c)
+          const n = v[node]
+          if (n.kind === 'scalar') conformScalar(n)
+          else conform(n)
+          after(h, c)
+        })
+        if (byOutputOnly) continue
+        const h2 = make()
+        const c2 = $({ k: 2, t: 2 })
+        batch(() => {
+          before(h2, c2)
+          after(h2, c2)
+        })
+        const w = view(h2, c2)
+        const check = (when: string) => {
+          try {
+            assert.deepStrictEqual(plain(v), plain(w))
+          } catch {
+            bad.push(`${shape}, ${name}${when}: ${JSON.stringify(plain(v))}, not ${JSON.stringify(plain(w))}`)
+          }
+        }
+        check('')
+        for (const x of [h, h2]) Array.isArray(x[value]) ? x.insert({ n: 8 }) : x.set('z', { n: 8 })
+        check(', a commit later')
+      } catch (e: any) {
+        bad.push(`${shape}, ${name}: ${(e.errors?.[0] ?? e).message}`)
+      }
+    }
+  assert.deepStrictEqual(bad, [])
+})
+
+test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
+  const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  const X = backed(b)
+  X.sink({ apply() {} }) // data listens from the first take on
+  b.take()
+  b.set('a', { v: 10 })
+  b.set('c', { v: 30 })
+  // the reference backing tells the take through a teller that makes the
+  // views after the take's first notice
+  const real = (b as any).teller
+  const views: Record<string, any> = {}
+  let made = false
+  ;(b as any).teller = {
+    begin: (bytes: Uint8Array) => real.begin(bytes),
+    again: (...a: unknown[]) => real.again(...a),
+    end: () => real.end(),
+    abort: (why: string) => real.abort(why),
+    notice: (...a: unknown[]) => {
+      real.notice(...a)
+      if (made) return
+      made = true
+      views.sum = X.sum('v')
+      views.length = X.length()
+      views.filter = X.filter((r: any) => r.v > 1)
+      views.az = X.az('v')
+      conformScalar(views.sum[node])
+      conformScalar(views.length[node])
+      conform(views.filter[node])
+      conform(views.az[node])
+    },
+  }
+  b.take()
+  ;(b as any).teller = real
+  assert.ok(made)
+  const read = () => Object.fromEntries(Object.entries(views).map(([k, v]) => [k, JSON.parse(JSON.stringify(v[value]))]))
+  const want = {
+    sum: 42,
+    length: 3,
+    filter: { a: { v: 10 }, b: { v: 2 }, c: { v: 30 } },
+    az: [{ v: 2 }, { v: 10 }, { v: 30 }],
+  }
+  assert.deepStrictEqual(read(), want)
+  b.set('d', { v: 4 })
+  b.take()
+  assert.deepStrictEqual(read(), {
+    sum: 46,
+    length: 4,
+    filter: { ...want.filter, d: { v: 4 } },
+    az: [{ v: 2 }, { v: 4 }, { v: 10 }, { v: 30 }],
+  })
 })

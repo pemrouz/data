@@ -150,6 +150,15 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
     handle.dispose()
     ownerDispose()
   }
+  // data 4 (K3): bound inside an open batch, the value returned is the
+  // arg's as the batch has it so far; a later write in the batch that puts
+  // it back makes no commit of the arg's node, so nothing above would tell
+  // the owner. Read it again at the batch's commit, once its views settle
+  // (a change then is written as the next commit, as from the effect).
+  if (argNode.runtime.midBatch)
+    argNode.runtime.attachWhenSettled(() => {
+      if (!owner.disposed) onChange(current() as T)
+    })
   return current() as T
 }
 

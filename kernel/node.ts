@@ -147,6 +147,75 @@ export function reup(n: DataNode<any>): void {
   for (const x of below) x.ups = upsOf(x.parents)
 }
 
+// data 4 (K3): what a parent gave a node made inside an open batch, when
+// it was made: its rows and order (a collection), or its value (a scalar).
+export interface Birth {
+  readonly node: DataNode<any>
+  readonly rows: Map<RowKey, unknown> | null
+  readonly order: readonly RowKey[] | null
+  readonly value: unknown
+}
+
+const EMPTY_PATH: Path = Object.freeze([])
+
+function birthOf(p: DataNode<any>): Birth {
+  if (p.kind === 'scalar') return { node: p, rows: null, order: null, value: (p as any).value() }
+  const o = p.currentOrder()
+  return { node: p, rows: p.snapshot(), order: o === null ? null : o.slice(), value: undefined }
+}
+
+// A parent's change since a node was made, as one batch, legal from what
+// the parent gave then (clause 8): removes, then adds and updates (a row
+// that is not the same value by Object.is, whole), in the parent's order
+// now; the order's change as diffOrder gives it. null: no change.
+function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any> | null {
+  const p = b.node
+  if (b.rows === null) {
+    const next = (p as any).value()
+    if (Object.is(b.value, next)) return null
+    return { seq, origin, rows: [], order: undefined, scalar: { prev: b.value, next } }
+  }
+  const was = b.rows
+  const now = p.snapshot()
+  const rows: RowDelta<any>[] = []
+  for (const [k, prev] of was) if (!now.has(k)) rows.push({ op: 'remove', key: k, prev })
+  for (const [k, row] of now) {
+    if (!was.has(k)) rows.push({ op: 'add', key: k, row })
+    else {
+      const prev = was.get(k)
+      if (!Object.is(prev, row)) rows.push({ op: 'update', key: k, row, prev, path: EMPTY_PATH })
+    }
+  }
+  let order: OrderDelta[] | undefined
+  const o = p.currentOrder()
+  if (b.order !== null || o !== null) {
+    const d = diffOrder(b.order ?? [], o ?? [])
+    if (d.length > 0) order = d
+  }
+  if (rows.length === 0 && order === undefined) return null
+  return { seq, origin, rows, order, scalar: undefined }
+}
+
+// data 4 (K3): whether a source a node reads from, through any parent, was
+// written in the open batch (it waits in the runtime's dirty list), or is a
+// backed source whose take is open. Walked only for a node made inside an
+// open batch.
+function writtenAbove(parents: readonly DataNode<any>[]): boolean {
+  const seen = new Set<DataNode<any>>()
+  const stack = parents.slice()
+  while (stack.length > 0) {
+    const x = stack.pop() as DataNode<any>
+    if (seen.has(x)) continue
+    seen.add(x)
+    if (x.kind === 'source') {
+      if ((x as { inDirty?: boolean }).inDirty === true || x.runtime.spanOwner === x) return true
+      continue
+    }
+    for (let i = 0; i < x.parents.length; i++) stack.push(x.parents[i])
+  }
+  return false
+}
+
 export abstract class DataNode<Out> {
   readonly id: number
   readonly kind: 'source' | 'operator' | 'scalar'
@@ -177,6 +246,14 @@ export abstract class DataNode<Out> {
   // each, no walk of the graph. Made once, when the node is made (and again
   // when a mirror moves); empty, and shared, for every data 4 node.
   ups: readonly DataNode<any>[] = NO_UPS
+  // data 4 (K3): a node made inside an open batch, after a write to a
+  // source it reads from, makes its first state with that write in it
+  // (clause 2); the batch's commit then tells it the batch from before that
+  // write, which it would apply a second time. So such a node keeps here
+  // what each parent gave when it was made, and at that commit takes each
+  // parent's change since then in place of the parent's batch (rebirth).
+  // null for every other node, and once that commit has come.
+  birth: Birth[] | null = null
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -236,6 +313,35 @@ export abstract class DataNode<Out> {
         const b = backedOf(parents[i])
         if (b !== null) b.nodeCame(this, reads)
       }
+    // data 4 (K3): made inside an open batch after a write above it: what
+    // its parents give now, kept for the batch's commit (rebirth)
+    if (runtime.midBatch && !this.disposed && parents.length > 0 && writtenAbove(parents)) {
+      this.birth = parents.map(birthOf)
+      runtime.bornIn(this)
+    }
+  }
+
+  // data 4 (K3): at the commit of the batch this node was made in, before
+  // it settles (the runtime calls this): each parent's change since the
+  // node was made, in place of the parent's batch, which runs from before
+  // the batch and so holds the writes the node's first state already has.
+  // A parent that changed nothing since gives nothing; false when none did.
+  rebirth(seq: number, origin: OriginToken): boolean {
+    const birth = this.birth as Birth[]
+    this.birth = null
+    this.clearInputs()
+    let changed = false
+    for (let i = 0; i < birth.length; i++) {
+      const b = birth[i]
+      // a mirror that moved since: its control source's change moves it
+      if (!this.parents.includes(b.node)) continue
+      const d = sinceBirth(b, seq, origin)
+      if (d !== null) {
+        this.ingest(b.node, d)
+        changed = true
+      }
+    }
+    return changed
   }
 
   // Accumulate one parent's batch for this commit (runtime calls this).
@@ -355,6 +461,7 @@ export abstract class DataNode<Out> {
       }
     }
     this.children.length = 0
+    this.birth = null
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations
     this.effects.length = 0
     this.scope?.delete(this)
@@ -384,11 +491,13 @@ export function cutOff(src: DataNode<any>): void {
         stack.push(c)
       }
   }
-  for (const n of over)
+  for (const n of over) {
+    n.birth = null // told nothing more: not even the commit it was made in
     for (const p of n.parents) {
       const i = p.children.indexOf(n)
       if (i >= 0) p.children.splice(i, 1)
     }
+  }
 }
 
 // Clause-7 wrapper for every public snapshot-then-connect site (api sink()/
