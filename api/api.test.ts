@@ -2411,6 +2411,45 @@ test('data 5: rowOf with a Symbol or a BigInt key (keys the types refuse, but Ja
   assert.strictEqual(fresh[node].order, null)
 })
 
+test('data 5: rowOf reads a raw array-born node as a source, turns a view\'s number key into text (an object-born view, a view of a backed source), and probes only whole numbers as an array-born source\'s keys', () => {
+  // A raw SourceNode goes through the source's key handling, never a view's
+  // number fallback: '', ' 1', '1e0', '0x1' and '-0' are no keys of an
+  // array-born source (get() gives undefined), though Number() reads them
+  // as 0 or 1.
+  const arr = $([{ v: 0 }, { v: 1 }, { v: 2 }])
+  for (const k of ['', ' 1', '1e0', '0x1', '-0', '1 ', '+1']) {
+    assert.strictEqual(rowOf(arr[node], k), undefined, `raw array-born node, key ${JSON.stringify(k)}`)
+    assert.strictEqual(rowOf(arr[node], k), arr.get(k)[value], `as get() reads it, key ${JSON.stringify(k)}`)
+  }
+  for (const k of [1, '1', '01']) same(rowOf(arr[node], k), { v: 1 })
+  // A view's key is made text before it is read: a number reads a row keyed
+  // by its text on an object-born view and on a view of a backed source.
+  const obj = $({ '7': { v: 7 }, a: { v: 1 } } as Record<string, { v: number }>)
+  const ov = obj.filter((r: { v: number }) => r.v > 0)
+  same(rowOf(ov, 7), { v: 7 })
+  assert.strictEqual(rowOf(ov, 7), ov.get(7)[value])
+  assert.strictEqual(rowOf(ov, 7), obj.get('7')[value]) // the row itself
+  const b = new RefBacking({ rows: { '1': { v: 1 }, a: { v: 2 } } })
+  const bk = backed(b, { runtime: new Runtime() })
+  b.take()
+  const bv = bk.filter((r: any) => r.v > 0)
+  same(rowOf(bv, 1), { v: 1 })
+  assert.strictEqual(rowOf(bv, 1), bv.get(1)[value])
+  same(rowOf(bk, 1), { v: 1 })
+  // An array-born source probes a number as its key only when it is a whole
+  // number: any other is its text, as get() reads it, and set() can store
+  // such text keys.
+  const arr2 = $([{ v: 0 }, { v: 1 }])
+  arr2.set('-1', { v: -1 })
+  arr2.set('1.5', { v: 1.5 })
+  arr2.set('NaN', { v: 'nan' })
+  arr2.set('4294967296', { v: 'big' })
+  for (const [k, want] of [[-1, { v: -1 }], [1.5, { v: 1.5 }], [NaN, { v: 'nan' }], [2 ** 32, { v: 'big' }]] as const) {
+    same(rowOf(arr2, k), want)
+    assert.strictEqual(rowOf(arr2, k), arr2.get(k)[value], `array-born, key ${String(k)}`)
+  }
+})
+
 test('data 5: rowOf over a filter view, and over every collection view, gives what get(k)[value] gives, outside a batch and inside one', () => {
   type V = { v: number; g: string }
   const arr = $([{ v: 1, g: 'x' }, { v: 2, g: 'y' }, { v: 3, g: 'x' }, { v: 4, g: 'y' }] as V[])
