@@ -995,3 +995,50 @@ test('runtime: openBatch refuses inside batch() and inside an effect; closeBatch
   rt.closeBatch()
   assert.strictEqual(rt.midBatch, false)
 })
+
+// ── a settle that throws inside a commit ─────────────────────────────────────
+
+test('runtime: a settle that throws inside a commit does not break later commits, of this source or another', () => {
+  // A map fn that throws once. Before the fix the commit that threw stayed in
+  // the runtime (its agenda, its emitted batches, the map's input), so every
+  // later commit of every source met it again and threw the same error.
+  const rt = new Runtime()
+  const src = new SourceNode<{ v: number }>(rt, { a: { v: 1 }, c: { v: 5 } })
+  let throwOnce = true
+  const m = map(src, (r) => {
+    if (r.v === 2 && throwOnce) {
+      throwOnce = false
+      throw new Error('map fn threw')
+    }
+    return r.v * 10
+  })
+  const mapSeen: string[] = []
+  m.connect({ wantsOrder: false, origin: null, apply: (b) => mapSeen.push(b.rows.map((d) => `${d.op}:${String(d.key)}=${String(d.row)}`).join(',')) })
+  const srcSeen: number[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => srcSeen.push(b.rows.length) })
+  const other = new SourceNode<number>(rt, { x: 1 })
+  const otherSeen: string[] = []
+  other.connect({ wantsOrder: false, origin: null, apply: (b) => otherSeen.push(b.rows.map((d) => `${d.op}:${String(d.key)}=${String(d.row)}`).join(',')) })
+
+  assert.throws(() => src.write('a', ['v'], 2), /map fn threw/)
+  assert.strictEqual(rt.midBatch, false)
+  // another source commits, and only its own batch reaches its sinks
+  other.write('x', [], 2)
+  same(otherSeen, ['update:x=2'])
+  same(mapSeen, [])
+  same(srcSeen, [])
+  // the same source commits again; the map was left as it was before the throw
+  src.write('a', ['v'], 3)
+  same(mapSeen, ['update:a=30'])
+  same(srcSeen, [1])
+  same(m.snapshot().get('a'), 30)
+  src.write('c', ['v'], 6)
+  same(mapSeen, ['update:a=30', 'update:c=60'])
+  // and a batch() still commits as one
+  rt.batch(() => {
+    other.write('x', [], 3)
+    src.write('c', ['v'], 7)
+  })
+  same(otherSeen, ['update:x=2', 'update:x=3'])
+  same(mapSeen, ['update:a=30', 'update:c=60', 'update:c=70'])
+})

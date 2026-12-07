@@ -225,7 +225,12 @@ export class Runtime {
           }
           continue
         }
-        this.commitOnce(errors)
+        try {
+          this.commitOnce(errors)
+        } catch (e) {
+          this.dropCommit()
+          throw e
+        }
       }
       // A write-free queued batch can leave deferred attaches with nothing
       // left to commit — run them against the settled end-of-flush state.
@@ -242,6 +247,30 @@ export class Runtime {
   private _emitB: CommitBatch<any>[] = []
   private _agenda: DataNode<any>[] = []
   private _fx: EffectEntry<any>[] = []
+
+  // A settle (or a node's ingest) threw inside commitOnce. Without this the
+  // scratch above, the nodes' inputs and the dirty list kept the commit
+  // that threw, and every later commit, of any source, met it again and
+  // threw too. Clear what the commit left, so the next commit starts clean;
+  // the error still goes to the caller. Nothing is rolled back: the views
+  // of the commit that threw may be left part-settled (a node that settled
+  // before the throw holds the change, one after it does not), and a dirty
+  // source that had not settled yet keeps its pending changes for its next
+  // commit. The write queue and deferred attaches are left as they are.
+  private dropCommit(): void {
+    const dirty = this.dirty
+    for (let i = 0; i < dirty.length; i++) dirty[i].inDirty = false
+    dirty.length = 0
+    const agenda = this._agenda
+    for (let i = 0; i < agenda.length; i++) {
+      agenda[i].clearInputs()
+      agenda[i].settledSeq = 0
+    }
+    agenda.length = 0
+    this._emitN.length = 0
+    this._emitB.length = 0
+    this._fx.length = 0
+  }
 
   private commitOnce(errors: unknown[]): void {
     const seq = ++this.seq
