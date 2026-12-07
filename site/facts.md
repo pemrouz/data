@@ -51,7 +51,7 @@ Notes: `between(col, [lo, hi])` takes REACTIVE bounds (a value handle works); `z
 `length(fn)` = counts per bucket; `median/percentile/quantile` are R-type-7; `intersect/union/except` never dedup.
 52 reserved names on a handle (the 33 + verbs + a few throwing placeholders like `page`, `join`).
 
-## The contract — contract/SCHEDULE.md, SCHEDULE_VERSION 5, eleven clauses
+## The contract — contract/SCHEDULE.md, SCHEDULE_VERSION 6, eleven clauses
  1 Apply phase — every write routes through the runtime's commit
  2 Read-your-writes — source reads see post-write values inside the batch
  3 Flush phase — consolidated batches settle height-ordered at batch close
@@ -63,7 +63,7 @@ Notes: `between(col, [lo, hi])` takes REACTIVE bounds (a value handle works); `z
  9 Coalescing — opt-in `coalesce('microtask' | 'frame')`, sugar not semantics
 10 The deep-path law — replication of nested writes: pathCopy / pathDelete (SCHEDULE_VERSION 2, fero W3)
 11 The value-domain portability table — which JS values cross the wire intact (SCHEDULE_VERSION 3, W15)
-Each clause is pinned by conformance/schedule.test.ts — 18 tests (1 version assert + 17 clause tests) — and the
+Each clause is pinned by conformance/schedule.test.ts — 21 tests (1 version assert + 20 clause tests) — and the
 SAME file runs in fero's CI against data HEAD ("the contract ride"). `conform(node)` = a legality checker + a
 replay sink that re-folds every commit and asserts the fold equals the view. Whole suite: 330+ tests, 4 type
 programs, 4 perf gates. (The suite has been run in a browser through node:test/node:assert shims: 18/18.)

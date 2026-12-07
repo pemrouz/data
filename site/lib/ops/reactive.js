@@ -138,6 +138,12 @@ export function bindParam   (owner               , arg         , onChange       
       `data: reactive arg (node #${argNode.id}) belongs to a different runtime than the operator it parameterizes`,
     )
   const current = ra.current
+  // A view cut off as it is made (made over a held view: DataNode's
+  // constructor) is told nothing, ever: it takes its argument's value now,
+  // for its first state, and links to nothing. Subscribed, it would settle
+  // at the argument's next change and tell its sinks, though its reads give
+  // its making state; and the argument would keep it alive.
+  if (owner.held) return current()     
   // data 4 (K3): the owner reads the argument's new value inside a batch
   // (clause 2), so a node made over it after a write to the argument's
   // source must keep its birth: writtenAbove walks these (kernel/node.ts)
@@ -209,9 +215,12 @@ function lastParam(batch                  , fallback         )          {
 
 // Adopt the hidden param source as a real second parent (between's shape).
 // paramSrc.height is 0, so the operator's height stays topologically valid.
+// A node cut off as it was made (over a held view: DataNode's constructor)
+// keeps it as a parent, as a cut-off view keeps its parents, but is not its
+// child: it is told nothing (cutBelow).
 function adoptParam(node               , paramSrc                 )       {
   ;(node.parents                   ).push(paramSrc)
-  paramSrc.children.push(node)
+  if (!node.held) paramSrc.children.push(node)
 }
 
 // Per-batch consolidation for membership re-selects (the delta.ts merge

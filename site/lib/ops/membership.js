@@ -114,12 +114,6 @@ export class MembershipView {
     return out
   }
 
-  // Whether key was a member at the owner's last commit, given whether its
-  // host had it then.
-  hasThen(key        , hostHas                          )          {
-    return this.exclude ? !this.set.has(key) && hostHas(key) : this.set.has(key)
-  }
-
   // Visit every member KEY (rows are the owner's business). Exclude mode
   // walks the host; include mode walks the set. Do not mutate inside fn.
   eachKey(fn                       )       {

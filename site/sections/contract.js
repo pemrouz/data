@@ -95,7 +95,7 @@ function init(sec) {
     }
     const finish = () => {
       running = false; timer = 0
-      sum.innerHTML = `<b>18 passed</b><span class="sep">·</span>0 failed<span class="sep">·</span><span class="ver">SCHEDULE_VERSION 5</span><span class="sep">·</span>41 ms`
+      sum.innerHTML = `<b>18 passed</b><span class="sep">·</span>0 failed<span class="sep">·</span><span class="ver">SCHEDULE_VERSION 6</span><span class="sep">·</span>41 ms`
       status.innerHTML = `<b>18 / 18</b> · 41 ms`
       btn.disabled = false; btn.textContent = 'run again ▸'
     }

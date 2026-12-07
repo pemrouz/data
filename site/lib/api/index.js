@@ -569,8 +569,11 @@ function operatorCall(state             , prop        , def     )               
       if (hit !== undefined) {
         // A disposed node is detached and frozen forever — handing it
         // back would silently return stale reads (the pivot-v3
-        // dispose-then-rerequest footgun). Evict lazily and mint fresh.
-        if (((hit       )[node]                 ).disposed) state.dedup.delete(key)
+        // dispose-then-rerequest footgun). So is one cut off below a
+        // disposed node (held): it keeps the state, and the arguments, of
+        // its last commit, where a view made now takes its arguments now.
+        // Evict lazily and mint fresh.
+        if (((hit       )[node]                 ).held) state.dedup.delete(key)
         else return hit
       }
     }

@@ -91,6 +91,12 @@ export class Runtime {
     }
   }
 
+  // Inside lastReads: whether a batch given in the commit whose settle runs
+  // is undone (false: batchHere gives null for every node).
+  get undoingNow()          {
+    return this.undoing
+  }
+
   // Inside lastReads: the batch n gave in the commit whose settle runs, to
   // be undone; null when it gave none (or none is to be undone).
   batchHere(n               )                          {
@@ -845,7 +851,7 @@ export class Runtime {
     this.viewFailures++
     errors.push(
       new Error(
-        `data: ${n.opName} view threw during a commit and is stopped (disposed) — the other views and effects still updated`,
+        `data: ${n.opName} view threw during a commit and is stopped (disposed) — the other views and effects still updated; the views whose rows come from it are cut off with it`,
         { cause: e },
       ),
     )

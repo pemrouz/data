@@ -21,7 +21,8 @@ import { sum } from '../ops/aggregate.js'
 import { az } from '../ops/ordered.js'
 import { intersect } from '../ops/setops.js'
 import { SCHEDULE_VERSION } from '../contract/index.js'
-import { handleFor } from '../api/index.js'
+import { $, handleFor, node, value } from '../api/index.js'
+import { scope, runInScope } from '../kernel/scope.js'
                                                        
 import { ingest, fromAsync, InMemoryBacking } from '../seam/index.js'
 
@@ -38,7 +39,7 @@ function capture   (node     , origin                = null)                   {
 
 //! SCHEDULE_VERSION — the constant this suite executes; a clause change without a bump fails here.
 test('SCHEDULE_VERSION is exported at runtime and matches this suite', () => {
-  same(SCHEDULE_VERSION, 5) // v2: clause 10 deep-path law (W3); v3: clause 11 value domain (W15); v4: clause 7 mid-batch attach; v5: clause 4 isolates operators, clause 5's cap leaves nothing behind
+  same(SCHEDULE_VERSION, 6) // v2: clause 10 deep-path law (W3); v3: clause 11 value domain (W15); v4: clause 7 mid-batch attach; v5: clause 4 isolates operators, clause 5's cap leaves nothing behind; v6: a view whose rows come from a disposed or stopped view is cut off
 })
 
 //! Clause 1 — a bare write is a SYNCHRONOUS batch of one; central Object.is no-op drop.
@@ -76,6 +77,29 @@ test('clause 2: mid-batch reads see all writes so far; no effect fires until bat
   })
   same(srcBatches.length, 1) // one consolidated commit at close
   same(bigBatches.length, 1)
+})
+
+//! Clause 2b (SCHEDULE_VERSION 6) — a disposed view, and a view cut off with it (clause 4),
+//! gives its last state, inside a batch too. Pre-v6 a read inside the batch recomputed it with
+//! the batch's writes, rows the view would never be told, and gave them up again at the close.
+test('clause 2b: a disposed view, and a view cut off with it, gives its last state inside a batch too', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const P = S.filter((r     ) => r.n > 0)
+  const C = P.map((r     ) => ({ m: r.n })) // its rows come from P
+  const Z = P.az((x     , y     ) => x.n - y.n) // reads its rows through P
+  const last = { a: { m: 1 }, b: { m: 5 } }
+  rt.batch(() => {
+    S.set('c', { n: 3 })
+    same(C[value], { ...last, c: { m: 3 } }) // live: it reflects the write so far (2b)
+    P.dispose()
+    same(P[value], { a: { n: 1 }, b: { n: 5 } }) // disposed: its last state
+    same(C[value], last) // cut off with it: its last state
+    same(Z[value], [{ n: 1 }, { n: 5 }])
+    same(S[value], { a: { n: 1 }, b: { n: 5 }, c: { n: 3 } }) // the source reads its writes (2a)
+  })
+  same(C[value], last)
+  same(Z[value], [{ n: 1 }, { n: 5 }])
 })
 
 //! Clause 3 — topological flush: exactly-once per node per commit; no sink sees a half-applied graph.
@@ -135,7 +159,8 @@ test('clause 4: a throwing effect or operator never starves siblings or later co
   same(src.snapshot().get('a'), { n: 3 }) // and the write itself committed
 
   // Operators. A row operator (filter/map) leaves the row its function throws on OUT of its
-  // view; any other operator that throws is stopped (disposed). Nothing else is touched.
+  // view; any other operator that throws is stopped (disposed), and the views whose rows come
+  // from it are cut off with it (none here: see the next test). Nothing else is touched.
   const rt2 = new Runtime()
   const cats = new SourceNode     (rt2, { luna: { n: 1 } })
   const got = capture     (cats)
@@ -152,7 +177,7 @@ test('clause 4: a throwing effect or operator never starves siblings or later co
   ok(err instanceof AggregateError)
   same(err.message, 'data: 2 view(s) failed during commit')
   same(err.errors.map((e       ) => e.message).sort(), [
-    'data: az view threw during a commit and is stopped (disposed) — the other views and effects still updated',
+    'data: az view threw during a commit and is stopped (disposed) — the other views and effects still updated; the views whose rows come from it are cut off with it',
     'data: filter threw on row "mochi" — left out of that view until the row changes',
   ])
   ok(err.errors.every((e       ) => e.cause instanceof TypeError)) // the original throw rides as cause
@@ -174,6 +199,106 @@ test('clause 4: a throwing effect or operator never starves siblings or later co
   cats.write('mochi', [], { n: 5 }) // the left-out row comes back when it changes
   ok(big.hasRow('mochi'))
   same(tally.value(), 8)
+})
+
+//! Clause 4 (SCHEDULE_VERSION 6) — a view whose rows come from a disposed or stopped view
+//! (through views too; a union's any operand, an intersect's or an except's first; not a
+//! mirror) is cut off with it: it keeps its last state, settles in no later commit (nor in
+//! the one in flight), calls no function again, and tells its effects nothing more. Pre-v6
+//! such a view stayed linked to its other parents (a filter's dependency) and, at their next
+//! change, called its function on the stopped view's stale rows and told its effects so.
+test('clause 4: a view whose rows come from a disposed or stopped view is cut off with it: last state kept, never settled again, no function called, its effects told nothing', () => {
+  const rt = new Runtime()
+  const tell = (h     ) => {
+    const out           = []
+    h.sink({ apply: (b     ) => void out.push(...b.rows.map((d     ) => `${d.op}:${d.key}`)) })
+    return out
+  }
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  let calls = 0
+  const count = (r     ) => (calls++, r.n > (D.t       )[value])
+
+  // stopped: a sort whose comparator throws, a filter with a dependency below it, and the
+  // dependency moves in the very commit that stops the sort
+  const Z = S.az((x     , y     ) => {
+    if (x.n === 99 || y.n === 99) throw new Error('no 99')
+    return x.n - y.n
+  })
+  const C = Z.filter(count, D)
+  const below = C.map((r     ) => ({ m: r.n })) // through views too
+  conform(C[node])
+  const toldC = tell(C)
+  const toldBelow = tell(below)
+  const lastC = C[value]
+  const was = calls
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        S.set('c', { n: 99 })
+        D.set('t', 1)
+      }),
+    (e     ) =>
+      e instanceof AggregateError &&
+      e.errors.length === 1 &&
+      e.errors[0].message.startsWith('data: az view threw during a commit and is stopped (disposed) — '),
+  )
+  ok(Z[node].disposed)
+  same(calls, was) // not settled in the stopping commit: its function is not called there
+  same([toldC, toldBelow], [[], []]) // and its effects are told nothing
+  D.set('t', 3) // a later move of the dependency
+  S.set('d', { n: 2 })
+  same(calls, was) // nor in any later commit
+  same([toldC, toldBelow], [[], []])
+  same(C[value], lastC) // it keeps its last state
+  same(below[value], { a: { m: 1 }, b: { m: 5 } })
+  same([C[node].held, below[node].held], [true, true])
+
+  // disposed by its owner, and by its scope's end: the same
+  const P = S.filter((r     ) => r.n > 0)
+  const byOwner = P.filter(count, D)
+  const toldOwner = tell(byOwner)
+  const sc = scope()
+  const Q = runInScope(sc, () => S.filter((r     ) => r.n > 0))
+  const byScope = Q.filter(count, D) // made outside the scope
+  const toldScope = tell(byScope)
+  const lastOwner = byOwner[value]
+  const lastScope = byScope[value]
+  P.dispose()
+  sc.dispose()
+  const was2 = calls
+  D.set('t', 6)
+  same(calls, was2)
+  same([toldOwner, toldScope], [[], []])
+  same([byOwner[value], byScope[value]], [lastOwner, lastScope])
+
+  // set operators: a union with any operand disposed is cut off; an except or an intersect
+  // only with its first, its other operands read at their last state, as a dependency is
+  const X = S.filter((r     ) => r.n > 1)
+  const Y = S.filter((r     ) => r.n > 1)
+  const W = S.filter((r     ) => r.n > 1)
+  const U = S.union(X)
+  const E = S.except(Y)
+  const I = W.intersect(S)
+  const toldU = tell(U)
+  const toldE = tell(E)
+  const toldI = tell(I)
+  X.dispose()
+  Y.dispose()
+  W.dispose()
+  S.set('e', { n: 7 })
+  same(toldU, [])
+  same(toldI, [])
+  same(toldE, ['add:e']) // not cut off: it follows S; Y, disposed, excludes nothing more
+  same([U[node].held, I[node].held, E[node].held], [true, true, false])
+
+  // a mirror is not cut off (it can be moved): it reads the last state until it is moved
+  const F = S.filter((r     ) => r.n < 3)
+  const M = F.mirror()
+  F.dispose()
+  ok(!M[node].held)
+  M.set(S.filter((r     ) => r.n > 6))
+  same(M[value], { c: { n: 99 }, e: { n: 7 } })
 })
 
 //! Clause 5 — re-entrancy: a write inside an effect queues as the NEXT commit, FIFO; cycles hit the cap.
@@ -346,6 +471,46 @@ test('clause 7: sink()/connect() attached INSIDE batch() — init is the settled
   same(recs3.length, 0)
   src.write('e', ['n'], 6)
   same(recs3.length, 0)
+})
+
+//! Clause 7 (SCHEDULE_VERSION 6) — an attach on a disposed view, or on one cut off with it
+//! (clause 4), gets that view's last state as its first state, inside a batch too, and is
+//! told nothing after it. Pre-v6 such a view went on following its other parents (a filter's
+//! dependency; a view reading its rows through a disposed order to the live source), so an
+//! attach got rows from after the dispose, and later changes too.
+test('clause 7: an attach on a disposed or cut-off view gets its last state as its first state, in a batch too, and nothing after', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  const P = S.filter((r     ) => r.n > 0)
+  const C = P.filter((r     ) => r.n > (D.t       )[value], D)
+  const Z = S.az((x     , y     ) => x.n - y.n)
+  const T = Z.tap(() => {}) // reads its rows through Z
+  const first                          = {}
+  const told           = []
+  const attach = (name        , h     ) =>
+    h.sink({
+      init: (snap                       , order                     ) =>
+        void (first[name] = { rows: Object.fromEntries(snap       ), order: order ? [...order] : null }),
+      apply: () => void told.push(name),
+    })
+  const last = { rows: { a: { n: 1 }, b: { n: 5 } }, order: null }
+  rt.batch(() => {
+    S.get('a').set('n', 2)
+    D.set('t', 1)
+    attach('C in a batch', C) // deferred to the commit (clause 7, SCHEDULE_VERSION 4)
+    attach('T in a batch', T)
+    P.dispose()
+    Z.dispose()
+  })
+  same(first['C in a batch'], last)
+  same(first['T in a batch'], { rows: last.rows, order: ['a', 'b'] })
+  D.set('t', 4)
+  attach('C after', C)
+  same(first['C after'], last)
+  S.get('b').set('n', 6)
+  D.set('t', 0)
+  same(told, [])
 })
 
 //! Clause 8 — emission legality: consolidation ≤1 delta/key; net-zero flips annihilate to NOTHING.

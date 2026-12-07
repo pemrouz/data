@@ -144,6 +144,15 @@ export class SetOpNode    extends DataNode    {
     return this.parents.includes(p)
   }
 
+  // cut off with a disposed operand whose rows it gives (DataNode.cutWith):
+  // a union's any operand; an intersect's or an except's first, whose rows
+  // are the only ones it gives (its other operands, disposed, are read at
+  // their last state, as a dependency is). It reads opName, not variant:
+  // DataNode's constructor asks it before this constructor sets variant.
+  cutWith(p               )          {
+    return this.opName === 'union' ? this.parents.includes(p) : this.parents[0] === p
+  }
+
   constructor(runtime         , variant            , primary             , others                        ) {
     // Operands validate + dedup BEFORE attach (validatedOperands throws on a
     // non-view operand without touching any parent's children — see its
@@ -204,7 +213,8 @@ export class SetOpNode    extends DataNode    {
 
   // as exposed(), then (DataNode.lastRow)
   lastRow(key        )          {
-    if (!this.view.hasThen(key, (k) => parentRowThen(this, 0, k) !== NONE)) return NONE
+    // a member then (a key its host lacked then reads NONE from it below)
+    if (!this.view.hasSansHost(key)) return NONE
     if (this.variant !== 'union') return parentRowThen(this, 0, key)
     for (let i = 0; i < this.parents.length; i++) {
       const r = parentRowThen(this, i, key)

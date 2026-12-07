@@ -5,7 +5,7 @@
 // shift/hole bookkeeping (those concepts no longer exist).
 
                                                                                       
-import { DataNode, isBackingFault } from '../kernel/node.js'
+import { DataNode, NONE, isBackingFault } from '../kernel/node.js'
 import { textKeyed } from '../kernel/textkeys.js'
                                                    
 import { defineOperator } from './registry.js'
@@ -67,6 +67,16 @@ export class FilterNode    extends DataNode    {
   rowAt(key        )                {
     if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
+  }
+
+  // Its row at its last commit (DataNode.lastRow), in one lookup: read
+  // only inside Runtime.lastReads, where it never pulls, so its own rows
+  // are that state (a batch it gave in the commit in flight is undone
+  // around this read: kernel/node.ts rowThen).
+  lastRow(key        )          {
+    const v = this.view
+    const r = v.get(key)
+    return r !== undefined || v.has(key) ? r : NONE
   }
 
   settle(seq        , origin             )                        {

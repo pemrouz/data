@@ -1307,9 +1307,22 @@ export class MirrorNode    extends DataNode    {
   }
 }
 
-// A mirror with no rows turned ordered or unordered (MirrorNode.settleRepoint):
-// every mirror whose order is its own (a mirror of it, of a tap of it, and so
-// on: DataNode.keepsOrderOf) holds no rows either, and turns with it.
+// A mirror with no rows turned ordered or unordered (MirrorNode.settleRepoint,
+// or rebirth): it held no rows at its last commit either (a move between two
+// views that differ in their rows or their order gives a batch). Every mirror
+// whose order is its own (a mirror of it, of a tap of it, and so on:
+// DataNode.keepsOrderOf) holds the rows it held, none, and turns with it,
+// with one exception: a mirror that still holds rows. It holds what its
+// parent gave at its last commit, so such a one does not hold its parent's
+// rows yet: it was moved to it in this commit (its control source was
+// written: it waits on this commit's agenda, above its new parent), or made
+// in the batch over it with a birth that holds those rows (it waits there
+// too). Its own settle turns it: a move's diff, or its change since its
+// birth, removes those rows, and the order turns with the parent's
+// (settleRepoint, settle). Its batch reaches the mirrors below it, which
+// turn in their own settle, so the walk does not go below it. Turned here,
+// its order would be emptied under rows it still holds: its batch would
+// then remove them with no order step, or insert a key its order holds.
 function orderTurned(n                 )       {
   const ordered = n.order !== null
   const seen = new Set               ([n])
@@ -1319,7 +1332,10 @@ function orderTurned(n                 )       {
     for (const c of x.children)
       if (!seen.has(c) && c.keepsOrderOf(x)) {
         seen.add(c)
-        if (c instanceof MirrorNode) c.order = ordered ? [] : null
+        if (c instanceof MirrorNode) {
+          if (c.view.size > 0) continue
+          c.order = ordered ? [] : null
+        }
         stack.push(c)
       }
   }

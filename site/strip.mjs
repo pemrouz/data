@@ -37,7 +37,7 @@ const INJECT_FILES = INJECT_ONLY ? argv.slice(1).map(f => resolve(process.cwd(),
 const ENTRIES = [
   'api/index.ts',                  // the engine (fero's one entry)
   'conformance/harness.ts',        // conform() — legality + replay, type-only imports
-  'conformance/schedule.test.ts',  // the 18 SCHEDULE proofs (node:test/assert → shim)
+  'conformance/schedule.test.ts',  // the 21 SCHEDULE proofs (node:test/assert → shim)
   'devtools/index.ts',             // pure devtools: inspect/graph/trace/profile/cascades
   'devtools/dom.ts',
   'devtools/panel/index.ts',       // mountPanel — NEVER devtools/entry.ts (auto-docks, mutates $)

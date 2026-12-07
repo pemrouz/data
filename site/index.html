@@ -101,7 +101,7 @@
         <a class="cta-link" href="#start">quickstart ↓</a>
         <a class="cta-link" href="https://github.com/pemrouz/data">github →</a>
       </div>
-      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 5 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
+      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 6 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
     </div>
 
     <!-- b · the claim with a live figure — REAL: the figure is $(trades) on the page's one
@@ -178,7 +178,7 @@
         <a class="cta-link" href="#start">quickstart ↓</a>
         <a class="cta-link" href="https://github.com/pemrouz/data">github →</a>
       </div>
-      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 5 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
+      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 6 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
     </div>
 
   </div>
@@ -335,7 +335,7 @@
         <span class="race-title">follow one write · trades.t3.qty.update(v) · four sinks</span>
         <div class="race-ctrl">
           <span class="ctrl fw-seq">seq <b id="race-seq-c">—</b></span>
-          <span class="ctrl fw-dimctl">SCHEDULE_VERSION 5 · SCHEMA_VERSION 3</span>
+          <span class="ctrl fw-dimctl">SCHEDULE_VERSION 6 · SCHEMA_VERSION 3</span>
           <button id="race-tour-c" type="button" title="play a scripted drag through both thresholds">▶ play the crossings</button>
         </div>
       </div>
@@ -1048,18 +1048,18 @@ batch(() =&gt; {
       <div class="sec-head"><span class="sec-no" data-literal>05</span><h2>The contract</h2></div>
       <p class="lead-para">
         Everything runs under an executable timing contract — <code>SCHEDULE.md</code>,
-        <code>SCHEDULE_VERSION 5</code>: eleven numbered clauses, each pinned by a test, and
+        <code>SCHEDULE_VERSION 6</code>: eleven numbered clauses, each pinned by a test, and
         the same test file runs in the consumer's CI against data HEAD.
       </p>
 
       <ol class="clauses" id="clauses-a">
         <li class="clause" data-clause="1"><span class="clause-no">01</span><span class="clause-body"><b class="clause-title">Apply phase</b> <span class="clause-gist">every write routes through the runtime's commit</span></span><span class="clause-n">1 test</span><span class="clause-ok">✓</span></li>
-        <li class="clause" data-clause="2"><span class="clause-no">02</span><span class="clause-body"><b class="clause-title">Read-your-writes</b> <span class="clause-gist">source reads see post-write values inside the batch</span></span><span class="clause-n">1 test</span><span class="clause-ok">✓</span></li>
+        <li class="clause" data-clause="2"><span class="clause-no">02</span><span class="clause-body"><b class="clause-title">Read-your-writes</b> <span class="clause-gist">source reads see post-write values inside the batch</span></span><span class="clause-n">2 tests</span><span class="clause-ok">✓</span></li>
         <li class="clause" data-clause="3"><span class="clause-no">03</span><span class="clause-body"><b class="clause-title">Flush phase</b> <span class="clause-gist">consolidated batches settle height-ordered at batch close</span></span><span class="clause-n">1 test</span><span class="clause-ok">✓</span></li>
-        <li class="clause" data-clause="4"><span class="clause-no">04</span><span class="clause-body"><b class="clause-title">Effects last, isolated</b> <span class="clause-gist">effect sinks run after settle; a throwing sink can't corrupt state (<code>AggregateError</code>)</span></span><span class="clause-n">1 test</span><span class="clause-ok">✓</span></li>
+        <li class="clause" data-clause="4"><span class="clause-no">04</span><span class="clause-body"><b class="clause-title">Effects last, isolated</b> <span class="clause-gist">effect sinks run after settle; a throwing sink can't corrupt state (<code>AggregateError</code>)</span></span><span class="clause-n">2 tests</span><span class="clause-ok">✓</span></li>
         <li class="clause" data-clause="5"><span class="clause-no">05</span><span class="clause-body"><b class="clause-title">Re-entrancy</b> <span class="clause-gist">a write inside an effect queues as the <em>next</em> commit</span></span><span class="clause-n">2 tests</span><span class="clause-ok">✓</span></li>
         <li class="clause" data-clause="6"><span class="clause-no">06</span><span class="clause-body"><b class="clause-title">Origin tokens</b> <span class="clause-gist">every batch carries its origin; replicas suppress their own echo</span></span><span class="clause-n">1 test</span><span class="clause-ok">✓</span></li>
-        <li class="clause" data-clause="7"><span class="clause-no">07</span><span class="clause-body"><b class="clause-title">Snapshot-then-deltas</b> <span class="clause-gist">a sink attached between commits gets <code>init(snapshot)</code> then only deltas (a mid-batch attach defers to the commit)</span></span><span class="clause-n">2 tests</span><span class="clause-ok">✓</span></li>
+        <li class="clause" data-clause="7"><span class="clause-no">07</span><span class="clause-body"><b class="clause-title">Snapshot-then-deltas</b> <span class="clause-gist">a sink attached between commits gets <code>init(snapshot)</code> then only deltas (a mid-batch attach defers to the commit)</span></span><span class="clause-n">3 tests</span><span class="clause-ok">✓</span></li>
         <li class="clause" data-clause="8"><span class="clause-no">08</span><span class="clause-body"><b class="clause-title">Emission legality</b> <span class="clause-gist">at most one row delta per key per batch; <code>add</code> on an existing key is illegal; consolidation rules</span></span><span class="clause-n">2 tests</span><span class="clause-ok">✓</span></li>
         <li class="clause" data-clause="9"><span class="clause-no">09</span><span class="clause-body"><b class="clause-title">Coalescing</b> <span class="clause-gist">opt-in <code>coalesce('microtask' | 'frame')</code> — sugar, not semantics</span></span><span class="clause-n">1 test</span><span class="clause-ok">✓</span></li>
         <li class="clause" data-clause="10"><span class="clause-no">10</span><span class="clause-body"><b class="clause-title">The deep-path law</b> <span class="clause-gist">replication of nested writes: <code>pathCopy</code> / <code>pathDelete</code> (SCHEDULE_VERSION 2, fero W3)</span></span><span class="clause-n">4 tests</span><span class="clause-ok">✓</span></li>

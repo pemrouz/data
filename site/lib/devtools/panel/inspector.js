@@ -29,6 +29,7 @@
                                         
 import { inspect } from '../index.js'
                                                            
+import { setOwn } from '../../kernel/node.js'
 
 const EVENTS_MAX = 200 // Events ring buffer — rows AND DOM list share the cap
 const ROW_CAP = 20 // CURRENT VALUE collapses collections beyond this many rows
@@ -74,7 +75,9 @@ function prim(v         )         {
 
 // Pretty-print a node value: primitives inline; collections pretty-JSON,
 // collapsed past ROW_CAP to a count + the first rows (cycles → String(v)).
-function fmtValue(v         )         {
+// A row keyed __proto__ among the first rows is shown as the field it is
+// (setOwn, as the engine builds its objects), not set as head's prototype.
+export function fmtValue(v         )         {
   if (v === null || typeof v !== 'object') return prim(v)
   try {
     if (Array.isArray(v)) {
@@ -84,7 +87,7 @@ function fmtValue(v         )         {
     const keys = Object.keys(v          )
     if (keys.length <= ROW_CAP) return JSON.stringify(v, null, 2)
     const head                          = {}
-    for (const k of keys.slice(0, ROW_CAP)) head[k] = (v       )[k]
+    for (const k of keys.slice(0, ROW_CAP)) setOwn(head, k, (v       )[k])
     return `{ ${keys.length} keys } — first ${ROW_CAP}\n` + JSON.stringify(head, null, 2)
   } catch {
     return String(v)
