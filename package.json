@@ -71,6 +71,7 @@
     "typecheck": "tsc -p types && tsc -p types/tsconfig.jsx.json && tsc -p types/tsconfig.auto.json && tsc -p types/tsconfig.public.json",
     "perf": "node --experimental-strip-types --no-warnings perf/m1-gate.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m2-gate.ts && node --experimental-strip-types --no-warnings perf/m3-replication.ts && node --experimental-strip-types --no-warnings --expose-gc perf/m4-budgets.ts",
     "bench:commit": "node --experimental-strip-types --no-warnings perf/commit.bench.ts",
+    "bench:backing": "node --experimental-strip-types --no-warnings --expose-gc perf/backing.bench.ts",
     "test:all": "npm test && npm run typecheck && npm run perf",
     "pack:check": "npm run build && npm pack --dry-run",
     "prepublishOnly": "npm run build && npm test && npm run typecheck"
