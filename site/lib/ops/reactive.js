@@ -53,6 +53,7 @@
 
                                                                                       
 import { DataNode, SourceNode } from '../kernel/node.js'
+import { materializeOut } from '../kernel/textkeys.js'
                                                    
 import { registry } from './registry.js'
                                           
@@ -82,6 +83,7 @@ const PKEY = 'p' // the single key inside every hidden param SourceNode
  
 
 function materializeNode(n               )          {
+  if (n.domain !== null) return materializeOut(n) // a numbered view: text keys
   const snap = n.snapshot()
   const order = n.currentOrder()
   if (order !== null) return order.map((k) => snap.get(k))

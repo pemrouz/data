@@ -18,7 +18,8 @@
 // stable, membership changes are honest add/remove, order is its own channel.
 
                                                                                       
-import { DataNode } from '../kernel/node.js'
+import { DataNode,                         } from '../kernel/node.js'
+import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.js'
                                                    
 import { ScalarNode } from './aggregate.js'
 import { defineOperator } from './registry.js'
@@ -315,6 +316,9 @@ export class ReduceNode     extends ScalarNode     {
     const p = this.parents[0]
     const order = p.currentOrder()
     if (order !== null) return this.foldOrdered(p.snapshot(), order)
+    // a parent with no arrival order (numbered): fold in text-key order
+    const text = keyOrderOf(p)
+    if (text !== null) return this.foldRows(inTextOrder(text, p.snapshot()))
     let acc = this.seedAcc()
     p.each((k, row) => {
       acc = this.fn(acc, row      , k)
@@ -324,6 +328,12 @@ export class ReduceNode     extends ScalarNode     {
 
           seedAcc()          {
     return this.init !== null && typeof this.init === 'object' ? structuredClone(this.init) : this.init
+  }
+
+          foldRows(rows                                         )          {
+    let acc = this.seedAcc()
+    for (const [k, row] of rows) acc = this.fn(acc, row      , k)
+    return acc
   }
 
           foldOrdered(snap                      , order                   )          {
@@ -337,8 +347,11 @@ export class ReduceNode     extends ScalarNode     {
   }
 
             recompute(snap                      )          {
-    const order = this.parents[0].currentOrder()
+    const p = this.parents[0]
+    const order = p.currentOrder()
     if (order !== null) return this.foldOrdered(snap, order)
+    const text = keyOrderOf(p)
+    if (text !== null) return this.foldRows(inTextOrder(text, snap))
     let acc = this.seedAcc()
     for (const [k, row] of snap) acc = this.fn(acc, row      , k)
     return acc
@@ -374,7 +387,12 @@ export class ReduceIncrementalNode     extends ScalarNode     {
     this.removeFn = removeFn
     this.init = init
     let acc = this.seed()
-    parent.each((k, row) => { acc = addFn(acc, row      , k) })
+    // a parent with no arrival order (numbered) folds its first state in
+    // text-key order (BACKING.md section 5 item 5); each commit's rows then
+    // come in the commit's order
+    const text = keyOrderOf(parent)
+    if (text !== null) for (const [k, row] of inTextOrder(text, parent.snapshot())) acc = addFn(acc, row      , k)
+    else parent.each((k, row) => { acc = addFn(acc, row      , k) })
     this.acc = acc
     this.cur = this.publishable()
   }
@@ -408,7 +426,8 @@ export class ReduceIncrementalNode     extends ScalarNode     {
 
             recompute(snap                      )          {
     let acc = this.seed()
-    for (const [k, row] of snap) acc = this.addFn(acc, row      , k)
+    const text = keyOrderOf(this.parents[0])
+    for (const [k, row] of text === null ? snap : inTextOrder(text, snap)) acc = this.addFn(acc, row      , k)
     return acc
   }
 
@@ -448,9 +467,15 @@ export class DistinctNode    extends DataNode          {
                                             // distinct key → holder source keys
                                      // distinct key → exposed value
                          
+  // a parent with no arrival order (numbered): its keys as text, and the
+  // representative is the holder with the smallest one, never the first to
+  // arrive (BACKING.md section 5 item 5); null: arrival, as in data 4
+                                              
 
   constructor(runtime         , parent             , fn                      ) {
     super(runtime, 'operator', 'distinct', [parent])
+    this.text = keyOrderOf(parent)
+    this.domain = null // distinct keys are this view's own (the values, as text)
     this.fn = fn ?? ((r   ) => r           )
     this.pos = new Map()
     this.projOf = new Map()
@@ -488,6 +513,19 @@ export class DistinctNode    extends DataNode          {
   // The representative's projected value: min arrival position wins.
           _exposed(dk        )          {
     const set = this.holders.get(dk) 
+    const text = this.text
+    if (text !== null) {
+      let bestK                    
+      let bestT                    
+      for (const k of set) {
+        const t = text(k)
+        if (bestT === undefined || t < bestT) {
+          bestT = t
+          bestK = k
+        }
+      }
+      return this.projOf.get(bestK )
+    }
     let bestK                    
     let bestP = Infinity
     for (const k of set) {
@@ -506,7 +544,9 @@ export class DistinctNode    extends DataNode          {
       // the parent Map's insertion order coincides with our arrival counters
       // (updates keep a key's slot; remove + re-add appends in both).
       const m = new Map                 ()
-      for (const row of this.parents[0].snapshot().values()) {
+      const snap = this.parents[0].snapshot()
+      const rows = this.text === null ? snap : inTextOrder(this.text, snap) // no arrival: smallest text key first
+      for (const [, row] of rows) {
         const v = this.fn(row     )
         const dk = String(v)
         if (!m.has(dk)) m.set(dk, v)
@@ -532,7 +572,9 @@ export class DistinctNode    extends DataNode          {
           // the min-position representative — the exposed value can't change,
           // and phase 2's _exposed rescan is O(holders) per touched key. A
           // same-batch expel/move of a prior holder touches the dk itself.
-          if (this.holders.get(dk) .size === 1) touched.add(dk)
+          // (numbered: the representative is the smallest text key, so a
+          // new holder may take its place: touch the distinct key)
+          if (this.holders.get(dk) .size === 1 || this.text !== null) touched.add(dk)
           break
         }
         case 'remove':
@@ -622,13 +664,21 @@ export function tapHasParam(fn     )          {
 //   genuinely parameterless fn → called ONCE per batch, no allocation
 //     (and once at construction, matching v2 TapBareValue's XU0).
 export class TapNode    extends DataNode    {
+                                             // records on a numbered view: its TextKeys edge's
+
   constructor(runtime         , parent             , fn                        ) {
     super(runtime, 'operator', 'tap', [parent])
+    this.edgeSub = null
     if (typeof fn !== 'function') throw new Error('data: tap(fn) requires a function')
     if (tapHasParam(fn)) {
       // V2RecordSink's constructor emits the initial whole-value update
       // record ({type:'update', key:[], value: snapshot}) exactly like v2.
-      this.connect(new V2RecordSink   (this, (r) => fn(r)))
+      // A numbered view's records ride its TextKeys edge (text keys).
+      if (this.domain === null) this.connect(new V2RecordSink   (this, (r) => fn(r)))
+      else {
+        const e = outward   (this)
+        this.edgeSub = e.connect(new V2RecordSink   (e, (r) => fn(r)))
+      }
     } else {
       fn() // v2 TapBareValue fired on the construction XU0
       this.connect({ wantsOrder: false, origin: null, apply: () => fn() })
@@ -645,6 +695,11 @@ export class TapNode    extends DataNode    {
 
   settle()                        {
     return this.in0                          // pure passthrough
+  }
+
+  dispose()       {
+    super.dispose()
+    if (this.edgeSub !== null) this.edgeSub.dispose()
   }
 }
 
@@ -672,20 +727,22 @@ export class TapNode    extends DataNode    {
 export class ToValueNode     extends ScalarNode     {
                                                      
                                          
+                                     // the mirror's names: String(key), or a numbered parent's text keys
 
   constructor(runtime         , parent              , fn                                         ) {
     super(runtime, parent, 'to')
     this.fn = fn
+    const str = (this.str = keyText(parent))
     const m                          = {}
-    parent.each((k, v) => { m[String(k)] = v })
+    parent.each((k, v) => { m[str(k)] = v })
     this.mirror = m
     const order = parent.currentOrder()
     this.cur = fn(order === null ? m : materialize(parent.snapshot(), order), undefined)
   }
 
             applyDelta(d              )       {
-    if (d.op === 'remove') delete this.mirror[String(d.key)]
-    else this.mirror[String(d.key)] = d.row
+    if (d.op === 'remove') delete this.mirror[this.str(d.key)]
+    else this.mirror[this.str(d.key)] = d.row
   }
 
             read()          {
@@ -697,7 +754,7 @@ export class ToValueNode     extends ScalarNode     {
 
             recompute(snap                      )          {
     // midBatch flush-on-read — pure from the parent, never touches the mirror
-    return this.fn(materialize(snap, this.parents[0].currentOrder()), this.cur)
+    return this.fn(plainOf(this.parents[0], snap, this.parents[0].currentOrder()), this.cur)
   }
 }
 
@@ -707,17 +764,19 @@ export class ToValueNode     extends ScalarNode     {
 // can't change a key, so update deltas are inert (no phantom emissions).
 export class KeysNode    extends DataNode         {
                                    
+                                     // String(key), or a numbered parent's text key
 
   constructor(runtime         , parent             ) {
     super(runtime, 'operator', 'keys', [parent])
     this.view = new Map()
-    parent.each((k) => this.view.set(k, String(k)))
+    const str = (this.str = keyText(parent))
+    parent.each((k) => this.view.set(k, str(k)))
   }
 
   snapshot()                      {
     if (this.runtime.midBatch) {
       const m = new Map                ()
-      for (const k of this.parents[0].snapshot().keys()) m.set(k, String(k))
+      for (const k of this.parents[0].snapshot().keys()) m.set(k, this.str(k))
       return m
     }
     return new Map(this.view)
@@ -729,7 +788,7 @@ export class KeysNode    extends DataNode         {
     const out                     = []
     for (const d of input.rows                          ) {
       if (d.op === 'add') {
-        const s = String(d.key)
+        const s = this.str(d.key)
         this.view.set(d.key, s)
         out.push({ op: 'add', key: d.key, row: s })
       } else if (d.op === 'remove') {
@@ -800,9 +859,10 @@ export function reduce   (
   removeOrInit     ,
   init      ,
 )                {
+  // text keys to the user's fns (BACKING.md section 5)
   return typeof removeOrInit === 'function' && !(removeOrInit instanceof DataNode)
-    ? new ReduceIncrementalNode(src.runtime, src, fnOrAdd, removeOrInit, init)
-    : new ReduceNode(src.runtime, src, fnOrAdd, removeOrInit)
+    ? new ReduceIncrementalNode(src.runtime, src, textKeyed3(src, fnOrAdd), textKeyed3(src, removeOrInit), init)
+    : new ReduceNode(src.runtime, src, textKeyed3(src, fnOrAdd), removeOrInit)
 }
 export function distinct   (src             , fn                      )                  {
   return new DistinctNode(src.runtime, src, fn)

@@ -87,6 +87,7 @@ import { DataNode, SourceNode, reheight } from '../kernel/node.js'
                                                            
                                                    
 import { Scope, currentScope, runInScope } from '../kernel/scope.js'
+import { outward, release } from '../kernel/textkeys.js'
 // Benign module cycle: builders.ts imports el/text from here — both sides
 // only use the other's exports at CALL time (function declarations, hoisted).
 import { normChildren } from './builders.js'
@@ -781,7 +782,8 @@ class ListBinding {
                   
                             // inherited element namespace for row builds
                       // marker before which every row element is placed
-                             
+                              // the user's view (domLinks, liveLists)
+                             // what the list reads: the view, or its TextKeys edge when numbered
                                                  
                                    
                                  // mirror of the view's order channel
@@ -795,6 +797,7 @@ class ListBinding {
     this.ns = ctx.ns
     this.rowFn = vnode.rowFn
     this.view = nodeOf(vnode.view)
+    this.src = outward(this.view) // a numbered view's rows come with text keys
     this.recs = new Map()
     this.boundary = ctx.boundary
     this.disposed = false
@@ -803,8 +806,16 @@ class ListBinding {
 
     // snapshot-then-deltas (SCHEDULE clause 7): init from the settled state
     // (+ currentOrder when the view is ordered), then apply every commit.
-    const snap = this.view.snapshot()
-    const ord = this.view.currentOrder()
+    let snap                  
+    let ord                          
+    try {
+      snap = this.src.snapshot()
+      ord = this.src.currentOrder()
+    } catch (e) {
+      release(this.src)
+      this.anchor.remove()
+      throw e
+    }
     this.order = ord === null ? null : ord.slice()
     const keys = ord ?? [...snap.keys()]
     try {
@@ -825,10 +836,11 @@ class ListBinding {
       }
       this.recs.clear()
       this.anchor.remove()
+      release(this.src)
       throw e
     }
     const b = this.boundary
-    this.sub = this.view.connect({
+    this.sub = this.src.connect({
       wantsOrder: true,
       origin: null,
       apply:
@@ -1095,6 +1107,17 @@ export class MirrorNode    extends DataNode    {
       throw new Error('data: mirror.set() expects a collection view, got a scalar node')
     if (nextNode.runtime !== this.runtime)
       throw new Error('data: mirror.set() to a view on another runtime — every node of a view\'s graph commits on one Runtime')
+    // data 5: a mirror keeps its target's keys, so it stays in one key
+    // domain (BACKING.md section 5): a backed source's row numbers are its
+    // own, and the views below the mirror keep them.
+    if (nextNode.domain !== this.domain)
+      throw new Error(
+        'data: mirror.set() to a view of another key domain — a mirror keeps the keys of the views it points at, and a backed source keys its rows by its own row numbers; point it at views of one source kind',
+      )
+    if (nextNode.noArrival !== this.noArrival)
+      throw new Error(
+        'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
+      )
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).
     const stack                  = [nextNode]

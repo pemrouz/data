@@ -45,6 +45,7 @@
 
                                                                                       
 import { DataNode } from '../kernel/node.js'
+import { keyText, textKeyed } from '../kernel/textkeys.js'
                                                    
 import { defineOperator } from './registry.js'
 
@@ -128,6 +129,9 @@ export class BucketNode       extends DataNode    {
   // per bucket — a parent emitting BOTH 5 and '5' as live keys collapsed in
   // the emitted object before this too (String key space).
                                                                                                    
+  // A member's name in its bucket: String(key), or over a numbered parent
+  // the row's text key (BACKING.md section 5). Set once, when made.
+                                   
 
   constructor(
     runtime         ,
@@ -137,7 +141,9 @@ export class BucketNode       extends DataNode    {
     name        ,
   ) {
     super(runtime, 'operator', name, [parent])
-    this.fn = fn
+    this.sk = keyText(parent)
+    this.domain = null // bucket keys are this view's own, never a backing's row numbers
+    this.fn = textKeyed(parent, fn) // text keys to the user's fn
     this.prune = opts.prune
     this.counts = opts.counts
     this.members = opts.counts ? null : new Map()
@@ -177,7 +183,7 @@ export class BucketNode       extends DataNode    {
     this.bucketOf.set(key, bk)
     if (this.skOf) {
       const sk = this.skOf.get(bk) 
-      const s = String(key)
+      const s = this.sk(key)
       if (!bulk && !sk.bySk.has(s)) binaryInsert(sk.sorted, s)
       sk.bySk.set(s, row)
     }
@@ -195,7 +201,7 @@ export class BucketNode       extends DataNode    {
     this.bucketOf.delete(key)
     if (this.skOf) {
       const sk = this.skOf.get(bk) 
-      const s = String(key)
+      const s = this.sk(key)
       sk.bySk.delete(s)
       binaryRemove(sk.sorted, s)
     }
@@ -226,7 +232,7 @@ export class BucketNode       extends DataNode    {
     const keys           = []
     const byKey = new Map           ()
     for (const [k, v] of mem) {
-      const sk = String(k)
+      const sk = this.sk(k)
       keys.push(sk)
       byKey.set(sk, v)
     }
@@ -328,7 +334,7 @@ export class BucketNode       extends DataNode    {
           const newBk = String(this.fn(d.row, d.key))
           if (oldBk === newBk) {
             if (this.members !== null) this.members.get(oldBk) .set(d.key, d.row)
-            if (this.skOf) this.skOf.get(oldBk) .bySk.set(String(d.key), d.row)
+            if (this.skOf) this.skOf.get(oldBk) .bySk.set(this.sk(d.key), d.row)
             // counts: same bucket ⇒ count unchanged ⇒ inert (v2's per-counter
             // quiet on non-key edits). group: bucket content changed ⇒ touch.
             if (!this.counts && !touched.has(oldBk)) touched.set(oldBk, this.view.get(oldBk))

@@ -6,6 +6,7 @@
 
                                                                                       
 import { DataNode } from '../kernel/node.js'
+import { textKeyed } from '../kernel/textkeys.js'
                                                    
 import { defineOperator } from './registry.js'
 
@@ -179,7 +180,7 @@ export function rescopeFilter   (
 )                       {
   if (!(dep instanceof DataNode))
     throw new Error('data: filter(fn, dep) — dep must be a view/scalar node or root handle (the explicit re-scope subscription)')
-  return new RescopeFilterNode(src.runtime, src, pred, dep)
+  return new RescopeFilterNode(src.runtime, src, textKeyed(src, pred), dep) // text keys to the user's fn
 }
 
 // ── map ──────────────────────────────────────────────────────────────────────
@@ -266,12 +267,12 @@ export function filter   (src             , pred                                
     throw new Error(
       "data: filter() takes a predicate fn — v2's filter('key', value) / filter({key: value}) forms are gone: filter(r => r.key === value)",
     )
-  return new FilterNode(src.runtime, src, pred)
+  return new FilterNode(src.runtime, src, textKeyed(src, pred)) // text keys to the user's fn
 }
 
 export function map        (src             , fn                              )                  {
   if (typeof fn !== 'function') throw new Error('data: map() takes a fn (row, key) => value')
-  return new MapNode(src.runtime, src, fn)
+  return new MapNode(src.runtime, src, textKeyed(src, fn)) // text keys to the user's fn
 }
 
                                         

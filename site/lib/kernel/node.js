@@ -33,6 +33,17 @@ import { Scope, currentScope } from './scope.js'
                  
  
 
+// data 5 (BACKING.md section 5): whose row numbers a node's keys are. A
+// backed source keys its rows by the backing's row numbers inside, and so
+// does every view that keeps its keys; a key leaves data only as the row's
+// text key. The backed source is the domain (seam/backed.ts implements this).
+                            
+                                                                      
+                             
+                                                                         
+                                     
+ 
+
 let nextNodeId = 1
 
 export          class DataNode      {
@@ -48,6 +59,16 @@ export          class DataNode      {
            effects                     = []
            scope              
   disposed = false
+  // null: this node's keys are its own (a plain source, a bucket view, a
+  // scalar). Otherwise the backed source whose row numbers its keys are: an
+  // operator keeps its first parent's (BACKING.md section 5). Set once,
+  // when the node is made; never read per delta.
+  domain                   = null
+  // true: this node has no arrival order to give — a numbered node, or a
+  // view whose rows came from one (a bucket view over a backed source, and
+  // the views over it). Where data 4 uses arrival, such a node uses its
+  // keys' order as text (BACKING.md section 5 item 5). Set once, when made.
+  noArrival = false
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -75,6 +96,10 @@ export          class DataNode      {
     this.opName = opName
     this.runtime = runtime
     this.parents = parents
+    if (kind === 'operator' && parents.length > 0) {
+      this.domain = parents[0].domain
+      this.noArrival = parents[0].noArrival
+    }
     let h = 0
     for (const p of parents) {
       if (p.height + 1 > h) h = p.height + 1

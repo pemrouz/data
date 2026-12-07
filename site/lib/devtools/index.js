@@ -20,6 +20,7 @@ import { Runtime } from '../kernel/runtime.js'
                                                                      
 import { DataNode } from '../kernel/node.js'
 import { materialize } from '../compat/v2-records.js'
+import { materializeOut } from '../kernel/textkeys.js'
 import { runtime as defaultRuntime } from '../api/index.js'
 
 // The public handle exposes its node under this registry symbol (api/index.ts
@@ -106,6 +107,7 @@ export function inspect(handleOrNode         )              {
 
 function nodeValue(n               )          {
   if (n.kind === 'scalar') return (n       ).value()
+  if (n.domain !== null) return materializeOut(n) // a numbered view: text keys
   return materialize(n.snapshot(), n.currentOrder())
 }
 
