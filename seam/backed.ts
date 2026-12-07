@@ -288,13 +288,14 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
 
   // The node protocol (operators, and the reads a subscription's first
   // state makes): rows by row number. One read() each, as of the last take
-  // (B1); the read fills the key cache.
+  // (B1). It leaves the key cache alone: a number data holds has its key
+  // there already (a pass, the take that brought the row, or a read-again
+  // item filled it), and the same key.
   rowAt(num: RowKey): T | undefined {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof num !== 'number') return undefined
     const r = this.rr
     if (!this.backing.read(num as RowNumber, r)) return undefined
-    this.keys[num] = r.key
     return decodeValue(r.buf, r.at, r.len) as T
   }
 

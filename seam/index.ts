@@ -620,8 +620,10 @@ export interface WireSinkOpts {
 // distinct) RE-KEY to minted string bucket keys; every other view preserves
 // its primary parent's keys down to the root source's mint mode.
 // A numbered view (a backed source's, data 5) emits text keys: 'string'.
+// Its primary-parent chain is numbered views down to the backed source
+// (a view takes its domain from its first parent, and a bucket view has
+// none), which is no SourceNode and has no parent: 'string' below.
 function keyDomainOf(node: DataNode<any>): WireBatch['keyDomain'] {
-  if (node.domain !== null) return 'string'
   let n: DataNode<any> = node
   while (!(n instanceof SourceNode)) {
     if (registry.get(n.opName)?.kind === 'bucket') return 'string'

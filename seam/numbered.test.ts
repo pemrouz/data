@@ -12,6 +12,7 @@ import { translatorOf } from '../kernel/textkeys.ts'
 import { Scope, runInScope } from '../kernel/scope.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 import { inspect } from '../devtools/index.ts'
+import { connectRecords } from '../compat/v2-records.ts'
 
 // A backing bound to data, listening, with rows already taken.
 function setup(rows: Record<string, unknown> = {}, opts: { seed?: number; reuse?: boolean } = {}): { b: RefBacking; h: any } {
@@ -412,6 +413,41 @@ test('numbered: reads and the wire give text keys; wireSink\'s keyDomain is stri
   b.take()
   assert.deepStrictEqual(recs, [{ type: 'update', key: [], value: { n: 0 } }, { type: 'update', key: [], value: { n: 9 } }])
   assert.deepStrictEqual(wires[2].records.map((r: any) => [r.t, r.k]), [['move', 'c'], ['update', 'c']])
+})
+
+test('numbered: a view given as a reactive argument is held with text keys, in text order', () => {
+  // numbered in arrival: m 0, b 1; a view given whole as a threshold is
+  // held by the operator's hidden parameter source
+  const { b, h } = setup({ m: { n: 1, g: 'y' }, b: { n: 2, g: 'x' } })
+  const held = (v: any): unknown => {
+    const param = v[node].parents.find((p: any) => p.opName.startsWith('param:'))
+    return Object.values(inspect(param).value as object)[0]
+  }
+  const f = h.filter(() => true)
+  const g = h.group((r: any) => r.g)
+  const vf = h.gte('n', f)
+  const vg = h.gte('n', g)
+  assert.strictEqual(JSON.stringify(held(vf)), '{"b":{"n":2,"g":"x"},"m":{"n":1,"g":"y"}}')
+  assert.strictEqual(JSON.stringify(held(vg)), '{"x":{"b":{"n":2,"g":"x"}},"y":{"m":{"n":1,"g":"y"}}}')
+  b.set('a', { n: 3, g: 'w' })
+  b.take()
+  assert.strictEqual(JSON.stringify(held(vf)), '{"a":{"n":3,"g":"w"},"b":{"n":2,"g":"x"},"m":{"n":1,"g":"y"}}')
+  assert.deepStrictEqual(Object.keys(held(vg) as object), ['w', 'x', 'y'])
+})
+
+test('numbered: connectRecords gives text keys, in text order; the wire\'s keyDomain is string for every numbered view', () => {
+  const { b, h } = setup({ m: { n: 1 }, b: { n: 2 } })
+  const recs: any[] = []
+  connectRecords(h[node], recs)
+  assert.strictEqual(JSON.stringify(recs[0]), '{"type":"update","key":[],"value":{"b":{"n":2},"m":{"n":1}}}')
+  b.set('c', { n: 3 })
+  b.set('a', { n: 4 })
+  b.take()
+  assert.deepStrictEqual(recs.slice(1).map((r: any) => [r.type, r.at]), [['insert', 'a'], ['insert', 'c']])
+  const domains: string[] = []
+  for (const v of [h, h.filter(() => true), h.map((r: any) => r.n), h.keys(), h.values(), h.mirror(), h.az('n'), h.filter(() => true).union(h.gt('n', 2)), h.group((r: any) => r.n)])
+    wireSink(v, (w: any) => domains.push(w.keyDomain))
+  assert.deepStrictEqual(new Set(domains), new Set(['string']))
 })
 
 // ── ties and orders by text key ──────────────────────────────────────────────
