@@ -451,6 +451,7 @@ export class DistinctNode<T> extends DataNode<unknown> {
 
   constructor(runtime: Runtime, parent: DataNode<T>, fn?: (row: T) => unknown) {
     super(runtime, 'operator', 'distinct', [parent])
+    this.domain = null // distinct keys are this view's own (the values, as text)
     this.fn = fn ?? ((r: T) => r as unknown)
     this.pos = new Map()
     this.projOf = new Map()

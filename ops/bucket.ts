@@ -137,6 +137,7 @@ export class BucketNode<T, B> extends DataNode<B> {
     name: string,
   ) {
     super(runtime, 'operator', name, [parent])
+    this.domain = null // bucket keys are this view's own, never a backing's row numbers
     this.fn = fn
     this.prune = opts.prune
     this.counts = opts.counts

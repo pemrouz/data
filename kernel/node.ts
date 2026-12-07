@@ -33,6 +33,17 @@ export interface SubscriptionHandle {
   dispose(): void
 }
 
+// data 5 (BACKING.md section 5): whose row numbers a node's keys are. A
+// backed source keys its rows by the backing's row numbers inside, and so
+// does every view that keeps its keys; a key leaves data only as the row's
+// text key. The backed source is the domain (seam/backed.ts implements this).
+export interface RowDomain {
+  // the text key of a row number this domain gave out (its key cache)
+  textOf(num: RowKey): string
+  // a live row's number, from its text key; -1 when there is no such row
+  numOfText(key: string): RowKey | -1
+}
+
 let nextNodeId = 1
 
 export abstract class DataNode<Out> {
@@ -48,6 +59,11 @@ export abstract class DataNode<Out> {
   readonly effects: EffectEntry<Out>[] = []
   readonly scope: Scope | null
   disposed = false
+  // null: this node's keys are its own (a plain source, a bucket view, a
+  // scalar). Otherwise the backed source whose row numbers its keys are: an
+  // operator keeps its first parent's (BACKING.md section 5). Set once,
+  // when the node is made; never read per delta.
+  domain: RowDomain | null = null
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
@@ -75,6 +91,7 @@ export abstract class DataNode<Out> {
     this.opName = opName
     this.runtime = runtime
     this.parents = parents
+    if (kind === 'operator' && parents.length > 0) this.domain = parents[0].domain
     let h = 0
     for (const p of parents) {
       if (p.height + 1 > h) h = p.height + 1

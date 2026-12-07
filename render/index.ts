@@ -1095,6 +1095,13 @@ export class MirrorNode<T> extends DataNode<T> {
       throw new Error('data: mirror.set() expects a collection view, got a scalar node')
     if (nextNode.runtime !== this.runtime)
       throw new Error('data: mirror.set() to a view on another runtime — every node of a view\'s graph commits on one Runtime')
+    // data 5: a mirror keeps its target's keys, so it stays in one key
+    // domain (BACKING.md section 5): a backed source's row numbers are its
+    // own, and the views below the mirror keep them.
+    if (nextNode.domain !== this.domain)
+      throw new Error(
+        'data: mirror.set() to a view of another key domain — a mirror keeps the keys of the views it points at, and a backed source keys its rows by its own row numbers; point it at views of one source kind',
+      )
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).
     const stack: DataNode<any>[] = [nextNode]

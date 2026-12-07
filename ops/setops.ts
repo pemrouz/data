@@ -81,6 +81,11 @@ function rootsOf(n: DataNode<any>, out: Set<DataNode<any>> = new Set()): Set<Dat
   return out
 }
 
+function domainName(n: DataNode<any>): string {
+  const d = n.domain
+  return d === null ? 'keys of its own' : `the row numbers of the backed source ${JSON.stringify((d as unknown as DataNode<any>).opName)}`
+}
+
 function pathEq(a: Path, b: Path): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
@@ -111,6 +116,17 @@ function validatedOperands<T>(
   // Dedup parents by identity, primary first (the v2 a.intersect(a) fix).
   const unique: DataNode<T>[] = [primary]
   for (const o of others) if (unique.indexOf(o) < 0) unique.push(o)
+  // data 5: every operand's keys must be of one domain (BACKING.md section
+  // 5). Two backed sources number their rows apart, and a plain source's
+  // keys are its own: their keys cannot be compared. Refused before attach,
+  // after a broken source's own refusal (which names its fault); operands
+  // on two runtimes are left to DataNode's refusal, which names that.
+  for (const o of unique) o.assertUsable()
+  for (let i = 1; i < unique.length; i++)
+    if (unique[i].runtime === primary.runtime && unique[i].domain !== primary.domain)
+      throw new Error(
+        `data: ${variant}() over views of two key domains (${domainName(primary)} and ${domainName(unique[i])}) — a backed source keys its rows by its backing's row numbers, which no other source shares; set operations across two backings, or a backing and a plain source, are not supported`,
+      )
   return unique
 }
 

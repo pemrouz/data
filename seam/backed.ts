@@ -54,7 +54,7 @@
 // take's own commit leaves that commit to complete. end() may throw clause
 // 4's AggregateError after a completed commit; that does not break it.
 
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, type RowDomain } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
 import { decodeValue } from './value.ts'
@@ -201,7 +201,7 @@ class BackedTeller implements Teller {
   }
 }
 
-export class BackedSource<T = unknown> extends DataNode<T> {
+export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain {
   declare readonly backing: RowBacking
   declare inDirty: boolean // the runtime's dirty-list flag (Runtime.written)
   declare rr: ReadSlot // reused by find() and read(): the bytes are read before the next call
@@ -221,8 +221,33 @@ export class BackedSource<T = unknown> extends DataNode<T> {
     this.changes = new Map()
     this.fields = null
     this.fault = null
+    this.domain = this // its keys, and its views' keys, are this backing's row numbers
     backing.bind(new BackedTeller(this))
     backing.listen(true, this.fields) // step 1: always listening, to the whole row
+  }
+
+  // ── the key domain (BACKING.md section 5) ─────────────────────────────────
+
+  // A row number's text key, from the key cache: read from the backing at
+  // most once per number (a notice that brings a row that was not there
+  // drops the number's entry first, so a reused place never shows an old
+  // key).
+  textOf(num: RowKey): string {
+    const k = this.keys[num as number]
+    return k !== undefined ? k : this.readKey(num as RowNumber)
+  }
+
+  // A live row's number, from its text key (B1: as of the last take).
+  numOfText(key: string): RowKey | -1 {
+    if (this.fault !== null) throw this.brokenNow()
+    return this.backing.numOf(key)
+  }
+
+  private readKey(num: RowNumber): string {
+    const k = this.backing.keyOf(num)
+    if (typeof k !== 'string') throw broken('B6', `row number ${num} has no key (keyOf gave ${String(k)})`)
+    this.keys[num] = k
+    return k
   }
 
   // ── reads: each one goes to the backing and makes a new value ─────────────
