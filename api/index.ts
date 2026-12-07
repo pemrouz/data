@@ -31,6 +31,10 @@ import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/in
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
 import type { RowBacking } from '../seam/backing.ts'
+// data 5: the backing's calls, for a shell that implements them (fero
+// imports this one entry from source); their shipped twins are in
+// types/public.d.ts
+export type { RowBacking, RowRead, Teller, RowNumber } from '../seam/backing.ts'
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
 
