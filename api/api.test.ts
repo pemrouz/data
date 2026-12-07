@@ -1873,7 +1873,7 @@ test('the cascade cap drops what its dropped writes left: no birth waits for the
   }
 })
 
-test('the cascade cap keeps the errors its flush collected before it: a view stopped and a row left out are thrown with the cap\'s error, in one AggregateError (clauses 4 and 5)', () => {
+test('the cascade cap keeps the errors its flush collected before it: a view stopped and a row left out ride on the cap\'s error, which is thrown alone (clauses 4 and 5)', () => {
   // In one flush that ends at the cap, a sort whose comparator throws is
   // stopped and a filter that throws on a row leaves it out (clause 4).
   // Before the fix the cap threw its own error alone: both were lost, and
@@ -1908,14 +1908,19 @@ test('the cascade cap keeps the errors its flush collected before it: a view sto
   assert.throws(
     () => c.set('z', -1),
     (e: any) => {
-      assert.ok(e instanceof AggregateError)
-      assert.strictEqual(e.errors.length, 3)
-      assert.strictEqual(e.errors[0].cause, cmpErr)
-      assert.match(e.errors[0].message, /az view threw during a commit and is stopped/)
-      assert.strictEqual(e.errors[1].cause, predErr)
-      assert.match(e.errors[1].message, /filter threw on row "a"/)
-      assert.match(e.errors[2].message, /^data: re-entrant write cascade exceeded 1000 commits and queued writes, counted together — cycle\?$/)
-      assert.match(e.message, /^data: re-entrant write cascade exceeded 1000 commits .* \(with 2 error\(s\) before it in the flush\)$/)
+      // thrown alone, never inside an AggregateError: fero's main tells a
+      // cut write loop by exactly this shape and this message's start
+      assert.ok(e instanceof Error && !(e instanceof AggregateError))
+      assert.match(e.message, /^data: re-entrant write cascade exceeded (\d+) commits/)
+      assert.match(e.message, /^data: re-entrant write cascade exceeded 1000 commits and queued writes, counted together — cycle\?$/)
+      const before = e.cause
+      assert.ok(before instanceof AggregateError)
+      assert.strictEqual(before.message, 'data: 2 error(s) in the flush before the cascade cap')
+      assert.strictEqual(before.errors.length, 2)
+      assert.strictEqual(before.errors[0].cause, cmpErr)
+      assert.match(before.errors[0].message, /az view threw during a commit and is stopped/)
+      assert.strictEqual(before.errors[1].cause, predErr)
+      assert.match(before.errors[1].message, /filter threw on row "a"/)
       return true
     },
   )
@@ -1928,7 +1933,7 @@ test('the cascade cap keeps the errors its flush collected before it: a view sto
   c2.sink({ apply: () => void (j < 2000 && c2.set('z', ++j)) })
   assert.throws(
     () => c2.set('z', -1),
-    (e: any) => !(e instanceof AggregateError) && /^data: re-entrant write cascade exceeded 1000 commits/.test(e.message),
+    (e: any) => !(e instanceof AggregateError) && /^data: re-entrant write cascade exceeded 1000 commits/.test(e.message) && e.cause === undefined,
   )
   assert.strictEqual(c2.z[value], 500) // it counts each commit and each queued write run
 })
