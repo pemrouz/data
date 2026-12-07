@@ -1069,11 +1069,12 @@ test('a view made in a batch below a mirror whose target is disposed later in th
 })
 
 // The same one level up: the view is made over p, and a, a parent of p, is
-// disposed later in the batch while p stays. p's rows come from a (every
-// operand of a set operator counts), so p and the view are cut off
-// (cutBelow), and keep their state. Before, the view read p as it named
-// rows that were gone, its function threw, and the whole commit was
-// dropped.
+// disposed later in the batch while p stays. Where p's rows come from a, p
+// and the view are cut off, and keep their state; where a only decides
+// which rows p holds (an except's or an intersect's other operand), p stays
+// live and reads a at its last state, and the view takes p's change since
+// it was made. Before, the view read p as it named rows that were gone, its
+// function threw, and the whole commit was dropped.
 test('a view made in a batch over a parent whose own parent is disposed later in that batch: the commit completes, and a view that has nothing to do with it is told', () => {
   type A = (s: any) => any
   type P = (a: any, s: any) => any
@@ -3405,7 +3406,7 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
     const L = S.map((r: any) => ({ n: r.n * 10 })) // live operand, rows of its own
     const F = S.filter((r: any) => r.n > 4) // disposed
     const U = F.union(L) // a, from L; b and c, from F
-    const I = L.intersect(F) // b and c, from L
+    const I = L.intersect(F) // b and c, from L: not cut off, F decides only which
     const Z = S.az('n') // disposed: its rows are S's
     const T = Z.limit(2)
     const B = Z.between('n', [0, 6])
@@ -3414,7 +3415,7 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
     const W = S.za('n').limit(1) // live, its rows S's: c only
     const M = S.map((r: any) => ({ n: r.n * 10 })) // disposed
     const U2 = W.union(M) // c from W; a and b from M, which W does not hold
-    const views: Record<string, any> = { U, I, T, B, P, V, U2 }
+    const views: Record<string, any> = { U, T, B, P, V, U2 }
     const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.stringify([h[value], h[node].currentOrder()])]))
     const was = read()
     const told: unknown[] = []
@@ -3431,6 +3432,8 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
         cut()
         const now = read()
         for (const k in was) if (now[k] !== was[k]) fails.push(`in the batch, ${k}: ${now[k]}, not ${was[k]}`)
+        // the intersect stays live: L as it is now, F as it was disposed
+        same(JSON.stringify(I[value]), '{"c":{"n":90}}', 'the intersect, in the batch')
       })
     else cut()
     S.get('a').set('n', 3)
@@ -3440,8 +3443,84 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
     for (const k in was) if (now[k] !== was[k]) fails.push(`${inBatch ? 'after the batch' : 'after the writes'}, ${k}: ${now[k]}, not ${was[k]}`)
     if (told.length !== 0) fails.push(`told ${told.length} batches`)
     if (!Object.values(views).every((h) => h[node].held)) fails.push('not every view is held')
+    same(I[node].held, false, 'an intersect whose other operand is disposed is not cut off')
+    same(JSON.stringify(I[value]), inBatch ? '{}' : '{"b":{"n":50}}', 'the intersect follows L, F at its last state')
   }
   same(fails, [])
+})
+
+// An except's or an intersect's other operands only decide which of its
+// first operand's rows it holds, as a dependency decides a filter's: its
+// rows do not come from them. Disposed, such an operand is read at its last
+// state, and the set operator stays live, following its first operand, as
+// it did in data 4. A union's rows come from every operand: it is cut off
+// when any is disposed.
+test('an except or an intersect whose other operand is disposed is not cut off: it follows its first operand, and is told so, as in data 4', () => {
+  const told = (h: any) => {
+    const out: string[] = []
+    h.sink({ apply: (b: any) => void out.push(...b.rows.map((d: any) => `${d.op}:${d.key}`)) })
+    return out
+  }
+  {
+    const S = $({ a: { n: 1 }, b: { n: 5 } })
+    const X = $({ b: { n: 5 } })
+    const A = S.filter((r: any) => r.n > 0)
+    const B = X.filter((r: any) => r.n > 0)
+    const E = A.except(B)
+    const got = told(E)
+    B.dispose()
+    S.set('c', { n: 3 })
+    same(E[value], { a: { n: 1 }, c: { n: 3 } }, 'except: the kept side adds c')
+    S.get('a').set('n', 2)
+    same(E[value], { a: { n: 2 }, c: { n: 3 } }, 'except: the kept side updates a')
+    X.set('a', { n: 1 }) // the disposed operand is told nothing: it excludes nothing more
+    same(E[value], { a: { n: 2 }, c: { n: 3 } })
+    same(got, ['add:c', 'update:a'])
+  }
+  {
+    const S = $({ a: { n: 1 }, b: { n: 5 } })
+    const A = S.filter((r: any) => r.n > 0)
+    const B = S.filter((r: any) => r.n > 2)
+    const I = A.intersect(B)
+    const got = told(I)
+    B.dispose()
+    S.get('b').set('n', 6)
+    same(I[value], { b: { n: 6 } }, 'intersect: the first operand updates b')
+    S.set('c', { n: 9 }) // B, disposed, does not hold c
+    same(I[value], { b: { n: 6 } })
+    same(got, ['update:b'])
+  }
+})
+
+test('an except or an intersect whose other operand is disposed reads it at its last state: a read-through operand keeps a copy for it, and one made after the dispose is live too; a union, or an except whose first operand is disposed, is cut off', () => {
+  {
+    // a read-through operand (an order), disposed: it keeps a copy for the
+    // except, which still reads it
+    const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } })
+    const Z = S.filter((r: any) => r.n > 4).az('n')
+    const E = S.except(Z)
+    same(Object.keys(E[value]), ['a'])
+    Z.dispose()
+    same(Z[node].kept !== null, true, 'the disposed order kept a copy for the except')
+    S.get('c').set('n', 0) // the order, disposed, still holds c
+    S.set('d', { n: 7 })
+    same(Object.keys(E[value]).sort(), ['a', 'd'])
+    same(Object.keys(S.filter(() => true).except(Z)[value]).sort(), ['a', 'd'], 'as an except made now')
+  }
+  {
+    const S = $({ a: { n: 1 }, b: { n: 5 } })
+    const A = S.filter((r: any) => r.n > 0)
+    const B = S.filter((r: any) => r.n > 2)
+    const U = A.union(B)
+    B.dispose()
+    same(U[node].held, true, 'a union is cut off when any operand is')
+    const E = B.except(A) // made after: its first operand is disposed
+    same(E[node].held, true)
+    const E2 = A.except(B) // its other operand is disposed: live
+    same(E2[node].held, false)
+    S.set('c', { n: 9 })
+    same(Object.keys(E2[value]), ['a', 'c'])
+  }
 })
 
 // The copy a view cut off keeps is made from what each parent it reads gave

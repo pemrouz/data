@@ -144,6 +144,14 @@ export class SetOpNode<T> extends DataNode<T> {
     return this.parents.includes(p)
   }
 
+  // cut off with a disposed operand whose rows it gives (DataNode.cutWith):
+  // a union's any operand; an intersect's or an except's first, whose rows
+  // are the only ones it gives (its other operands, disposed, are read at
+  // their last state, as a dependency is)
+  cutWith(p: DataNode<any>): boolean {
+    return this.variant === 'union' ? this.parents.includes(p) : this.parents[0] === p
+  }
+
   constructor(runtime: Runtime, variant: SetVariant, primary: DataNode<T>, others: readonly DataNode<T>[]) {
     // Operands validate + dedup BEFORE attach (validatedOperands throws on a
     // non-view operand without touching any parent's children — see its

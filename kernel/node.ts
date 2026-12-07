@@ -498,12 +498,12 @@ export abstract class DataNode<Out> {
         if (b !== null) b.nodeCame(this, reads)
       }
     // a view made over a node that is held (disposed, or cut off below a
-    // disposed node), whose rows it takes, is cut off as it is made: its
-    // first state is that node's last state, and it is told nothing more
-    // (cutBelow). A mirror is not: it can be moved.
+    // disposed node), whose rows come from it (cutWith), is cut off as it is
+    // made: its first state is that node's last state, and it is told
+    // nothing more (cutBelow). A mirror is not: it can be moved.
     if (!this.disposed && !this.moves())
       for (let i = 0; i < parents.length; i++)
-        if (parents[i].held && this.takesRowsFrom(parents[i])) {
+        if (parents[i].held && this.cutWith(parents[i])) {
           holdOff(this, true)
           break
         }
@@ -622,6 +622,16 @@ export abstract class DataNode<Out> {
   // of a reactive argument or of between's bounds, a mirror's control): its
   // first parent; every operand of a set operator (which overrides this).
   takesRowsFrom(p: DataNode<any>): boolean {
+    return this.parents[0] === p
+  }
+
+  // Whether this node is cut off when parent p is disposed (cutBelow), or
+  // made over p once p is held: its rows come from p. Its first parent; a
+  // union's every operand; an intersect's or an except's first operand only
+  // (its other operands only decide which of the first's rows it holds, as
+  // a dependency would: one disposed is read at its last state). Narrower
+  // than takesRowsFrom, which a broken backed source's cut uses (cutOff).
+  cutWith(p: DataNode<any>): boolean {
     return this.parents[0] === p
   }
 
@@ -778,7 +788,8 @@ export function cutOff(src: DataNode<any>): DataNode<any>[] {
 
 // A node was disposed (by its owner, by a scope's end, or by data: SCHEDULE
 // clause 4 stops a view that throws). Every view whose rows come from it,
-// or from a view over it (takesRowsFrom, the reach cutOff uses), is cut off:
+// or from a view over it (cutWith: a union's any operand, an intersect's or
+// an except's first only; narrower than the reach cutOff uses), is cut off:
 // taken out of every parent's children (a backed source is told its
 // listener left: nodeLeft), its births and the subscriptions of its
 // reactive arguments dropped, and held: it keeps its last state, which its
@@ -801,7 +812,7 @@ export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
     const kids = x.children
     for (let i = 0; i < kids.length; i++) {
       const c = kids[i]
-      if (!c.held && !c.moves() && staying(c) && c.takesRowsFrom(x)) {
+      if (!c.held && !c.moves() && staying(c) && c.cutWith(x)) {
         hold(c) // held now: met again through another path, it is skipped
         ;(over ??= []).push(c)
         stack.push(c)
