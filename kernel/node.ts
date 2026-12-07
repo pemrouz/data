@@ -807,9 +807,11 @@ export function cutOff(src: DataNode<any>): DataNode<any>[] {
 // disposed node's stale rows, rows that were gone. A mirror is not cut off,
 // nor the views below it (it can be moved; until then it reads its last
 // state). Gives the views cut off, for the commit in flight (Runtime.cutHere).
-// A view that the scope whose end is running disposes next (its scope's
-// dispose has begun, and it is not disposed yet) is not cut off: it is
-// disposed in a moment, and nothing is read of it in between.
+// A view that the scope whose end is running disposes later is cut off now
+// too, and makes its copy now (if it keeps one): the scope disposes what it
+// owns in the order it was made, and a child scope's cleanups run as that
+// child is disposed, so a cleanup may write between this dispose and its
+// own. Its own dispose makes no second copy.
 export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
   let over: DataNode<any>[] | null = null
   const stack: DataNode<any>[] = [gone]
@@ -819,7 +821,7 @@ export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
     const kids = x.children
     for (let i = 0; i < kids.length; i++) {
       const c = kids[i]
-      if (!c.held && !c.moves() && staying(c) && c.cutWith(x)) {
+      if (!c.held && !c.moves() && c.cutWith(x)) {
         hold(c) // held now: met again through another path, it is skipped
         ;(over ??= []).push(c)
         stack.push(c)
@@ -832,13 +834,6 @@ export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
 }
 
 const NO_NODES: DataNode<any>[] = []
-
-// Whether a view stays once the scope whose end may be running is done:
-// false for one its own scope is disposing now (DataNode.dispose,
-// cutBelow). Every other view stays.
-function staying(c: DataNode<any>): boolean {
-  return c.scope === null || !c.scope.disposed || c.disposed
-}
 
 // Take the views just cut off (held now) out of their parents' children:
 // one pass over each parent's children, however many of them were cut

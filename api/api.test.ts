@@ -11,7 +11,7 @@ import { deeplyFrozen } from '../conformance/value-kit.ts'
 import type { Teller } from '../seam/backing.ts'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
-import { scope, runInScope } from '../kernel/scope.ts'
+import { scope, runInScope, onCleanup } from '../kernel/scope.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -3634,13 +3634,16 @@ test('the copy a view cut off keeps reads each parent it reads from once: a unio
 })
 
 // Disposing a big graph. A scope's end disposes its nodes in the order they
-// were made, parents first. A view whose rows are its parents' copies them
-// as it goes while a parent can still change them (SCHEDULE clauses 2b and
-// 7: its reads give its last state from then on), each once: here the az
-// over a live source; the tap below it reads the az's copy. And a cut took
-// each view cut off out of each parent's children with an indexOf and a
-// splice, its parents' children squared for a fan.
-test('a scope\'s end copies a view\'s rows only while a parent can still change them, each view\'s once, keeping its order, and a cut takes the views cut off out of a parent\'s children in one pass (work counted)', () => {
+// were made, parents first. Each view below one it disposes is cut off at
+// that dispose, though the same scope disposes it later (a child scope's
+// cleanup may write in between: the next test). A view whose rows are its
+// parents' copies them as it goes while a parent can still change them
+// (SCHEDULE clauses 2b and 7: its reads give its last state from then on),
+// each once: here the az over a live source; the tap below it reads the
+// az's copy. And a cut took each view cut off out of each parent's
+// children with an indexOf and a splice, its parents' children squared for
+// a fan.
+test('a scope\'s end cuts off the views below a view it disposes at that dispose, copies a view\'s rows only while a parent can still change them, each view\'s once, keeping its order, and a cut takes the views cut off out of a parent\'s children in one pass (work counted)', () => {
   const rt = new Runtime()
   // every copy a view keeps is made inside Runtime.lastReads: count them
   const copies: string[] = []
@@ -3668,7 +3671,7 @@ test('a scope\'s end copies a view\'s rows only while a parent can still change 
     }
   }
   sc.dispose()
-  same(order, ['az', 'filter', 'tap'], 'made first, disposed first, none cut off before its own dispose')
+  same(order, ['az', 'filter (cut off)', 'tap (cut off)'], 'made first, disposed first; cut off at the az\'s dispose')
   same(copies, ['az'], 'the az copied its rows, once; the tap reads them through it')
   same(T[node].kept, null)
   same(outside[node].held, true)
@@ -3696,6 +3699,50 @@ test('a scope\'s end copies a view\'s rows only while a parent can still change 
   P.dispose()
   same(kids.length, 0)
   same(calls, 0, 'one pass over the dependency\'s children, no search and splice for each view')
+})
+
+// A scope disposes what it owns in the order it was made, and a child
+// scope's cleanups run as that child is disposed. So a cleanup of a child
+// scope made between P and the views below P runs after P's dispose and
+// before theirs: a write it makes must not reach them. They used to be
+// left uncut until their own dispose, as the scope disposed them next: a
+// filter with a dependency below P had its function called again and told
+// its sink a row went, and a union of P with a live view was told a row
+// came.
+test("a child scope's cleanup that writes between a scope's dispose of a view and of the views below it reaches none of them: they were cut off at the first dispose", () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 } }, { runtime: rt })
+  const D = $({ t: 0 }, { runtime: rt })
+  const Q = S.filter((r: any) => r.n > 100) // outside the scope, live
+  const X = scope()
+  let P: any, C: any, U: any, Z: any
+  let calls = 0
+  runInScope(X, () => {
+    P = S.filter((r: any) => r.n > 0)
+    const Y = scope() // a child scope (a child component), made before the views below P
+    runInScope(Y, () =>
+      onCleanup(() => {
+        D.set('t', 3)
+        S.set('q', { n: 200 })
+        S.get('a').set('n', 2)
+      }),
+    )
+    C = P.filter((r: any) => (calls++, r.n > (D.t as any)[value]), D) // below P, with a dependency
+    U = P.union(Q) // a union of P with a live view
+    Z = S.az('n').union(P) // an order's union with P, whose rows P's dispose freezes
+  })
+  const told: string[] = []
+  for (const [name, h] of [['C', C], ['U', U], ['Z', Z]] as const)
+    h.sink({ apply: (b: any) => told.push(name + ':' + b.rows.map((d: any) => d.op + ':' + d.key).join(',')) })
+  const last = { C: JSON.stringify(C[value]), U: JSON.stringify(U[value]), Z: JSON.stringify(Z[value]) }
+  calls = 0
+  X.dispose()
+  same(calls, 0)
+  same(told, [])
+  same(JSON.stringify(C[value]), last.C)
+  same(JSON.stringify(U[value]), last.U)
+  same(JSON.stringify(Z[value]), last.Z)
+  same([C[node].disposed, U[node].disposed, Z[node].disposed], [true, true, true])
 })
 
 // A view's function disposes P after P settled in the commit in flight:
