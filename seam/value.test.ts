@@ -146,14 +146,32 @@ test('value: bytes left over after the value are refused', () => {
   refused('Trailing', () => dec(bytes(9, 0, 4)))
 })
 
-test('value: text keeps a leading U+FEFF, NUL and astral characters; bad UTF-8 reads as U+FFFD', () => {
+test('value: text keeps a leading U+FEFF, NUL and astral characters; text that is not UTF-8 is refused', () => {
   for (const s of ['﻿', '﻿é', 'a\u0000b', '😀x', 'é'.repeat(40), 'k'.repeat(300), '']) {
     assert.strictEqual(dec(encodeValue(s)), s)
     assert.deepStrictEqual(dec(encodeValue({ [s]: s })), { [s]: s })
   }
-  // the decoder trusts the backing for UTF-8 (BACKING section 4): not refused
-  assert.strictEqual(dec(bytes(7, 1, 0xff)), '�')
-  assert.deepStrictEqual(dec(bytes(8, 1, 1, 0xff, 1)), { '�': null })
+  // BACKING section 4: not UTF-8 is refused, never read as U+FFFD
+  refused('NotUtf8', () => dec(bytes(7, 1, 0xff)))
+  refused('NotUtf8', () => dec(bytes(8, 1, 1, 0xff, 1))) // a key
+  refused('NotUtf8', () => dec(bytes(7, 2, 0xc3, 0x28))) // a lead byte without its follower
+  refused('NotUtf8', () => dec(bytes(7, 3, 0xed, 0xa0, 0x80))) // a lone surrogate, as UTF-8 would spell it
+  refused('NotUtf8', () => dec(bytes(7, 2, 0xc0, 0x80))) // an overlong form
+  const long = [...encodeValue('é'.repeat(20))]
+  long[long.length - 1] = 0x41 // the last follower byte broken, past the short-text path
+  refused('NotUtf8', () => dec(Uint8Array.from(long)))
+  assert.strictEqual(dec(bytes(7, 2, 0xc3, 0xa9)), 'é')
+})
+
+test('value: a varint is at most 10 bytes', () => {
+  const v = (n: number, last: number): number[] => [...Array(n - 1).fill(0x80), last]
+  assert.strictEqual(dec(Uint8Array.from([5, ...v(10, 0)])), 0) // ten bytes: read (not in its shortest form, trusted)
+  assert.strictEqual(dec(Uint8Array.from([7, ...v(10, 0)])), '')
+  refused('BadVarint', () => dec(Uint8Array.from([5, ...v(11, 0)])))
+  refused('BadVarint', () => dec(Uint8Array.from([9, ...v(11, 0)])))
+  refused('BadVarint', () => dec(Uint8Array.from([7, ...v(150, 0)])))
+  refused('BadVarint', () => dec(Uint8Array.from([5, ...Array(11).fill(0xff)]))) // runs past 10 bytes before the end
+  refused('PastEnd', () => dec(Uint8Array.from([5, ...Array(9).fill(0xff)]))) // ends inside its tenth byte
 })
 
 test('value: a lone surrogate is refused by the encoder (UTF-8 has no form for it)', () => {

@@ -3,10 +3,12 @@
 // 1. fero's hand-made value files (copied into golden/value/, see its
 //    README): every good file decodes to its stated value, and data's
 //    encoder gives the same bytes back; every bad file is refused with the
-//    reason fero names, except the few that only break what fero's strict
-//    read checks before a record is logged. data's decoder trusts the
-//    backing for those (BACKING.md section 4), so this file names each one,
-//    with why, and pins what it reads as.
+//    reason fero names, except exactly those BACKING.md C1 names: the three
+//    that only break the canonical form (a longer varint than needed, a
+//    repeated key, a whole number too big for tag 5), which data's decoder
+//    trusts the backing for (BACKING.md section 4), and the float file
+//    (SHAPES 4 takes tag 6). This file names each one, with why, and pins
+//    what it reads as.
 // 2. A seeded round trip of 10,000 values through data's encoder and
 //    decoder gives back each value: its key order, -0, NaN, the infinities,
 //    undefined fields, bytes, and text with any character but a lone
@@ -69,7 +71,9 @@ const good = files.filter((f) => f.startsWith('value-')).map(readGolden)
 const bad = files.filter((f) => f.startsWith('bad-value-')).map(readGolden)
 
 // The bad files the decoder refuses, by fero's own name for the reason.
-const REFUSED = new Set(['bad-value-deep-61.txt', 'bad-value-past-end.txt', 'bad-value-tag-0.txt', 'bad-value-tag-11.txt'])
+const REFUSED = new Set([
+  'bad-value-deep-61.txt', 'bad-value-past-end.txt', 'bad-value-tag-0.txt', 'bad-value-tag-11.txt', 'bad-value-key-not-utf8.txt',
+])
 
 // The bad files the decoder does NOT refuse, one by one, with why and what
 // it reads them as. fero's strict read refuses each before a record is
@@ -87,10 +91,6 @@ const TRUSTED: Record<string, { why: string; reads: unknown }> = {
     why: 'canonical form: a number past i32 is a float (tag 6), never an int. The varint is read for the number it says',
     reads: 2147483648,
   },
-  'bad-value-key-not-utf8.txt': {
-    why: "every text is UTF-8, which fero's strict read checks (SHAPES 1); data's decoder trusts it and reads the bad byte as U+FFFD",
-    reads: { '�': null },
-  },
   'bad-value-float.txt': {
     why: "not a form error: SHAPES 4 gives tag 6 to a float. fero's kernel refuses floats only until its own build step B11",
     reads: 1.5,
@@ -100,6 +100,10 @@ const TRUSTED: Record<string, { why: string; reads: unknown }> = {
 test('C1: the copied files are the 17 good and 9 bad ones, each bad one accounted for', () => {
   assert.strictEqual(good.length, 17)
   assert.strictEqual(bad.length, 9)
+  // the trusted files are exactly the four BACKING.md C1 names
+  assert.deepStrictEqual(Object.keys(TRUSTED).sort(), [
+    'bad-value-duplicate-key.txt', 'bad-value-float.txt', 'bad-value-int-big.txt', 'bad-value-int-long.txt',
+  ])
   for (const g of good) assert.strictEqual(g.head.form, 'value', g.name)
   for (const b of bad) {
     assert.strictEqual(b.head.form, 'value', b.name)

@@ -14,6 +14,8 @@ Each file is one value in fero's SHAPES section 4 form:
 
 `conformance/value.test.ts` reads them (BACKING.md check C1). Every good
 file must decode to its value, and data's encoder must give the same bytes.
-Every bad file must be refused, but for the few that only break what fero's
-strict read checks and data's decoder trusts (BACKING.md section 4); the
-test names each of those, with why.
+Every bad file must be refused, but for the four BACKING.md C1 names: the
+three that only break the canonical form, which data's decoder trusts the
+backing for (BACKING.md section 4), and the float file, which SHAPES 4
+takes (fero's `wire` refuses it only until its step B11). The test names
+each of those, with why.
