@@ -667,7 +667,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     }
     take.ending = true
     const rt = this.runtime
-    this.commitSeq = rt.seq + 1 // the take's commit, when it makes one
+    this.commitSeq = 0 // the take's commit: the one this source settles in (settle)
     try {
       if (dirty) rt.written(this as any) // the runtime's dirty list takes any node with inDirty + settle
       // the commit runs here: operators and sinks read the change records;
@@ -686,10 +686,14 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // runtime drops the commit, before the attaches deferred into the take
   // run: a sink asked for inside the take is refused, naming this fault,
   // like one asked for after (section 4). end() then throws the commit's
-  // error (with the refusals, clause 4's AggregateError).
+  // error (with the refusals, clause 4's AggregateError). The take's commit
+  // is the one this source settled in (settle sets commitSeq): the first
+  // of the flush, unless a commit unwound before this source's turn to
+  // settle, which leaves the take's change pending for the next commit
+  // (Runtime.dropCommit); that one does not break the source.
   private commitSeq = 0
   private readonly commitDropped = (seq: number, error: unknown): void => {
-    if (seq !== this.commitSeq) return // a later commit of the flush (a queued write)
+    if (seq !== this.commitSeq) return // not the commit this source settled in (a queued write's, or one before its turn)
     const why = error instanceof Error ? error.message : String(error)
     this.fail(new Error(`data: the take's commit did not complete, it unwound as it settled (BACKING.md B2): ${why}`, { cause: error }))
   }
@@ -841,6 +845,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   // ── the commit ─────────────────────────────────────────────────────────────
 
   settle(seq: number, origin: OriginToken): CommitBatch<T> | null {
+    this.commitSeq = seq // the take's commit (commitDropped)
     let rows: BackedChange[] | null = null
     for (const c of this.changes.values()) if (c.op !== null) (rows ??= []).push(c)
     if (rows === null) return null

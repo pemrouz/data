@@ -1221,6 +1221,125 @@ test('runtime: a commit that unwinds after a map left a row out names both, and 
   same(m.snapshot().get('b'), 3)
 })
 
+test('runtime: a commit that unwinds before a second source written in the batch settles: that source commits next, in the same flush, and a view made in the batch takes it once (conform, and as views made after it on a twin runtime)', () => {
+  // P and Q are written in one batch, then V is made over Q (its first
+  // state has Q's write: it keeps a birth). The commit unwinds as P
+  // settles (a fault in a node's ingest), before Q's turn. Before the fix
+  // the runtime dropped V's birth but Q kept its pending change for its
+  // next write: that commit gave V the batch again (an add for a key V
+  // had), and Q's sinks waited for an unrelated write.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { x: 0 })
+  const Q = new SourceNode<number>(rt, { a: 1 })
+  const fault = new Error('fan-out fault')
+  let arm = false
+  faulty(P, fault, () => arm)
+  const W = filter(Q, () => true) // made before the batch
+  conform(W)
+  const qSeen: string[] = []
+  Q.connect({ wantsOrder: false, origin: null, apply: (b) => qSeen.push(b.rows.map((d) => `${d.op}:${String(d.key)}`).join(',')) })
+  let V: DataNode<number> | null = null
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        P.write('x', [], 1) // P first in the dirty list
+        Q.write('b', [], 2)
+        V = filter(Q, () => true) // made after Q's write
+        conform(V)
+        arm = true
+      }),
+    (e: unknown) => e === fault, // the one error, as it was thrown
+  )
+  arm = false
+  same(rt.dropped?.error, fault)
+  same(qSeen, ['add:b']) // Q committed next, in the same flush
+  same([...W.snapshot().keys()], ['a', 'b'])
+  Q.write('c', [], 3) // conform: V takes c once, not the batch again
+  same(qSeen, ['add:b', 'add:c'])
+  const twin = new Runtime()
+  const Q2 = new SourceNode<number>(twin, { a: 1, b: 2, c: 3 })
+  same([...V!.snapshot()], [...filter(Q2, () => true).snapshot()])
+  same([...W.snapshot()], [...filter(Q2, () => true).snapshot()])
+  P.write('x', [], 2) // P goes on
+  same(P.get('x'), 2)
+})
+
+test('runtime: births held by a commit that unwinds after every source settled go with it: later views made in a batch take their batches once (conform, and as views made after them on a twin runtime)', () => {
+  const twinOf = (rows: Record<string, number>): number[][] => {
+    const t = new Runtime()
+    const S2 = new SourceNode<number>(t, rows)
+    return [...map(filter(S2, () => true), (v) => v).snapshot()] as any
+  }
+  // (1) The commit unwinds after B, made in the batch, was put on the
+  // commit's list and before it settled: B keeps the state it was made
+  // with, and its birth must go (a birth kept would be taken by a later
+  // commit that has births of its own, giving B a change it has).
+  {
+    const rt = new Runtime()
+    const S = new SourceNode<number>(rt, { a: 1 })
+    const F = filter(S, () => true)
+    const fault = new Error('fan-out fault')
+    let arm = false
+    faulty(F, fault, () => arm)
+    let B: DataNode<number> | null = null
+    assert.throws(
+      () =>
+        rt.batch(() => {
+          S.write('b', [], 2)
+          B = filter(S, () => true) // made after S's write: a birth
+          conform(B)
+          arm = true
+        }),
+      (e: unknown) => e === fault,
+    )
+    arm = false
+    same([...B!.snapshot().keys()], ['a', 'b'])
+    S.write('c', [], 3) // B takes c
+    rt.batch(() => {
+      S.write('d', [], 4)
+      map(filter(S, () => true), (v) => v) // a batch with births of its own
+    })
+    same([...B!.snapshot()], twinOf({ a: 1, b: 2, c: 3, d: 4 }))
+  }
+  // (2) The commit unwinds after B1, made in the batch, took F's change
+  // since its making (F's settled rows, kept for the commit's other
+  // births): what F gave at that commit must go too, or a view made over F
+  // in the next batch of the flush takes its change from those rows. Both
+  // batches are queued by an effect, so they commit in one flush.
+  {
+    const rt = new Runtime()
+    const S = new SourceNode<number>(rt, { a: 1 })
+    const C = new SourceNode<number>(rt, { t: 0 })
+    const F = filter(S, () => true)
+    const fault = new Error('fan-out fault')
+    let arm = false
+    let B1: DataNode<number> | null = null
+    let B2: DataNode<number> | null = null
+    C.connect({ wantsOrder: false, origin: null, apply: () => {
+      rt.batch(() => {
+        S.write('b', [], 2)
+        B1 = map(F, (v) => v) // a birth: F as it is now
+        faulty(B1, fault, () => {
+          const was = arm
+          arm = false
+          return was
+        })
+        S.write('c', [], 3) // B1 takes c at the commit, and its child throws
+        arm = true
+      })
+      rt.batch(() => {
+        S.write('d', [], 4)
+        B2 = map(F, (v) => v) // made after the write: F with d
+        conform(B2)
+      })
+    } })
+    assert.throws(() => C.write('t', [], 1), (e: unknown) => e === fault)
+    arm = false
+    same([...B2!.snapshot()], twinOf({ a: 1, b: 2, c: 3, d: 4 }))
+    same([...F.snapshot()], twinOf({ a: 1, b: 2, c: 3, d: 4 }))
+  }
+})
+
 test('runtime: a view made in a batch whose rebirth throws is stopped like any view that throws; the commit completes (clause 4, VERSION 5)', () => {
   // At the batch's commit a view made in it first takes each parent's
   // change since its making (rebirth), which reads the parent: here a

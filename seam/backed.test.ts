@@ -1650,6 +1650,38 @@ test('backed: a plain source written inside a take whose row throws as clause 8 
   assert.strictEqual(runtime().spanOwner, null)
 })
 
+test('backed: a commit that unwinds before the backed source\'s turn to settle leaves the take to the next commit of the flush: the source is not broken, and every view and sink takes the take once (B2)', () => {
+  // A plain source written inside the take is first in the runtime's dirty
+  // list; its commit unwinds as it settles (a fault in a node's ingest),
+  // before the backed source settles. Before the fix the take's change was
+  // dropped with that commit, never told to any view, and the source
+  // broke: the take's commit was taken to be the first of the flush.
+  const one = handTold({ a: { v: 1 } })
+  const seen = record(one.h)
+  const f = one.h.filter(() => true)
+  const fSeen = record(f)
+  conform(f[node])
+  const P = $({ x: 0 }) as any
+  const fault = new Error('the fan-out threw')
+  let arm = false
+  faulty(P, fault, () => {
+    const was = arm
+    arm = false
+    return was
+  })
+  one.t.begin(one.bytes)
+  one.t.notice(1 | BEFORE, one.num.a, 1, one.at.a[0], one.at.a[1], 0, 0)
+  P.set('x', 1) // P first in the dirty list
+  arm = true
+  assert.throws(() => one.t.end(), (e: unknown) => e === fault) // the one error, as it was thrown
+  assert.strictEqual(one.h[node].broken, false)
+  assert.deepStrictEqual(seen.batches, [[{ op: 'add', key: 'a', row: { v: 1 } }]])
+  assert.deepStrictEqual(fSeen.batches, [[{ op: 'add', key: 'a', row: { v: 1 } }]])
+  assert.deepStrictEqual(f[value], { a: { v: 1 } })
+  assert.strictEqual(runtime().spanOwner, null)
+  assert.strictEqual(runtime().midBatch, false)
+})
+
 test('backed: a sink asked for inside a take whose commit is dropped is refused, naming the fault; end() throws both errors (section 4, B2)', () => {
   // The fault is recorded as the commit is dropped, before the take's
   // deferred attaches run. Before the fix the sink attached first, its

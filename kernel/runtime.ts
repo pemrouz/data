@@ -397,22 +397,41 @@ export class Runtime {
   // node that settled before the throw holds the change, one after it does
   // not; its effects do not run; a node made inside the batch that had not
   // settled keeps the state it was made with; a row a filter or map left
-  // out stays out until it changes), and a dirty source that had not
-  // settled yet keeps its pending changes for its next commit. The write
-  // queue drains after it as after any commit, and deferred attaches run at
-  // the next commit of this flush, or at its end.
+  // out stays out until it changes).
+  //
+  // A source the commit had not settled yet (the commit unwound while the
+  // sources settled, before its turn: still flagged inDirty, as commitOnce
+  // clears the flag of each as it settles it) keeps its pending changes and
+  // stays dirty, so it commits next, in this flush, before any queued
+  // write. The nodes made inside the batch keep their births for that
+  // commit, which takes them: a birth is right only until the next commit,
+  // since a view made after the flush starts from the source's rows, which
+  // hold the pending change. (Before, such a source was taken off the dirty
+  // list and its change waited for its next write, while the births were
+  // dropped: that commit gave a view made in the batch the batch again, and
+  // a view made in between had it twice.) When every source had settled,
+  // no commit is left for the births, and they go with the commit. The
+  // write queue drains after it as after any commit, and deferred attaches
+  // run at the next commit of this flush, or at its end.
   private dropCommit(errors: unknown[]): void {
     const dirty = this.dirty
-    for (let i = 0; i < dirty.length; i++) dirty[i].inDirty = false
-    dirty.length = 0
+    let left = 0
+    for (let i = 0; i < dirty.length; i++) if (dirty[i].inDirty) dirty[left++] = dirty[i]
+    dirty.length = left
     const agenda = this._agenda
     for (let i = 0; i < agenda.length; i++) {
       agenda[i].clearInputs()
       agenda[i].settledSeq = 0
-      agenda[i].birth = null
+      if (left === 0) agenda[i].birth = null
     }
     agenda.length = 0
-    this.dropBorn()
+    if (left === 0) this.dropBorn()
+    else {
+      // what parents gave, shared by births: their state may have moved
+      // in the commit that unwound, so it is read again
+      this.sharedBirths = null
+      this.sharedNow = null
+    }
     // rows a filter or map left out before the unwind stay out (nothing is
     // rolled back): they are named with the other errors
     if (this.rowFaults !== null) this.reportRows(errors)
