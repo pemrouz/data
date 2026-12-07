@@ -12,7 +12,8 @@
 // backed source must be a new object, deeply frozen, and so must every row
 // its sink sees. A few operator views over the backed source (each under
 // conform(), so every batch they and the source send passes
-// conformance/legality.ts) must match the plain source's reads.
+// conformance/legality.ts) must match the plain source's reads. The plain
+// source's own batches pass conformance/legality.ts too.
 //
 // The exact check from reads. Each take's batch on the backed source must
 // equal, key by key, the change between the backed source's reads before
@@ -68,6 +69,7 @@ import type { RowBacking, RowNumber, RowRead, Teller } from '../seam/backing.ts'
 import { SAME, OUT } from '../seam/backing.ts'
 import { RefBacking, type TakeReport } from './backing-ref.ts'
 import { conform, conformScalar } from './harness.ts'
+import { LegalityChecker } from './legality.ts'
 import { Rand, deeplyFrozen, sameValue, show } from './value-kit.ts'
 
 const SEEDS = 200
@@ -496,6 +498,18 @@ function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[]
   return after
 }
 
+// The plain source's batches must be legal too (conformance/legality.ts;
+// clause 8: no phantom), so a plain-side phantom turns C2 red even where the
+// backed side sends an update of equal content beside it. conform()'s replay
+// is left out here: it tells a field holding undefined from no field, where
+// clause 10 does not (STATUS: found in data 4); check() replays the plain
+// source's sink at the deep-write layer instead (`told`).
+function legal(n: any): void {
+  const chk = new LegalityChecker<unknown>(n.opName)
+  chk.init(n.snapshot(), n.currentOrder() ?? undefined)
+  n.connect({ wantsOrder: true, origin: null, apply: (b: any) => chk.apply(b) })
+}
+
 const numericA = (r: any): boolean => r !== null && typeof r === 'object' && typeof r.a === 'number' && r.a > 0
 
 const SHAPES: readonly Shape[] = ['empty', 'again', 'late']
@@ -520,6 +534,7 @@ test(`C2: a backed source over the reference backing reads and tells as a plain 
     const pc = watch(w.P, false, where)
     const bc = watch(w.B, true, where)
     conform(w.B[node])
+    legal(w.P[node])
     const views = [w.B.filter(numericA), w.B.keys(), w.B.length()]
     conform(views[0][node])
     conform(views[1][node])
