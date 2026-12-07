@@ -874,6 +874,58 @@ test('a view made inside an open batch over a reactive view made before it, afte
   assert.deepStrictEqual(bad, [])
 })
 
+// The same, in a batch that an effect opens (clause 5 queues it): the
+// argument's commit has come, but the reactive view's param source has its
+// write waiting in the queue behind that batch, while the view already
+// reads the new value.
+test('a view made in a batch queued by an effect, over a reactive view whose param write waits behind it, applies the argument\'s change once', () => {
+  const plain = (v: any) => JSON.parse(JSON.stringify(v[value] ?? null))
+  const kids: [string, (g: any) => any][] = [
+    ['sum', (g) => g.sum('n')],
+    ['filter', (g) => g.filter(() => true)],
+    ['map', (g) => g.map((r: KRow) => r.n)],
+    ['distinct', (g) => g.distinct((r: KRow) => r.n)],
+    ['group', (g) => g.group(kOdd)],
+    ['keys', (g) => g.keys()],
+    ['values', (g) => g.values()],
+    ['mirror', (g) => g.mirror()],
+  ]
+  const bad: string[] = []
+  for (const [kn, kid] of kids) {
+    const s = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 7 } })
+    const c = $({ t: 0 })
+    let v: any
+    let armed = false
+    // connected before the reactive view's own effect on c: its batch runs first
+    c.sink({
+      apply() {
+        if (!armed) return
+        armed = false
+        batch(() => {
+          v = kid(g)
+          const n = v[node]
+          if (n.kind === 'scalar') conformScalar(n)
+          else conform(n)
+        })
+      },
+    })
+    const g = s.gt('n', c.get('t'))
+    try {
+      armed = true
+      c.set('t', 3)
+      assert.ok(v !== undefined)
+      try {
+        assert.deepStrictEqual(plain(v), plain(kid(g)))
+      } catch {
+        bad.push(`${kn}: ${JSON.stringify(plain(v))}, not ${JSON.stringify(plain(kid(g)))}`)
+      }
+    } catch (e: any) {
+      bad.push(`${kn}: ${(e.errors?.[0] ?? e).message}`)
+    }
+  }
+  assert.deepStrictEqual(bad, [])
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)

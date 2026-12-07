@@ -198,9 +198,11 @@ function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any
 
 // data 4 (K3): whether a source a node reads from, through any parent or
 // any reactive argument of a node above it (DataNode.args), was written in
-// the open batch (it waits in the runtime's dirty list), or is a backed
-// source whose take is open. Walked only for a node made inside an open
-// batch.
+// the open batch (it waits in the runtime's dirty list), has a write
+// waiting in the runtime's queue (a reactive view's param source, written
+// from an effect, while the view reads the new value already), or is a
+// backed source whose take is open. Walked only for a node made inside an
+// open batch.
 function writtenAbove(parents: readonly DataNode<any>[]): boolean {
   const seen = new Set<DataNode<any>>()
   const stack = parents.slice()
@@ -209,7 +211,8 @@ function writtenAbove(parents: readonly DataNode<any>[]): boolean {
     if (seen.has(x)) continue
     seen.add(x)
     if (x.kind === 'source') {
-      if ((x as { inDirty?: boolean }).inDirty === true || x.runtime.spanOwner === x) return true
+      const q = x as { inDirty?: boolean; queued?: number }
+      if (q.inDirty === true || (q.queued ?? 0) > 0 || x.runtime.spanOwner === x) return true
       continue
     }
     for (let i = 0; i < x.parents.length; i++) stack.push(x.parents[i])
@@ -739,6 +742,12 @@ export class SourceNode<T> extends DataNode<T> {
   // when empty; dropped at settle.
   declare merged: Map<RowKey, Merged<T>> | null
   declare inDirty: boolean // runtime dirty-list membership flag
+  // data 4 (K3): this source's writes waiting in the runtime's queue (a
+  // write from inside an effect, clause 5), not yet applied. A reactive
+  // view's hidden param source gets its write so, while the view already
+  // reads the argument's new value inside a batch: writtenAbove counts a
+  // source with a write waiting as written.
+  declare queued: number
 
   constructor(runtime: Runtime, value: Record<string, T> | T[], name = 'source') {
     super(runtime, 'source', name, [])
@@ -746,6 +755,7 @@ export class SourceNode<T> extends DataNode<T> {
     this.preBatchOrder = null
     this.merged = null
     this.inDirty = false
+    this.queued = 0
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
       // per-row mintKey/Map.set loop — a 231k-row ingest is O(1). Same
@@ -844,7 +854,11 @@ export class SourceNode<T> extends DataNode<T> {
   write(key: RowKey, path: Path, value: unknown, at?: number, ver?: number): void {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.write(key, path, value, at, ver))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.write(key, path, value, at, ver)
+      })
       return
     }
     const st = this.store
@@ -903,7 +917,11 @@ export class SourceNode<T> extends DataNode<T> {
   insert(row: T, at?: number): RowKey {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => void this.insert(row, at))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.insert(row, at)
+      })
       return -1
     }
     const key = this.ordered ? this.store.mintKey() : this.autoObjectKey()
@@ -926,7 +944,11 @@ export class SourceNode<T> extends DataNode<T> {
   remove(key: RowKey, path?: Path, ver?: number): void {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.remove(key, path, ver))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.remove(key, path, ver)
+      })
       return
     }
     if (ver !== undefined && (typeof ver !== 'number' || ver !== ver))
@@ -962,7 +984,11 @@ export class SourceNode<T> extends DataNode<T> {
   move(key: RowKey, to: number): void {
     const rt = this.runtime
     if (!rt.canWriteNow()) {
-      rt.queueWrite(() => this.move(key, to))
+      this.queued++
+      rt.queueWrite(() => {
+        this.queued--
+        this.move(key, to)
+      })
       return
     }
     if (!this.ordered)
