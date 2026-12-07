@@ -50,6 +50,13 @@
 // made one an inner node of another view, or its dependency); the nodes of
 // the views that stay live, and such an except's or intersect's other
 // operand, do not count.
+//
+// A view the run disposes gives its last state from then on (SCHEDULE
+// clause 2b): it is read after later writes, inside a batch (one such view
+// after a write now and then) and after it, and a sink attached to it as it
+// goes (deferred to the commit, inside a batch: clause 7) gets that state
+// first and is told nothing after. Every kind whose rows are its parents'
+// (an order, between, a set operator, tap, values) is met so.
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -147,6 +154,12 @@ const KINDS: Spec[] = [
   { name: 'length(fn)', scalar: false, base: false, outputOnly: true, make: (h) => h.length((r: Row) => (r.n % 2 ? 'odd' : 'even')) },
 ]
 const kind = (name: string) => KINDS.find((k) => k.name === name) as Spec
+// the kinds whose rows are their parents' (DataNode.readsThrough): disposed,
+// such a view keeps a copy of them while a parent can still change them
+const THROUGH = [
+  'az', 'az n', 'za 3', 'za n 3', 'za reactive k', 'between', 'between reactive', 'between by to', 'between by to of reactive',
+  'union', 'intersect', 'except', 'union2', 'intersect2', 'except2', 'tap', 'tap records', 'values', 'top k of n', 'limit 2', 'reverse',
+]
 
 interface View {
   h: any
@@ -199,14 +212,19 @@ test('views made at random points inside batches each take the batch once (seede
     made: 0, born: 0, reactiveBase: 0, argView: 0, two: 0, queued: 0, queued2: 0, queued3: 0, nested: 0,
     moved: 0, movedToBorn: 0, movedBack: 0, arrMoves: 0, dedupBorn: 0, disposed: 0, compared: 0, outputOnly: 0,
     overMirror: 0, movedToMirror: 0, turned: 0, keptBelow: 0, cut: 0, cutBorn: 0, cutCopied: 0, cutCompared: 0,
-    kept2: 0, kept2Compared: 0,
+    kept2: 0, kept2Compared: 0, gone: 0, goneCopied: 0, goneCompared: 0, goneInBatch: 0, goneSinks: 0,
   }
+  // the kinds whose rows are their parents' met disposed and read after
+  const goneKinds = new Set<string>()
   const mark = new Runtime() // node ids only grow: a source made here before a making gives a mark
   for (let seed = 1; seed <= SEEDS && fails.length === 0; seed++) {
     // let the seed before's nodes go (a runtime keeps a WeakRef to each, so
     // they live until the synchronous job ends)
     await new Promise((r) => setTimeout(r, 0))
     const R = new Rand(seed * 104729)
+    // the reads of disposed views inside a batch: their own draws, so the run
+    // makes the same views and writes as without them
+    const R2 = new Rand(seed * 7919)
     const rt = new Runtime()
     const rt2 = new Runtime()
     const keyed: Record<string, Row> = {}
@@ -343,6 +361,26 @@ test('views made at random points inside batches each take the batch once (seede
           const z = R.int(1e9)
           w((_S, _A, C) => C.set('z', z)) // C commits: a queued batch, if one waits, runs
         }
+      }
+    }
+    // the views disposed: each keeps the state it had then, and a sink
+    // attached to it as it went gets that state first and nothing after
+    type Gone = {
+      v: View
+      frozen: unknown
+      first: { rows: unknown; order: readonly unknown[] | null }
+      init: { rows: unknown; order: readonly unknown[] | null } | null
+      told: number
+    }
+    const goneViews: Gone[] = []
+    const goneNow = (when: string) => {
+      if (goneViews.length === 0) return
+      const g = R2.pick(goneViews)
+      counts.goneInBatch++
+      try {
+        assert.deepStrictEqual(readOf(g.v), g.frozen)
+      } catch (e: any) {
+        fails.push(`seed ${seed}, ${when}: ${g.v.path} (disposed): ${e.message.split('\n')[0]}`)
       }
     }
     let lastMade: { base: View; spec: Spec; batch: number } | null = null
@@ -484,6 +522,26 @@ test('views made at random points inside batches each take the batch once (seede
       if (all) disposeAll(v.h[node])
       for (const r of gone) if (!r.h[node].disposed) r.h.dispose()
       counts.disposed++
+      // each view disposed keeps the state its last batch told (or its first
+      // state, if none came since): read from now on, and a sink attached
+      for (const r of gone) {
+        const n = r.h[node]
+        checks.get(n)?.()
+        const g: Gone = { v: r, frozen: readOf(r), first: { rows: null, order: null }, init: null, told: 0 }
+        counts.gone++
+        if (n.kept !== null) counts.goneCopied++
+        if (n.kind !== 'scalar') {
+          const o = n.currentOrder()
+          g.first = { rows: plain(Object.fromEntries(n.snapshot())), order: o === null ? null : [...o] }
+          r.h.sink({
+            init: (snap: Map<unknown, unknown>, order?: readonly unknown[]) =>
+              void (g.init = { rows: plain(Object.fromEntries(snap as any)), order: order ? [...order] : null }),
+            apply: () => void g.told++,
+          })
+          counts.goneSinks++
+        }
+        goneViews.push(g)
+      }
       if (cut.size > 0) counts.keptBelow++
       // each view cut off keeps the state its last batch told (or its first
       // state, if none came since), and from now on keeps what it reads now
@@ -508,8 +566,10 @@ test('views made at random points inside batches each take the batch once (seede
     const steps = (count: number, where: string) => {
       for (let i = 0; i < count; i++) {
         const p = R.int(10)
-        if (p < 5) write()
-        else if (p < 8) make(where)
+        if (p < 5) {
+          write()
+          if (R2.chance(0.5)) goneNow(`a write in batch ${batchNo}`)
+        } else if (p < 8) make(where)
         else if (p < 9) move()
         else if (R.chance(0.3)) dispose()
       }
@@ -575,6 +635,21 @@ test('views made at random points inside batches each take the batch once (seede
         }
       }
       for (const h of made.reverse()) if (!h[node].disposed) disposeAll(h[node])
+      for (const g of goneViews) {
+        counts.goneCompared++
+        const name = g.v.spec?.name
+        if (name !== undefined && THROUGH.includes(name)) goneKinds.add(name)
+        try {
+          assert.deepStrictEqual(readOf(g.v), g.frozen)
+          if (g.v.h[node].kind !== 'scalar') {
+            assert.deepStrictEqual(g.init, g.first, 'a sink attached as it went: its first state')
+            assert.strictEqual(g.told, 0, 'a sink attached as it went: told nothing after')
+          }
+          checks.get(g.v.h[node])?.()
+        } catch (e: any) {
+          fails.push(`seed ${seed}, ${when}: ${g.v.path} (made in batch ${g.v.inBatch}, disposed): ${e.message.split('\n')[0]}`)
+        }
+      }
     }
     for (let step = 0; step < STEPS && fails.length === 0; step++) {
       batchNo++
@@ -609,7 +684,9 @@ test('views made at random points inside batches each take the batch once (seede
     made: 2200, born: 1200, reactiveBase: 800, argView: 300, two: 120, queued: 350, queued2: 200, queued3: 110,
     nested: 190, moved: 650, movedToBorn: 25, movedBack: 12, arrMoves: 250, dedupBorn: 50, disposed: 200,
     compared: 40000, outputOnly: 130, overMirror: 60, movedToMirror: 40, turned: 20, keptBelow: 35, cut: 75,
-    cutBorn: 25, cutCopied: 10, cutCompared: 1000, kept2: 8, kept2Compared: 30,
+    cutBorn: 25, cutCopied: 10, cutCompared: 1000, kept2: 8, kept2Compared: 30, gone: 340, goneCopied: 150,
+    goneCompared: 4600, goneInBatch: 1600, goneSinks: 280,
   }
   for (const [k, n] of Object.entries(floors)) assert.ok(counts[k as keyof typeof counts] >= n, `${k}: ${counts[k as keyof typeof counts]}, under ${n}`)
+  assert.deepStrictEqual(THROUGH.filter((k) => !goneKinds.has(k)), [], 'every kind whose rows are its parents\' met disposed')
 })
