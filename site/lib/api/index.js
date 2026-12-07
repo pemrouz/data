@@ -31,6 +31,10 @@ import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/in
 import { ingest as seamIngest } from '../seam/index.js'
 import { BackedSource } from '../seam/backed.js'
                                                     
+// data 5: the backing's calls, for a shell that implements them (fero
+// imports this one entry from source); their shipped twins are in
+// types/public.d.ts
+                                                                                
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
 
@@ -183,6 +187,7 @@ function connectPath(
   opts            ,
 )                     {
   const src = state.source 
+  src.assertUsable() // a broken backed source throws now, not at a deferred attach
   const key = state.path[0]          
   const rest = state.path.slice(1)
   const clone = opts.clone === false ?    (v   ) => v :    (v   ) => (v === undefined ? v : (structuredClone(v)     ))
@@ -369,6 +374,7 @@ function makeMethod(state             , name        )                          {
         // attachSettled on every root form: the sink constructor / mirror
         // seed reads the snapshot, so a mid-batch attach defers the whole
         // thing to the batch's commit (clause 7 — no overlap, no gap).
+        n.assertUsable() // a broken backed source throws now, not at a deferred attach
         if (Array.isArray(a) && (b === undefined || (typeof b === 'object' && b !== null))) {
           return attachSettled(n.runtime, () =>
             n.connect(new V2RecordSink(n, (r                ) => (a                    ).push(r), (b              ) ?? {})),
@@ -473,6 +479,7 @@ function makeMethod(state             , name        )                          {
         if (typeof s?.apply !== 'function') throw new Error('data: sink() takes { apply(batch), wantsOrder?, origin?, init? }')
         if (n.kind === 'scalar')
           throw new Error('data: sink() attaches to collection views — subscribe a scalar via connect(anchor, fn) records')
+        n.assertUsable() // a broken backed source throws now, not at a deferred attach
         // attachSettled: a mid-batch sink() defers init+connect to the
         // batch's commit (clause 7 — init is the settled state, the batch's
         // own deltas are not redelivered).
@@ -501,6 +508,8 @@ function makeMethod(state             , name        )                          {
 
 function operatorCall(state             , prop        , def     )                          {
   return (...rawArgs           ) => {
+    // A broken backed source makes no view, not even a cached one.
+    state.node.assertUsable()
     // Unwrap ROOT-view handle args to their nodes (set-ops take view
     // operands). CHILD handles pass through intact — a path-addressed
     // reactive param ("cfg.t") must keep its path; reactiveArg reads
@@ -656,9 +665,15 @@ export function handleFor(n               )      {
 
                              
                                                                                      
+                                                                           
+                                                                            
+                                                                       
+                            
  
 
 export function backed(backing            , opts             = {})      {
-  const src = new BackedSource(defaultRuntime, backing, opts.name)
+  const rt = opts.runtime ?? defaultRuntime
+  if (!(rt instanceof Runtime)) throw new Error('data: backed(backing, { runtime }) takes a Runtime')
+  const src = new BackedSource(rt, backing, opts.name)
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }

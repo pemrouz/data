@@ -23,7 +23,10 @@
 // every take after bind must bring full notices: a notice without bytes,
 // or a row's first notice without the row before, breaks a promise and
 // throws, naming it (B4). The take that turns listening on comes as
-// read-again items (B5): data reads each named row as it is now.
+// read-again items (B5): data reads each named row as it is now. Each
+// notice's flags, lengths and offsets are checked before anything of it is
+// kept (B3): bits 6 and 7 are 0, bit 4 is refused while data asks for
+// whole rows, and a row's bytes are at least one byte inside the take's.
 //
 // A take's change records follow data's own merge rules for two changes
 // to one row in one commit (SourceNode.applyAdd/applyRemove/recordUpdate):
@@ -41,13 +44,22 @@
 // first time an operator or sink reads them, then keeps them, so every
 // listener of the commit shares one value. Reading one after the take's
 // end() throws, loudly: the backing may reuse the bytes.
+//
+// A broken promise (B2 to B6), or the shell's abort(), drops the take and
+// breaks the source (BACKING.md section 4): from then on every read, take,
+// view and sink made on it throws, naming the first fault. A begin from
+// inside a data call, or while another backed source's take is open on the
+// same runtime, is refused and breaks the source too: the backing's reads
+// may already show the take that data refused. A call from inside the
+// take's own commit leaves that commit to complete. end() may throw clause
+// 4's AggregateError after a completed commit; that does not break it.
 
 import { DataNode } from '../kernel/node.js'
                                                    
                                                                                             
 import { decodeValue } from './value.js'
                                                                           
-import { BEFORE, SAME, OUT } from './backing.js'
+import { BEFORE, SAME, FIELDS, OUT } from './backing.js'
 
 const EMPTY_PATH       = Object.freeze([])                   
 const NO_BYTES = new Uint8Array(0)
@@ -62,10 +74,12 @@ class ReadSlot                    {
   len = 0
 }
 
-// One take, while it is told. `open` turns false at end(): change records
+// One take, while it is told. `ending` turns true when end() starts its
+// commit; `open` turns false when that commit is done: change records
 // refuse reads from then on.
 class Take {
   open = true
+  ending = false
            bytes            
            dead          // the source was disposed: the take is ignored
   constructor(bytes            , dead         ) {
@@ -150,6 +164,20 @@ function sameByValue(a                   , ai        , al        , b            
   return true
 }
 
+// Is [at, at + len) a row's bytes inside a take of `size` bytes? A value is
+// never zero bytes (SHAPES 4 starts each with a tag byte), and offsets are
+// whole numbers (B3).
+function inside(at        , len        , size        )          {
+  return Number.isInteger(at) && Number.isInteger(len) && at >= 0 && len >= 1 && at + len <= size
+}
+
+// A row before: length 0 is "no row" (pat -1, not given, or any offset in
+// the take); otherwise a row's bytes inside the take (B3, B4).
+function beforeInside(pat        , plen        , size        )          {
+  if (plen === 0) return pat === -1 || (Number.isInteger(pat) && pat >= 0 && pat <= size)
+  return inside(pat, plen, size)
+}
+
 // The Teller the backing gets at bind(): each call lands on the source.
 class BackedTeller                   {
                    src                   
@@ -168,6 +196,9 @@ class BackedTeller                   {
   end()       {
     this.src.takeEnd()
   }
+  abort(reason        )       {
+    this.src.takeAbort(reason)
+  }
 }
 
 export class BackedSource              extends DataNode    {
@@ -177,6 +208,8 @@ export class BackedSource              extends DataNode    {
                                        // the text key of each row number seen
                            
                                              // the take's rows, by text key
+                                           // the fields data asked for at listen(); null: whole rows
+                              // the first fault: once set, the source is broken (BACKING.md section 4)
 
   constructor(runtime         , backing            , name = 'backed') {
     super(runtime, 'source', name, [])
@@ -186,8 +219,10 @@ export class BackedSource              extends DataNode    {
     this.keys = []
     this.take = null
     this.changes = new Map()
+    this.fields = null
+    this.fault = null
     backing.bind(new BackedTeller(this))
-    backing.listen(true, null) // step 1: always listening, to the whole row
+    backing.listen(true, this.fields) // step 1: always listening, to the whole row
   }
 
   // ── reads: each one goes to the backing and makes a new value ─────────────
@@ -195,8 +230,10 @@ export class BackedSource              extends DataNode    {
   // A row by text key: one find(), one value made. Keys are text: any other
   // key is not a row here (as a plain object source misses a number key).
   get(key        )                {
+    if (this.fault !== null) throw this.brokenNow()
     if (typeof key !== 'string') return undefined
     const r = this.rr
+    r.key = key // find() leaves the key it is given: never a stale one
     if (!this.backing.find(key, r)) return undefined
     return decodeValue(r.buf, r.at, r.len)     
   }
@@ -206,26 +243,31 @@ export class BackedSource              extends DataNode    {
   }
 
   hasRow(key        )          {
+    if (this.fault !== null) throw this.brokenNow()
     return typeof key === 'string' && this.backing.numOf(key) !== -1
   }
 
   // The row's version, from the backing; undefined when the row is not
   // there or has none (NaN).
   versionOf(key        )                     {
+    if (this.fault !== null) throw this.brokenNow()
     if (typeof key !== 'string') return undefined
     const r = this.rr
+    r.key = key
     if (!this.backing.find(key, r)) return undefined
     const v = r.ver
     return v === v ? v : undefined
   }
 
   rowCount()         {
+    if (this.fault !== null) throw this.brokenNow()
     return this.backing.size()
   }
 
   // One pass, a new frozen row per visit, in the backing's order (a backed
   // source has no order to give: BACKING.md section 5 item 6).
   each(fn                               )       {
+    if (this.fault !== null) throw this.brokenNow()
     const r = new ReadSlot() // its own: fn may read rows by key while the pass runs
     this.backing.pass(r, () => fn(r.key, decodeValue(r.buf, r.at, r.len)     ))
   }
@@ -241,6 +283,7 @@ export class BackedSource              extends DataNode    {
   // and its row numbers' order must not leave data (BACKING.md section 5
   // item 5). One pass; no row is made.
   edgeKey(first         )                     {
+    if (this.fault !== null) throw this.brokenNow()
     let best                    
     const r = new ReadSlot()
     this.backing.pass(r, () => {
@@ -248,6 +291,37 @@ export class BackedSource              extends DataNode    {
       if (best === undefined || (first ? k < best : k > best)) best = k
     })
     return best
+  }
+
+  // ── a broken source (BACKING.md section 4) ────────────────────────────────
+  //
+  // When the backing breaks a promise (B2 to B6) or the shell aborts a take,
+  // data drops the take and closes its batch. The backing's reads may
+  // already show that take, so this source's views could no longer be kept
+  // right: from then on every read, every take, and every view or sink made
+  // on it throws, naming the first fault. Other sources go on.
+
+  // The first fault is kept; a later one is not (it names the same break).
+          fail(e       )        {
+    if (this.fault === null) this.fault = e
+    return e
+  }
+
+          brokenNow()        {
+    const first = (this.fault         ).message.replace(/^data: /, '')
+    return new Error(
+      `data: the backed source ${JSON.stringify(this.opName)} is broken, since: ${first} — every read, take, view and sink on it throws; make a new backed source`,
+      { cause: this.fault },
+    )
+  }
+
+  get broken()          {
+    return this.fault !== null
+  }
+
+  // DataNode: no view or subscription is made on a broken source.
+  assertUsable()       {
+    if (this.fault !== null) throw this.brokenNow()
   }
 
   // ── writes: refused (BACKING.md section 8) ────────────────────────────────
@@ -269,58 +343,78 @@ export class BackedSource              extends DataNode    {
   }
 
   // ── the take, as the Teller tells it ──────────────────────────────────────
+  //
+  // Every broken promise marks the source broken (fail) and drops the take.
+  // A call made from inside the take's own commit (a sink of this commit
+  // calling begin, notice, end or abort) never touches the take in flight:
+  // that commit completes, and the source is broken after it.
 
   takeBegin(bytes            )       {
+    if (this.fault !== null) throw this.brokenNow()
     const open = this.take
     if (open !== null) {
-      this.abort(open) // so the runtime is not left mid-batch
-      throw broken('B2', 'begin() came while the take before had not ended')
+      if (open.ending)
+        throw this.fail(broken('B2', 'a take was told from inside a data call: begin() came from inside the commit of the take before (a sink or effect of its end())'))
+      throw this.failTake(open, broken('B2', 'begin() came while the take before had not ended'))
     }
-    if (!(bytes instanceof Uint8Array)) throw broken('B2', 'begin() takes the take\'s bytes, a Uint8Array')
+    if (!(bytes instanceof Uint8Array)) throw this.fail(broken('B2', 'begin() takes the take\'s bytes, a Uint8Array'))
     if (this.disposed) {
       this.take = new Take(bytes, true)
       return
     }
+    const rt = this.runtime
+    const other = rt.spanOwner
+    if (other !== null && other !== this)
+      throw this.fail(
+        broken('B2', `begin() came while another backed source's take (${JSON.stringify((other                ).opName)}) was open on this runtime: one take at a time on a runtime, each one commit of its own (give each server its own runtime)`),
+      )
     try {
-      this.runtime.openBatch()
+      rt.openBatch(this)
     } catch (e) {
-      throw broken('B2', `a take was told from inside a data call (a batch or an effect): ${(e         ).message}`)
+      throw this.fail(broken('B2', `a take was told from inside a data call (a batch or an effect): ${(e         ).message}`))
     }
     this.take = new Take(bytes, false)
   }
 
   takeNotice(flags        , num           , ver        , at        , len        , pat        , plen        )       {
+    if (this.fault !== null) throw this.brokenNow()
     const take = this.take
-    if (take === null) throw broken('B2', 'a notice came outside a take (no begin())')
+    if (take === null) throw this.fail(broken('B2', 'a notice came outside a take (no begin())'))
+    if (take.ending) throw this.fail(broken('B2', 'a notice came from inside its take\'s commit (after end())'))
     if (take.dead) return
     try {
       this.notice(take, flags, num, at, len, pat, plen)
     } catch (e) {
-      this.abort(take)
-      throw e
+      throw this.failTake(take, e         )
     }
   }
 
   takeAgain(num           , pat        , plen        )       {
+    if (this.fault !== null) throw this.brokenNow()
     const take = this.take
-    if (take === null) throw broken('B2', 'a read-again item came outside a take (no begin())')
+    if (take === null) throw this.fail(broken('B2', 'a read-again item came outside a take (no begin())'))
+    if (take.ending) throw this.fail(broken('B2', 'a read-again item came from inside its take\'s commit (after end())'))
     if (take.dead) return
     try {
       this.readAgain(take, num, pat, plen)
     } catch (e) {
-      this.abort(take)
-      throw e
+      throw this.failTake(take, e         )
     }
   }
 
+  // The take's commit. It may throw clause 4's AggregateError when a sink
+  // threw: the commit has then completed, and the source is not broken (B2).
   takeEnd()       {
+    if (this.fault !== null) throw this.brokenNow()
     const take = this.take
-    if (take === null) throw broken('B2', 'end() came outside a take (no begin())')
+    if (take === null) throw this.fail(broken('B2', 'end() came outside a take (no begin())'))
+    if (take.ending) throw this.fail(broken('B2', 'end() came from inside its take\'s commit (end() twice)'))
     if (take.dead) {
       this.take = null
       take.open = false
       return
     }
+    take.ending = true
     let dirty = false
     for (const c of this.changes.values()) {
       if (c.op !== null) {
@@ -338,9 +432,38 @@ export class BackedSource              extends DataNode    {
     }
   }
 
-  // A broken promise ends the take: nothing of it is committed, and the
-  // runtime's batch is closed so later commits still run.
-          abort(take      )       {
+  // The shell could not finish the take (B2): drop it, close data's batch,
+  // and mark the source broken. Called again, or after a broken promise
+  // already dropped the take, it does nothing more. From inside the take's
+  // own commit it leaves the commit in flight alone.
+  takeAbort(reason        )       {
+    const take = this.take
+    const e = new Error(`data: the shell aborted a take (BACKING.md B2): ${String(reason)}`)
+    if (take === null || take.ending) {
+      this.fail(e)
+      return
+    }
+    this.fail(e)
+    this.drop(take) // may throw: attaches deferred into the take that failed
+  }
+
+  // A broken promise inside a take: the source is broken, and the take is
+  // dropped so the runtime is not left mid-batch. If closing the batch
+  // throws too (an attach deferred into the take failed), that error is the
+  // cause of the one thrown.
+          failTake(take      , e       )        {
+    this.fail(e)
+    try {
+      this.drop(take)
+    } catch (late) {
+      if (e.cause === undefined) (e                       ).cause = late
+    }
+    return e
+  }
+
+  // Nothing of the take is committed; the runtime's batch is closed, so
+  // writes to other sources made during the take still commit.
+          drop(take      )       {
     take.open = false
     this.take = null
     this.changes.clear()
@@ -361,6 +484,17 @@ export class BackedSource              extends DataNode    {
 
           notice(take      , flags        , num           , at        , len        , pat        , plen        )       {
     const bytes = take.bytes
+    // B3, checked before anything of the notice is kept: the flags, and
+    // every length and offset (a row's bytes are at least one byte, and
+    // inside the take's bytes)
+    if (flags !== (flags & 0x3f))
+      throw broken('B3', `a notice's flags are ${String(flags)}: bits 6 and 7 are 0, and nothing above them is set`)
+    if ((flags & FIELDS) !== 0 && this.fields === null)
+      throw broken('B3', 'a notice has flag bit 4 (only the listeners\' fields) while data asked for whole rows')
+    if (at !== -1 && !inside(at, len, bytes.length))
+      throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes (at -1: no bytes)`)
+    if (!beforeInside(pat, plen, bytes.length))
+      throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes (at -1: not given)`)
     const before = (flags & BEFORE) !== 0
     const key = this.keyFor(num, before && plen === 0)
     let c = this.changes.get(key)
@@ -368,8 +502,6 @@ export class BackedSource              extends DataNode    {
       // B4: while data listens, a row's first notice in a take carries the
       // row as data was last told it; length 0 is "no row before"
       if (!before) throw broken('B4', `row ${JSON.stringify(key)}'s first notice in a take came without the row before (flag bit 2)`)
-      if (plen > 0 && !(pat >= 0 && pat + plen <= bytes.length))
-        throw broken('B2', `row ${JSON.stringify(key)}'s row before is outside the take's bytes`)
       c = new BackedChange(key, take)
       if (plen > 0) {
         c.live = true
@@ -394,8 +526,7 @@ export class BackedSource              extends DataNode    {
       return
     }
     // the row is there after the record: its bytes must come while data listens
-    if (at < 0) throw broken('B4', `row ${JSON.stringify(key)}: a notice came without the row's bytes while data listens`)
-    if (!(at + len <= bytes.length)) throw broken('B2', `row ${JSON.stringify(key)}'s bytes are outside the take's bytes`)
+    if (at === -1) throw broken('B4', `row ${JSON.stringify(key)}: a notice came without the row's bytes while data listens`)
     c.rb = bytes
     c.ra = at
     c.rl = len
@@ -410,6 +541,8 @@ export class BackedSource              extends DataNode    {
 
           readAgain(take      , num           , pat        , plen        )       {
     const bytes = take.bytes
+    if (!beforeInside(pat, plen, bytes.length))
+      throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes`)
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
     let key        
@@ -418,8 +551,6 @@ export class BackedSource              extends DataNode    {
       this.keys[num] = key
     } else key = this.keyFor(num, false)
     if (this.changes.has(key)) throw broken('B5', `row ${JSON.stringify(key)} came more than once in a take that reads again`)
-    if (plen > 0 && !(pat >= 0 && pat + plen <= bytes.length))
-      throw broken('B2', `row ${JSON.stringify(key)}'s row before is outside the take's bytes`)
     const c = new BackedChange(key, take)
     c.again = true
     if (plen > 0) {
@@ -429,7 +560,11 @@ export class BackedSource              extends DataNode    {
     }
     c.live = now
     if (now) {
-      c.rb = r.buf.slice(r.at, r.at + r.len) // the read's buffer is the backing's to reuse
+      // the read's buffer is the backing's to reuse: copy the row into a
+      // plain Uint8Array of its own (a Node Buffer's slice() is a view)
+      const own = new Uint8Array(r.len)
+      own.set(r.buf.subarray(r.at, r.at + r.len))
+      c.rb = own
       c.ra = 0
       c.rl = r.len
       c.op = plen > 0 ? 'update' : 'add'

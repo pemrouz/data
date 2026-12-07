@@ -1,6 +1,6 @@
 {
  "dependencies": 0,
- "tests": 390,
+ "tests": 414,
  "SCHEDULE_VERSION": 4,
  "SCHEMA_VERSION": 3,
  "operators": {
@@ -232,5 +232,5 @@
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-12-06T23:50:24.651Z"
+ "builtAt": "2026-12-07T01:00:34.443Z"
 }

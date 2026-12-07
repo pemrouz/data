@@ -148,5 +148,6 @@ export function materialize   (snap                , order                      
 export function connectRecords   (node             , arr                  , opts             = {})                     {
   // attachSettled: the sink CONSTRUCTOR emits the initial whole-value record,
   // so a mid-batch attach defers construction+connect together (clause 7).
+  node.assertUsable() // a broken backed source throws now, not at a deferred attach
   return attachSettled(node.runtime, () => node.connect(new V2RecordSink(node, (r) => arr.push(r), opts)))
 }

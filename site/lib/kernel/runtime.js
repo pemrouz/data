@@ -176,20 +176,36 @@ export class Runtime {
   // batch()'s entry and closeBatch() its exit, split in two. A take is never
   // told from inside a data call, so openBatch() refuses while a batch is
   // open or a commit is flushing. Nothing else calls these: batch() and the
-  // write path are unchanged.
-  openBatch()       {
+  // write path are unchanged. `owner` (the backed source) is kept while the
+  // batch is open, so a second source can tell why it was refused.
+          span                = null
+
+  get spanOwner()                {
+    return this.span
+  }
+
+  openBatch(owner                = null)       {
     if (this.batchDepth !== 0 || this.flushing)
       throw new Error(
         'data: a batch that spans two calls opens only between commits — not inside batch(), not from an effect',
       )
     this.batchDepth = 1
+    this.span = owner
   }
 
+  // A write-free span commits nothing, so the attaches it deferred run here,
+  // against the unchanged state. Each runs even if one before it threw; the
+  // errors come back together (clause 4), as from a commit.
   closeBatch()       {
     if (this.batchDepth !== 1) throw new Error('data: closeBatch() without its openBatch(), or with a batch() still open')
     this.batchDepth = 0
+    this.span = null
     if (this.dirty.length > 0) this.flush()
-    if (this.attaches !== null) this.drainAttaches(null)
+    if (this.attaches !== null) {
+      const errors            = []
+      this.drainAttaches(errors)
+      if (errors.length > 0) throw new AggregateError(errors, `data: ${errors.length} attach(es) failed when the batch closed`)
+    }
   }
 
   withOrigin   (origin             , fn         )    {
@@ -225,7 +241,12 @@ export class Runtime {
           }
           continue
         }
-        this.commitOnce(errors)
+        try {
+          this.commitOnce(errors)
+        } catch (e) {
+          this.dropCommit()
+          throw e
+        }
       }
       // A write-free queued batch can leave deferred attaches with nothing
       // left to commit — run them against the settled end-of-flush state.
@@ -242,6 +263,30 @@ export class Runtime {
           _emitB                     = []
           _agenda                  = []
           _fx                     = []
+
+  // A settle (or a node's ingest) threw inside commitOnce. Without this the
+  // scratch above, the nodes' inputs and the dirty list kept the commit
+  // that threw, and every later commit, of any source, met it again and
+  // threw too. Clear what the commit left, so the next commit starts clean;
+  // the error still goes to the caller. Nothing is rolled back: the views
+  // of the commit that threw may be left part-settled (a node that settled
+  // before the throw holds the change, one after it does not), and a dirty
+  // source that had not settled yet keeps its pending changes for its next
+  // commit. The write queue and deferred attaches are left as they are.
+          dropCommit()       {
+    const dirty = this.dirty
+    for (let i = 0; i < dirty.length; i++) dirty[i].inDirty = false
+    dirty.length = 0
+    const agenda = this._agenda
+    for (let i = 0; i < agenda.length; i++) {
+      agenda[i].clearInputs()
+      agenda[i].settledSeq = 0
+    }
+    agenda.length = 0
+    this._emitN.length = 0
+    this._emitB.length = 0
+    this._fx.length = 0
+  }
 
           commitOnce(errors           )       {
     const seq = ++this.seq

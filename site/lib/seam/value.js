@@ -27,12 +27,14 @@
 //
 // The decoder TRUSTS the canonical form: fero's kernel reads every record
 // strictly before it logs it. So it does not check that a varint is in its
-// shortest form, that an object names each key once, that an int fits an
-// i32, or that a text is good UTF-8 (a bad byte reads as U+FFFD). It never
-// reads past the bytes it is given, and it refuses, with a ValueError:
+// shortest form, that an object names each key once, or that an int fits an
+// i32. It never reads past the bytes it is given, and it refuses, with a
+// ValueError:
 //   - a tag it does not know (0, or 11 and up: every tag must be understood,
 //     SHAPES 11.2) ........................................... code 'BadTag'
 //   - a value that runs past its end ......................... code 'PastEnd'
+//   - a varint longer than 10 bytes (more than 64 bits) ...... code 'BadVarint'
+//   - a text, or an object key, that is not UTF-8 (SHAPES 1) . code 'NotUtf8'
 //   - objects and arrays nested more than 60 deep (SHAPES 1) .. code 'TooDeep'
 //   - bytes left over after the value ........................ code 'Trailing'
 //     (a backing that gives a row's length gives it exactly)
@@ -44,7 +46,7 @@
 // small table of object keys already seen (strings, which are values): two
 // decodes of the same bytes give two different objects.
 
-                                                                                          
+                                                                                                                    
 
 export class ValueError extends Error {
            code                
@@ -60,7 +62,9 @@ export class ValueError extends Error {
 export const MAX_DEPTH = 60
 
 const EMPTY = new Uint8Array(0)
-const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true }) // SHAPES 1: a leading U+FEFF is text, never dropped
+// fatal: bytes that are not UTF-8 throw rather than read as U+FFFD. SHAPES 1:
+// a leading U+FEFF is text, never dropped (ignoreBOM).
+const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
 const UTF8_OUT = new TextEncoder()
 
 // Floats go through an 8-byte scratch array, so reading one makes no object.
@@ -97,6 +101,7 @@ class Reader {
       this.p = p
       return b
     }
+    const last = p + 8 // a varint is at most 10 bytes: the tenth is at p + 8
     let v = b & 0x7f
     let mul = 128
     for (;;) {
@@ -107,6 +112,8 @@ class Reader {
       b = u[p++]
       v += (b & 0x7f) * mul
       if (b < 0x80) break
+      if (p > last)
+        throw new ValueError('BadVarint', `data: a varint runs past 10 bytes (more than 64 bits), at byte ${p - 10}`)
       mul *= 128
     }
     this.p = p
@@ -124,7 +131,11 @@ class Reader {
       for (let i = 0; i < n; i++) or |= u[p + i]
       if (or < 0x80) return ascii(u, p, n)
     }
-    return UTF8.decode(u.subarray(p, p + n))
+    try {
+      return UTF8.decode(u.subarray(p, p + n))
+    } catch {
+      throw new ValueError('NotUtf8', `data: a text of ${n} bytes at byte ${p} is not UTF-8 (SHAPES 1)`)
+    }
   }
 
   key()         {
@@ -186,7 +197,11 @@ class Reader {
         const p = this.p
         if (n > this.end - p) this.pastEnd('bytes')
         this.p = p + n
-        return this.u8.slice(p, p + n) // a fresh copy each decode
+        // a fresh copy each decode, into a plain Uint8Array of its own: a
+        // Node Buffer's slice() is a view on the backing's memory
+        const out = new Uint8Array(n)
+        out.set(this.u8.subarray(p, p + n))
+        return out
       }
     }
     throw new ValueError(
@@ -259,11 +274,14 @@ export function decodeValue(buf            , at        , len        )          {
   r.u8 = buf
   r.p = at
   r.end = at + len
-  const v = r.value(0)
-  if (r.p !== r.end)
-    throw new ValueError('Trailing', `data: ${r.end - r.p} byte(s) left over after a value (at byte ${r.p})`)
-  r.u8 = EMPTY // keep no buffer alive between decodes
-  return v
+  try {
+    const v = r.value(0)
+    if (r.p !== r.end)
+      throw new ValueError('Trailing', `data: ${r.end - r.p} byte(s) left over after a value (at byte ${r.p})`)
+    return v
+  } finally {
+    r.u8 = EMPTY // keep no buffer alive between decodes, after a throw too
+  }
 }
 
 // ── the encoder ──────────────────────────────────────────────────────────────

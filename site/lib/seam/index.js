@@ -434,12 +434,17 @@ export function lane(target              , opts             = {})          {
 // backed row give two objects; equal versions say they are of the same row
 // state.
 export function versionOf(target              , key        )                     {
+  // a plain source first, with one read of the handle's node: this is the
+  // guard's hot path (data 4's cost); a backed source after it
+  if (target instanceof SourceNode) return target.versionOf(key)
   const n =
     target !== null && (typeof target === 'object' || typeof target === 'function')
-      ? (target       )[NODE] ?? target
-      : target
+      ? (target       )[NODE]
+      : undefined
+  if (n instanceof SourceNode) return n.versionOf(key)
   if (n instanceof BackedSource) return n.versionOf(key)
-  return resolveSource(target, 'versionOf').versionOf(key)
+  if (target instanceof BackedSource) return target.versionOf(key)
+  return resolveSource(target, 'versionOf').versionOf(key) // throws, naming what target is
 }
 
 // ── fromAsync: async / streaming sources ─────────────────────────────────────
@@ -630,6 +635,7 @@ export function wireSink(
   opts               = {},
 )                     {
   const node = resolveNode(target)
+  node.assertUsable() // a broken backed source throws now, not at a deferred attach
   const keyDomain = keyDomainOf(node)
   // attachSettled: a mid-batch wireSink defers the seq-0 snapshot emission +
   // connect to the batch's commit (clause 7 — the snapshot batch reflects the

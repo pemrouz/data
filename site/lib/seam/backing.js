@@ -42,6 +42,10 @@
 
 // What the backing tells data, once per take: begin, one notice per record
 // applied (or one again per row changed), end. Never from inside a data call.
+// Every begin is closed, on every path, by end or by abort (B2). end may
+// throw clause 4's AggregateError when a sink threw: the commit has then
+// completed. A broken promise or an abort breaks the source: from then on
+// every read, take, view and sink made on it throws (BACKING.md section 4).
                          
                                                                                      
          
@@ -55,6 +59,7 @@
          
                                                                                              
                                                
+                                                                                                         
  
 
 // A notice's flags: fero's SHAPES 10.6 field 1 (BACKING.md B3).
