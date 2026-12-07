@@ -474,8 +474,9 @@ counts.)*
   when it connects to the source itself (a sink, `connect`'s three forms,
   a path subscription on a row, `wireSink`, a DOM binding: each attaches
   to the node, section 5 item 1) and goes when it is disposed. A dedup
-  cache hit makes no node, so no call. A node made in a scope that has
-  already ended is disposed as it is made, so it makes no call either.
+  cache hit makes no node, so no call. A node made, or an effect
+  connected, in a scope that has already ended is disposed as it is made,
+  so it makes no call either.
   When the source itself is disposed while it listens, `data` tells
   `listen(false, null)`. A broken source (section 4) makes no call to the
   backing at all after its fault, `listen` included.
