@@ -492,7 +492,7 @@ function listSub(o: Out, backedSide: boolean): Sub | null {
     render(host, list(o.h, (row: unknown, key: string) => (keys.push(key), el('li', null, J([key, row])))))
   }
   if (backedSide && o.kind !== 'ordered') {
-    assert.throws(make, /list\(\) over an unordered view whose rows came from a backed source .* order the view first \(az or za\)/, `${o.name}: a list over it is refused`)
+    assert.throws(make, /list\(\) over an unordered view whose rows came from a backed source .* order the view last \(az or za after any filter\)/, `${o.name}: a list over it is refused`)
     assert.strictEqual(host.children.length, 0, `${o.name}: a refused list leaves nothing`)
     return null
   }

@@ -646,7 +646,10 @@ test('numbered: every output with no order of its own comes in text-key order, n
   // a DOM list over an unordered view is refused when made; ordered, it shows its order
   const doc = installMockDom().document
   const host = doc.createElement('ul')
-  assert.throws(() => render(host, list(f, (_r: unknown, k: string) => el('li', null, k))), /order the view first \(az or za\)/)
+  assert.throws(() => render(host, list(f, (_r: unknown, k: string) => el('li', null, k))), /order the view last \(az or za after any filter\)/)
+  // a filter of an ordered view has no order of its own: refused too, and
+  // the message says to order last
+  assert.throws(() => render(host, list(h.az('n').filter(() => true), (_r: unknown, k: string) => el('li', null, k))), /order the view last \(az or za after any filter\)/)
   assert.strictEqual(host.children.length, 0)
   render(host, list(f.az('n'), (_r: unknown, k: string) => el('li', null, k)))
   assert.deepStrictEqual(host.children.filter((c: any) => c.tag === 'li').map((c: any) => c.text), ['z', 'a', 'c', 'aa', 'b'])

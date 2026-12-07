@@ -800,10 +800,12 @@ class ListBinding {
     // A view with no arrival order and no order of its own (an unordered
     // view whose rows came from a backed source) would show its rows in the
     // order they came, which differs from server to server (BACKING.md
-    // section 5 item 6): refused, before anything is made.
+    // section 5 item 6): refused, before anything is made. A filter or map
+    // of an ordered view has no order of its own (data 4), so the message
+    // says to order last.
     if (this.view.noArrival && this.view.currentOrder() === null)
       throw new Error(
-        "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view first (az or za)",
+        "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
       )
     this.src = outward(this.view) // text keys, in the view's order
     this.recs = new Map()
