@@ -513,6 +513,31 @@ test('data 5: $(value, { runtime }) refuses anything but a Runtime; a view over 
   assert.deepStrictEqual(e.union(f)[value], { a: { val: 1 }, b: { val: 2 } })
 })
 
+test('data 5: $() and backed() refuse opts that are not a plain object, a Runtime given in place of opts, and a name that is not text', () => {
+  const rt = new Runtime()
+  const b = (): RefBacking => new RefBacking()
+  const makers: [string, (opts: unknown) => unknown][] = [
+    ['$(value', (opts) => $({ a: 1 }, opts as never)],
+    ['backed(backing', (opts) => backed(b(), opts as never)],
+  ]
+  const esc = (x: string): string => x.replace(/[$()]/g, '\\$&')
+  for (const [call, make] of makers) {
+    // a Runtime in place of opts: the message says how to pass it
+    assert.throws(() => make(rt), new RegExp(`^Error: data: ${esc(call)}, opts\\) takes the runtime as an option — pass \\{ runtime \\}, not the Runtime itself`), call)
+    for (const [bad, got] of [[null, 'null'], [5, 'number'], ['rt', 'string'], [[rt], 'an array'], [new Map(), 'an object of a class']] as const)
+      assert.throws(() => make(bad), new RegExp(`^Error: data: ${esc(call)}, opts\\) takes opts as a plain object \\{ runtime\\?, name\\? \\} \\(got ${got}\\)`), `${call}: ${got}`)
+    for (const [bad, got] of [[42, 'number'], [null, 'null'], [{}, 'object'], [Symbol('n'), 'symbol']] as const)
+      assert.throws(() => make({ name: bad }), new RegExp(`^Error: data: ${esc(call)}, \\{ name \\}\\) takes the name as text \\(got ${got}\\)`), `${call}: name ${got}`)
+    // still taken: a plain object (one with no prototype too), each field left out
+    assert.strictEqual(make({ runtime: rt, name: 'n' })[node].runtime, rt)
+    assert.strictEqual(make(Object.assign(Object.create(null), { runtime: rt }))[node].runtime, rt)
+    assert.strictEqual(make({})[node].runtime, runtime())
+    assert.strictEqual(make(undefined)[node].runtime, runtime())
+  }
+  assert.strictEqual($({}, { name: 'client' })[node].opName, 'client')
+  assert.strictEqual(backed(b(), {})[node].opName, 'backed')
+})
+
 // A view is linked to its parents before its first state is built; a view
 // whose making throws there must leave nothing behind (data 4 left the
 // half-made node in its parent's children for good).

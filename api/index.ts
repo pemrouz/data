@@ -698,12 +698,31 @@ export function $<T extends object>(v: T | unknown[], opts?: SourceOpts): any {
   let src: SourceNode<any>
   if (opts === undefined) src = new SourceNode(defaultRuntime, v as any)
   else {
-    const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
-    if (!(rt instanceof Runtime)) throw new Error('data: $(value, { runtime }) takes a Runtime')
-    src = new SourceNode(rt, v as any, opts.name)
+    const o = optsOf('$(value', opts)
+    src = new SourceNode(o.runtime, v as any, o.name)
   }
   void currentScope() // nodes self-register with the ambient scope in their ctor
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
+}
+
+// The options of $(value, opts) and backed(backing, opts) (BACKING.md
+// section 7), checked, since a caller that is not type-checked would
+// otherwise get a source on the wrong runtime and nothing would say so:
+// opts is a plain object (a Runtime given in its place is named), its
+// runtime a Runtime (the module's when left out), its name text.
+function optsOf(call: string, opts: unknown): { runtime: Runtime; name: string | undefined } {
+  if (opts instanceof Runtime)
+    throw new Error(`data: ${call}, opts) takes the runtime as an option — pass { runtime }, not the Runtime itself`)
+  const proto = opts !== null && typeof opts === 'object' ? Object.getPrototypeOf(opts) : undefined
+  if (proto !== Object.prototype && proto !== null)
+    throw new Error(
+      `data: ${call}, opts) takes opts as a plain object { runtime?, name? } (got ${opts === null ? 'null' : Array.isArray(opts) ? 'an array' : typeof opts === 'object' ? 'an object of a class' : typeof opts})`,
+    )
+  const { runtime: rt = defaultRuntime, name } = opts as { runtime?: unknown; name?: unknown }
+  if (!(rt instanceof Runtime)) throw new Error(`data: ${call}, { runtime }) takes a Runtime`)
+  if (name !== undefined && typeof name !== 'string')
+    throw new Error(`data: ${call}, { name }) takes the name as text (got ${name === null ? 'null' : typeof name})`)
+  return { runtime: rt, name }
 }
 
 // Handles for raw nodes (used by tests / the render layer).
@@ -728,9 +747,8 @@ export interface BackedOpts {
   readonly runtime?: Runtime
 }
 
-export function backed(backing: RowBacking, opts: BackedOpts = {}): any {
-  const rt = opts.runtime === undefined ? defaultRuntime : opts.runtime
-  if (!(rt instanceof Runtime)) throw new Error('data: backed(backing, { runtime }) takes a Runtime')
-  const src = new BackedSource(rt, backing, opts.name)
+export function backed(backing: RowBacking, opts?: BackedOpts): any {
+  const o = opts === undefined ? null : optsOf('backed(backing', opts)
+  const src = new BackedSource(o === null ? defaultRuntime : o.runtime, backing, o === null ? undefined : o.name)
   return wrap({ node: src, source: src, path: [], children: null, dedup: null, methods: null })
 }

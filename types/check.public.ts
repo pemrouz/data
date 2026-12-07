@@ -288,6 +288,12 @@ backed({ bind: () => {}, size: () => 0, find: () => false, read: () => false, nu
 backed(myBacking, { name: 'x', origin: Symbol('o') })
 // @ts-expect-error — BackedOpts' runtime is a Runtime, not any object
 backed(myBacking, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
+// @ts-expect-error — the runtime is an option: { runtime }, not the Runtime itself
+backed(myBacking, new Runtime())
+// @ts-expect-error — opts is an object, or left out; never null
+backed(myBacking, null)
+// @ts-expect-error — the name is text
+backed(myBacking, { name: 1 })
 
 // data 5: $(value, { runtime, name }) — a plain source on a runtime of its
 // own (BACKING.md section 7); batch() and runtime() stay on the module's
@@ -307,6 +313,10 @@ $(rows, { runtime: 'server-1' })
 $(rows, { name: 'x', origin: Symbol('o') })
 // @ts-expect-error — the name is text
 $(rows, { name: 1 })
+// @ts-expect-error — the runtime is an option: { runtime }, not the Runtime itself
+$(rows, serverRt)
+// @ts-expect-error — opts is an object, or left out; never null
+$(rows, null)
 
 void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst; void bkRead
 void onItsOwn; void onDefault; void namedOnly; void viaOpts
