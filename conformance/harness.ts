@@ -4,14 +4,16 @@
 // replay sink, and asserted ≡ the node's materialized state — any protocol
 // bug fails on the INTRODUCING commit. Every operator's test suite wraps its
 // nodes with these; an operator that passes its tests has, by construction,
-// also proven its change-stream legal and replayable.
+// also proven its change-stream legal and replayable. Each gives a check to
+// call at any later point: the node's state now is the one its batches told
+// (born.test.ts: a view cut off keeps the state its last batch told).
 
 import { LegalityChecker } from './legality.ts'
 import { ReplaySink, deepEq } from './replay.ts'
 import type { CommitBatch, RowKey } from '../contract/delta.ts'
 import type { DataNode } from '../kernel/node.ts'
 
-export function conform<T>(node: DataNode<T>): void {
+export function conform<T>(node: DataNode<T>): () => void {
   const checker = new LegalityChecker<T>(node.opName)
   const replay = new ReplaySink<T>(node.opName)
   const order = node.currentOrder()
@@ -26,10 +28,11 @@ export function conform<T>(node: DataNode<T>): void {
       replay.assertMatches(node.snapshot(), node.currentOrder() ?? undefined, batch.seq)
     },
   })
+  return () => replay.assertMatches(node.snapshot(), node.currentOrder() ?? undefined)
 }
 
 // Scalar nodes: value-shaped replay (node must expose value()).
-export function conformScalar(node: DataNode<never> & { value(): unknown }): void {
+export function conformScalar(node: DataNode<never> & { value(): unknown }): () => void {
   const checker = new LegalityChecker(node.opName)
   const replay = new ReplaySink(node.opName)
   checker.init(new Map())
@@ -43,6 +46,7 @@ export function conformScalar(node: DataNode<never> & { value(): unknown }): voi
       replay.assertScalar(node.value(), batch.seq)
     },
   })
+  return () => replay.assertScalar(node.value())
 }
 
 // Deep-equality oracle check: assert a node's materialized state equals a

@@ -10,7 +10,8 @@
 // a filter's dependency, and make views at random points inside them: over
 // the sources, over views made before the batch (reactive ones among them),
 // over views made earlier in the same batch, and over mirrors that move (to
-// a view made in this batch too, and back). Reactive arguments include views
+// a view made in this batch too, and back; to a mirror, or to a tap of one,
+// too). Reactive arguments include views
 // of reactive views (a threshold from the min of a reactive gt, a window
 // from the length of one, a between's bounds from a to() of one); set
 // operators take two views of one source, each made before the batch or in
@@ -30,14 +31,20 @@
 // by n has no ties: a tie follows the order rows came in, which differs in
 // the same way.
 //
-// Left out, each data 4's own and on STATUS's open list: a mirror over a
-// mirror (or over a tap of one), whose inner view moves from an ordered
-// view to an unordered one, keeps an empty order; a view whose parent is
-// disposed is disposed with it here (every node below it, as a scope's end
-// does), since a child that outlives its parent passes undefined rows to
-// the user's function. A view is disposed only when no view that stays
-// reads a node the dispose takes (a dedup hit may have made one an inner
-// node of another view).
+// A mirror may be made over a mirror or over a tap of one: when the inner
+// mirror moves from an ordered view to an unordered one, or back, the outer
+// one reads what a mirror made then over it reads, rows and order. A
+// dispose takes the view and every node below it, as a scope's end does,
+// or the view alone (and each mirror pointed at a node it takes, which the
+// run disposes too): then every view whose rows come from a node it
+// disposes is cut off (a set operator whose other operand stays live
+// among them), and keeps the state its last batch told (conform()'s
+// check, called just after the dispose: a write earlier in the batch is not
+// in it), unchanged through every write after, in the batch and later, its
+// functions never called (a call on the disposed node's rows would change
+// it, or throw). A view is disposed only when no view left live reads a
+// node the dispose takes (a dedup hit may have made one an inner node of
+// another view, or its dependency).
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -143,6 +150,8 @@ interface View {
   base2: View | null // a set operator's second operand
   root: 'S' | 'A'
   dead: boolean
+  cut: boolean // cut off below a disposed view: it keeps `frozen`
+  frozen: unknown
   inBatch: number // the batch it was made in; -1: outside any batch
   own: boolean // its node was made by this making (not a dedup hit)
   path: string
@@ -181,6 +190,7 @@ test('views made at random points inside batches each take the batch once (seede
   const counts = {
     made: 0, born: 0, reactiveBase: 0, argView: 0, two: 0, queued: 0, queued2: 0, queued3: 0, nested: 0,
     moved: 0, movedToBorn: 0, movedBack: 0, arrMoves: 0, dedupBorn: 0, disposed: 0, compared: 0, outputOnly: 0,
+    overMirror: 0, movedToMirror: 0, turned: 0, keptBelow: 0, cut: 0, cutBorn: 0, cutCopied: 0, cutCompared: 0,
   }
   const mark = new Runtime() // node ids only grow: a source made here before a making gives a mark
   for (let seed = 1; seed <= SEEDS && fails.length === 0; seed++) {
@@ -204,7 +214,7 @@ test('views made at random points inside batches each take the batch once (seede
     const C2 = $(control(), { runtime: rt2 })
     const log: ((S: any, A: any, C: any) => void)[] = []
     const source = (h: any, root: 'S' | 'A'): View => ({
-      h, spec: null, base: null, base2: null, root, dead: false, inBatch: -1, own: false, path: root,
+      h, spec: null, base: null, base2: null, root, dead: false, cut: false, frozen: undefined, inBatch: -1, own: false, path: root,
     })
     const roots: View[] = [source(S, 'S'), source(A, 'A')]
     // Batches opened by an effect: connected before the reactive views'
@@ -223,21 +233,24 @@ test('views made at random points inside batches each take the batch once (seede
       for (const name of ['filter', 'map', 'az', 'gt reactive t', 'za reactive k', 'gt by min of reactive']) {
         const spec = kind(name)
         views.push({
-          h: spec.make(r.h, C), spec, base: r, base2: null, root: r.root, dead: false, inBatch: -1, own: false,
-          path: `${r.path}.${name}`,
+          h: spec.make(r.h, C), spec, base: r, base2: null, root: r.root, dead: false, cut: false, frozen: undefined,
+          inBatch: -1, own: false, path: `${r.path}.${name}`,
         })
       }
       const f = views[views.length - 6]
       views.push({
-        h: f.h.mirror(), spec: kind('mirror'), base: f, base2: null, root: r.root, dead: false, inBatch: -1, own: false,
-        path: `${f.path}.mirror`,
+        h: f.h.mirror(), spec: kind('mirror'), base: f, base2: null, root: r.root, dead: false, cut: false,
+        frozen: undefined, inBatch: -1, own: false, path: `${f.path}.mirror`,
       })
     }
+    // each node checked from its first state: its check for later (conform())
+    const checks = new Map<object, () => void>()
+    for (const v of views) checks.set(v.h[node], conform(v.h[node]))
     const known = new WeakSet<object>(views.map((v) => v.h[node]))
     let batchNo = 0
     const backs: { m: View; prev: View }[] = [] // mirrors moved to a view made in this batch
     const live = (h: any) => [...h[node].snapshot().keys()]
-    const bases = () => [...roots, ...views.filter((v) => !v.dead && v.spec !== null && v.spec.base)]
+    const bases = () => [...roots, ...views.filter((v) => !v.dead && !v.cut && v.spec !== null && v.spec.base)]
     // an n no other row of the source holds
     const uniqN = (h: any): number => {
       const used = new Set([...h[node].snapshot().values()].map((r: any) => r.n))
@@ -327,10 +340,11 @@ test('views made at random points inside batches each take the batch once (seede
     const make = (where: string) => {
       // now and then the same kind over the same base again: a kind that
       // dedups gives the node made before
-      const again = lastMade !== null && lastMade.batch === batchNo && !lastMade.base.dead && R.chance(0.25)
+      const again =
+        lastMade !== null && lastMade.batch === batchNo && !lastMade.base.dead && !lastMade.base.cut && R.chance(0.25)
       const base = again ? (lastMade as { base: View }).base : R.pick(bases())
       let spec = again ? (lastMade as { spec: Spec }).spec : R.pick(KINDS)
-      if (spec.name === 'mirror' && keepsOrder(base)) spec = kind('filter') // left out: see the header
+      if (!again && keepsOrder(base) && R.chance(0.3)) spec = kind('mirror') // a mirror over a mirror, or a tap of one
       let base2: View | null = null
       if (spec.two === true) {
         const others = bases().filter((b) => b.root === base.root && b !== base)
@@ -346,14 +360,14 @@ test('views made at random points inside batches each take the batch once (seede
       // would overlap the batch (clause 7)
       if (!known.has(n) && own) {
         known.add(n)
-        if (n.kind === 'scalar') conformScalar(n)
-        else conform(n)
+        checks.set(n, n.kind === 'scalar' ? conformScalar(n) : conform(n))
       } else if (n.birth !== null) counts.dedupBorn++
       if (n.birth !== null) counts.born++
       if (spec.two !== true) lastMade = { base, spec, batch: batchNo }
       const path = `${base.path}>${spec.name}${base2 !== null ? `(${base2.path})` : ''}`
-      views.push({ h, spec, base, base2, root: base.root, dead: false, inBatch: batchNo, own, path })
+      views.push({ h, spec, base, base2, root: base.root, dead: false, cut: false, frozen: undefined, inBatch: batchNo, own, path })
       counts.made++
+      if (spec.name === 'mirror' && keepsOrder(base)) counts.overMirror++
       if (base.spec !== null && /reactive|by /.test(base.spec.name)) counts.reactiveBase++
       if (/ by /.test(spec.name)) counts.argView++
       if (spec.two === true) counts.two++
@@ -362,7 +376,7 @@ test('views made at random points inside batches each take the batch once (seede
     }
     const moveBack = () => {
       const { m, prev } = backs.pop() as { m: View; prev: View }
-      if (m.dead || prev.dead) return
+      if (m.dead || prev.dead || prev.cut) return
       try {
         m.h.set(prev.h)
         m.base = prev
@@ -376,14 +390,20 @@ test('views made at random points inside batches each take the batch once (seede
       const ms = views.filter((v) => !v.dead && v.spec?.name === 'mirror')
       if (ms.length === 0) return
       const m = R.pick(ms)
-      const to_ = bases().filter((b) => b.root === m.root && b !== m && !keepsOrder(b))
+      const to_ = bases().filter((b) => b.root === m.root && b !== m)
       const bornHere = to_.filter((b) => b.inBatch === batchNo && b.h[node].birth !== null)
       const to = bornHere.length > 0 && R.chance(0.5) ? R.pick(bornHere) : R.pick(to_)
       try {
         const prev = m.base as View
+        // ordered to unordered, or back, with a mirror or a tap of one over it
+        const turns =
+          (m.h[node].currentOrder() === null) !== (to.h[node].currentOrder() === null) &&
+          views.some((o) => !o.dead && o.base === m && keepsOrder(o))
         m.h.set(to.h)
         m.base = to
         counts.moved++
+        if (keepsOrder(to)) counts.movedToMirror++
+        if (turns) counts.turned++
         if (to.inBatch === batchNo && to.h[node].birth !== null) {
           counts.movedToBorn++
           if (R.chance(0.7)) backs.push({ m, prev })
@@ -395,20 +415,35 @@ test('views made at random points inside batches each take the batch once (seede
     const dispose = () => {
       // only a node this run made itself: a dedup hit may be an inner node
       // of another view (a reactive argument's view), which its dispose kills
-      const made = views.filter((v) => !v.dead && v.inBatch >= 0 && v.own)
+      const made = views.filter((v) => !v.dead && !v.cut && v.inBatch >= 0 && v.own)
       if (made.length === 0) return
-      const v = R.pick(made)
+      // now and then one with a view over it made in this batch (cut off
+      // with the state it was made with)
+      const withBorn = made.filter((m) => views.some((b) => !b.dead && !b.cut && b.base === m && b.inBatch === batchNo))
+      const v = withBorn.length > 0 && R.chance(0.5) ? R.pick(withBorn) : R.pick(made)
       const taken = new Set(below(v.h[node]))
-      // the views that go with it: over it, or the same node
+      const all = R.chance(0.5) // every node below it, as a scope's end does; or it alone
+      // the views that go with it (the same node; over it, with all; a mirror
+      // pointed at one that goes or is cut off), and the views cut off: each
+      // other view whose rows come from one that goes or is cut off
       const gone = new Set<View>()
-      const stack = [v]
-      while (stack.length > 0) {
-        const r = stack.pop() as View
-        if (gone.has(r)) continue
-        gone.add(r)
-        for (const b of views) if (!b.dead && (b.base === r || b.base2 === r || b.h[node] === r.h[node])) stack.push(b)
+      const cut = new Set<View>()
+      const goes = (b: View) => gone.has(b) || cut.has(b)
+      for (let grew = true, first = true; grew; first = false) {
+        grew = false
+        for (const b of views) {
+          if (b.dead || b.cut || goes(b)) continue
+          const over = (b.base !== null && goes(b.base)) || (b.base2 !== null && goes(b.base2))
+          const n = b.h[node]
+          if ((first && b === v) || [...gone].some((r) => r.h[node] === n)) gone.add(b)
+          else if ([...cut].some((r) => r.h[node] === n)) cut.add(b)
+          else if (over && (all || b.spec?.name === 'mirror')) gone.add(b)
+          else if (over) cut.add(b)
+          else continue
+          grew = true
+        }
       }
-      // a view that stays and reads a node the dispose takes: skip
+      // a view left live that reads a node the dispose takes: skip
       const reads = (n: any, acc: Set<any>) => {
         if (acc.has(n)) return
         acc.add(n)
@@ -416,15 +451,26 @@ test('views made at random points inside batches each take the batch once (seede
         if (n.args !== null) for (const a of n.args) reads(a, acc)
       }
       for (const o of views) {
-        if (o.dead || gone.has(o)) continue
+        if (o.dead || o.cut || goes(o)) continue
         const acc = new Set<any>()
         reads(o.h[node], acc)
         for (const x of taken) if (acc.has(x)) return
       }
       for (const r of gone) r.dead = true
-      disposeAll(v.h[node])
+      if (all) disposeAll(v.h[node])
       for (const r of gone) if (!r.h[node].disposed) r.h.dispose()
       counts.disposed++
+      if (cut.size > 0) counts.keptBelow++
+      // each view cut off keeps the state its last batch told (or its first
+      // state, if none came since), and from now on keeps what it reads now
+      for (const r of cut) {
+        r.cut = true
+        checks.get(r.h[node])?.()
+        r.frozen = readOf(r)
+        counts.cut++
+        if (r.inBatch === batchNo) counts.cutBorn++
+        if (r.h[node].kept !== null) counts.cutCopied++ // its rows are its parents' (a set operator's other operand live)
+      }
     }
     const steps = (count: number, where: string) => {
       for (let i = 0; i < count; i++) {
@@ -466,7 +512,18 @@ test('views made at random points inside batches each take the batch once (seede
       const memo = new Map<View, any>()
       const made: any[] = []
       for (const v of views) {
-        if (v.dead || v.spec?.outputOnly === true) continue
+        if (v.dead) continue
+        if (v.cut) {
+          counts.cutCompared++
+          try {
+            assert.deepStrictEqual(readOf(v), v.frozen)
+            checks.get(v.h[node])?.()
+          } catch (e: any) {
+            fails.push(`seed ${seed}, ${when}: ${v.path} (made in batch ${v.inBatch}, cut off): ${e.message.split('\n')[0]}`)
+          }
+          continue
+        }
+        if (v.spec?.outputOnly === true) continue
         const want = readOf({ ...v, h: fresh(v, memo, made) })
         const got = readOf(v)
         counts.compared++
@@ -510,7 +567,8 @@ test('views made at random points inside batches each take the batch once (seede
   const floors: Record<keyof typeof counts, number> = {
     made: 2200, born: 1200, reactiveBase: 800, argView: 300, two: 120, queued: 350, queued2: 200, queued3: 110,
     nested: 190, moved: 650, movedToBorn: 25, movedBack: 12, arrMoves: 250, dedupBorn: 50, disposed: 200,
-    compared: 40000, outputOnly: 130,
+    compared: 40000, outputOnly: 130, overMirror: 60, movedToMirror: 40, turned: 20, keptBelow: 35, cut: 75,
+    cutBorn: 25, cutCopied: 10, cutCompared: 1000,
   }
   for (const [k, n] of Object.entries(floors)) assert.ok(counts[k as keyof typeof counts] >= n, `${k}: ${counts[k as keyof typeof counts]}, under ${n}`)
 })
