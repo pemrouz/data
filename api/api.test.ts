@@ -2388,6 +2388,29 @@ test('data 5: rowOf takes keys as get() does: minted int keys as numbers or thei
   assert.strictEqual(fresh[node].order, null)
 })
 
+test('data 5: rowOf with a Symbol or a BigInt key (keys the types refuse, but JavaScript can pass) answers as get(k)[value] does, on an array-born source too, never with a bare TypeError', () => {
+  // The whole-number check of an array-born source's key ran `>>> 0` on the
+  // key first, which throws on a Symbol or a BigInt ("Cannot convert a
+  // Symbol value to a number"), where get() gives undefined or the row.
+  const r = [{ v: 0 }, { v: 1 }, { v: 2 }]
+  const arr = $(r)
+  const obj = $({ '1': { v: 'one' }, a: { v: 'a' } } as Record<string, { v: unknown }>)
+  const f = arr.filter(() => true)
+  const keys: unknown[] = [Symbol('s'), Symbol.for('1'), 0n, 1n, 2n, 7n, -1n]
+  for (const [name, h] of [['array-born', arr], ['object-born', obj], ['a filter over array-born', f]] as const)
+    for (const k of keys) {
+      const label = `${name}, key ${typeof k === 'bigint' ? `${k}n` : String(k)}`
+      assert.strictEqual(rowOf(h, k as any), h.get(k as any)[value], label)
+      assert.strictEqual(rowOf(h[node], k as any), h.get(k as any)[value], `${label} (raw node)`)
+    }
+  assert.strictEqual(rowOf(arr, 1n as any), r[1])
+  assert.strictEqual(rowOf(arr, Symbol('s') as any), undefined)
+  // and a read makes no order real (get() above made arr's real)
+  const fresh = $([{ v: 0 }, { v: 1 }])
+  assert.deepStrictEqual([rowOf(fresh, 1n as any), rowOf(fresh, Symbol('s') as any)], [{ v: 1 }, undefined])
+  assert.strictEqual(fresh[node].order, null)
+})
+
 test('data 5: rowOf over a filter view, and over every collection view, gives what get(k)[value] gives, outside a batch and inside one', () => {
   type V = { v: number; g: string }
   const arr = $([{ v: 1, g: 'x' }, { v: 2, g: 'y' }, { v: 3, g: 'x' }, { v: 4, g: 'y' }] as V[])

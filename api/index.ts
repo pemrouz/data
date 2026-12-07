@@ -799,9 +799,11 @@ function rowOfOther(n: unknown, key: RowKey, target: unknown): unknown {
 
 // A plain source's row: a key already in the store's form (text on an
 // object-born source, a whole number on an array-born one) is probed as it
-// is; any other goes through sourceKey.
+// is; any other goes through sourceKey. The typeof comes first: `>>> 0` on
+// a Symbol or a BigInt (keys the types refuse, but JavaScript can pass)
+// throws a bare TypeError, where get() answers.
 function plainRow(src: SourceNode<any>, k: RowKey): unknown {
-  return src.get((src.ordered ? (k as number) >>> 0 === k : typeof k === 'string') ? k : sourceKey(src, k))
+  return src.get((src.ordered ? typeof k === 'number' && k >>> 0 === k : typeof k === 'string') ? k : sourceKey(src, k))
 }
 
 function childPathRefused(): never {
