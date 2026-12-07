@@ -5,6 +5,7 @@
 // v2 types/check.ts idiom this carries over.
 
 import { typedDollar as $, typedBacked as backed, value } from './surface.ts'
+import { Runtime } from '../kernel/runtime.ts'
 import type {
   ChangeRecordV2,
   Children,
@@ -173,7 +174,7 @@ const bkRow: Row = bk.a[value] // expect: property sugar reads a row
 const bkVal: number = bk.get('a').val[value] // expect: get(k) and deeper children read
 const bkBig: ReadonlyData<Rows> = bk.filter((r) => r.val > 10) // expect: operators over a backed handle
 const bkSum: number = bk.sum('val')[value] // expect: aggregates key-check against R
-const ownRuntime: SurfaceRuntime = { seq: 0, batch: (fn) => fn() }
+const ownRuntime: SurfaceRuntime = new Runtime() // expect: the kernel's Runtime class
 const bkOn = backed<Row>(noRows, { name: 'orders', runtime: ownRuntime }) // expect: a runtime of its own
 
 void bkRow; void bkVal; void bkBig; void bkSum; void bkOn

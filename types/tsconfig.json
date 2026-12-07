@@ -7,6 +7,8 @@
   // must not. NB surface.ts loads the runtime `$` through a non-literal
   // dynamic import so the (strip-types-only, currently type-erroring)
   // implementation stays OUT of this program — see surface.ts's facade note.
+  // The kernel's Runtime class comes in by type (backed()'s runtime option),
+  // with its cone (kernel/, contract/), which type-checks.
   "compilerOptions": {
     "strict": true,
     "noEmit": true,

@@ -143,5 +143,7 @@ bk.ingest([])
 const rn: RowNumber = 3
 // @ts-expect-error — BackedOpts' runtime is a Runtime, not a name
 backed<Row>(null as unknown as RowBacking, { runtime: 'default' })
+// @ts-expect-error — nor a plain object with a seq and a batch(): the Runtime class itself
+backed<Row>(null as unknown as RowBacking, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
 
 void north; void prices; void rn

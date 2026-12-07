@@ -50,8 +50,12 @@
 // (a new major).
 
 import type { ChangeRecordV2, WireRecord, RowKey } from '../contract/index.ts'
+// The Runtime class itself, by type only (backed()'s runtime option): its
+// cone, the kernel and the contract, type-checks in this program, where the
+// api's does not (see the typedDollar note below).
+import type { Runtime as SurfaceRuntime } from '../kernel/runtime.ts'
 
-export type { ChangeRecordV2, WireRecord, RowKey }
+export type { ChangeRecordV2, WireRecord, RowKey, SurfaceRuntime }
 
 // The handle's symbols. Minted via Symbol.for against the SAME global
 // registry keys api/index.ts uses, so these are the identical runtime
@@ -425,14 +429,9 @@ export interface Teller {
   abort(reason: string): void
 }
 
-// A structural stand-in for kernel/runtime.ts's Runtime (this program must
-// not import the kernel; see the typedDollar note above). public.d.ts names
-// its declared Runtime class.
-export interface SurfaceRuntime {
-  readonly seq: number
-  batch<R>(fn: () => R): R
-}
-
+// The runtime is the kernel's Runtime class (SurfaceRuntime, imported above
+// by type), so a plain object with a seq and a batch() is not one; public.d.ts
+// names its declared Runtime class, whose private brand does the same.
 export interface BackedOpts {
   readonly name?: string
   readonly runtime?: SurfaceRuntime
