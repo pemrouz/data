@@ -1078,6 +1078,37 @@ test('a view made inside a batch over rows that hold a cycle or nest 5,000 deep:
   assert.deepStrictEqual(recs.slice(1), [['k']]) // counted as changed: an update
 })
 
+// The same compare over a row that reaches one object by many paths: each
+// of its 20 levels holds the next twice, so the row has 2^20 paths to its
+// last object. The walk is bounded in work too (counted by a getter on
+// that object): past the bound the row counts as changed.
+test('a view made inside a batch over rows that reach one object by a million paths: the commit\'s compare reads a bounded part of them (counted)', () => {
+  let reads = 0
+  const shared = (levels: number) => {
+    let x: any = {
+      get v() {
+        reads++
+        return 1
+      },
+    }
+    for (let i = 0; i < levels; i++) x = { a: x, b: x }
+    return x
+  }
+  const rt = new Runtime()
+  const s = $({ k: { n: 1 } }, { runtime: rt })
+  const m = s.map((r: KRow) => ({ n: r.n, d: shared(20) }))
+  let told = 0
+  s.filter(() => true).sink({ apply() { told++ } })
+  let v: any
+  rt.batch(() => {
+    s.get('k').set('n', 2) // a write above: the view made next keeps a birth
+    v = m.filter(() => true)
+  })
+  assert.strictEqual(told, 1)
+  assert.strictEqual(v.rowCount(), 1)
+  assert.ok(reads < 100_000, `the compare read the shared object ${reads} times`)
+})
+
 test('data 5: a view made between two notices of a take is given no update for a row whose content did not change since its making; what it reads of the backing, counted', () => {
   const rows: Record<string, { v: number }> = {}
   for (let i = 0; i < 100; i++) rows['k' + i] = { v: i }

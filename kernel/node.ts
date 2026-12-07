@@ -183,23 +183,33 @@ function birthOf(p: DataNode<any>, shared: Map<DataNode<any>, unknown>): Birth {
 // gives a row of the same content where nothing changed; any change a write
 // can make (a leaf not Object.is the one before, a field added or taken
 // out) gives one of other content. A row may hold any value (clause 11): a
-// cycle, or nesting thousands deep. So the walk goes at most SAME_DEPTH
-// arrays and objects down; two values that differ by Object.is below that
-// count as changed, which gives an update (legal, and what a node made in a
-// batch was given before this compare came). It never overflows the stack.
+// cycle, nesting thousands deep, or one object reached by many paths (a
+// row of 40 objects, each holding the next twice, has 2^40 paths). So the
+// walk goes at most SAME_DEPTH arrays and objects down, and into at most
+// SAME_STEPS of them for one row or value; past either, two values that
+// differ by Object.is count as changed, which gives an update (legal, and
+// what a node made in a batch was given before this compare came). It
+// never overflows the stack, and its work is bounded.
 const SAME_DEPTH = 64
+const SAME_STEPS = 10_000
+let sameSteps = 0
 
-function sameContent(a: unknown, b: unknown, depth = 0): boolean {
+function sameContent(a: unknown, b: unknown): boolean {
+  sameSteps = SAME_STEPS
+  return same(a, b, 0)
+}
+
+function same(a: unknown, b: unknown, depth: number): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (depth === SAME_DEPTH) return false
+  if (depth === SAME_DEPTH || --sameSteps < 0) return false
   const pa = Object.getPrototypeOf(a)
   if (pa !== Object.getPrototypeOf(b)) return false
   if (pa === Array.prototype) {
     const x = a as unknown[]
     const y = b as unknown[]
     if (x.length !== y.length) return false
-    for (let i = 0; i < x.length; i++) if (!sameContent(x[i], y[i], depth + 1)) return false
+    for (let i = 0; i < x.length; i++) if (!same(x[i], y[i], depth + 1)) return false
     return true
   }
   if (ArrayBuffer.isView(a)) {
@@ -216,7 +226,7 @@ function sameContent(a: unknown, b: unknown, depth = 0): boolean {
   if (ka.length !== kb.length) return false
   for (let i = 0; i < ka.length; i++) {
     const k = ka[i]
-    if (k !== kb[i] || !sameContent((a as any)[k], (b as any)[k], depth + 1)) return false
+    if (k !== kb[i] || !same((a as any)[k], (b as any)[k], depth + 1)) return false
   }
   return true
 }
