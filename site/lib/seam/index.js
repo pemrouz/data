@@ -36,7 +36,7 @@ import '../ops/quantile.js'
 
 import { SourceNode, DataNode, attachSettled, leafAt } from '../kernel/node.js'
                                                            
-import { outward, release } from '../kernel/textkeys.js'
+import { outward } from '../kernel/textkeys.js'
                                                    
 import { currentScope } from '../kernel/scope.js'
 import { SCHEMA_VERSION, RESERVED } from '../contract/index.js'
@@ -620,8 +620,10 @@ export function fromAsync   (
 // distinct) RE-KEY to minted string bucket keys; every other view preserves
 // its primary parent's keys down to the root source's mint mode.
 // A numbered view (a backed source's, data 5) emits text keys: 'string'.
+// Its primary-parent chain is numbered views down to the backed source
+// (a view takes its domain from its first parent, and a bucket view has
+// none), which is no SourceNode and has no parent: 'string' below.
 function keyDomainOf(node               )                         {
-  if (node.domain !== null) return 'string'
   let n                = node
   while (!(n instanceof SourceNode)) {
     if (registry.get(n.opName)?.kind === 'bucket') return 'string'
@@ -644,23 +646,18 @@ export function wireSink(
   // connect to the batch's commit (clause 7 — the snapshot batch reflects the
   // settled state and the batch's own deltas are not re-emitted).
   return attachSettled(node.runtime, () => {
-  // a numbered view's wire rides its TextKeys edge: text keys, rows made
+  // a numbered view's wire comes through its translator: text keys, rows made
   const e = outward(node)
   if (opts.initial !== false) {
     const records               = []
-    try {
-      const order = e.currentOrder()
-      if (order !== null) {
-        const snap = e.snapshot()
-        for (let i = 0; i < order.length; i++) records.push({ t: 'add', k: order[i], v: snap.get(order[i]), at: i })
-      } else {
-        e.each((k, row) => records.push({ t: 'add', k, v: row }))
-      }
-      out({ keyDomain, seq: 0, records })
-    } catch (err) {
-      release(e)
-      throw err
+    const order = e.currentOrder()
+    if (order !== null) {
+      const snap = e.snapshot()
+      for (let i = 0; i < order.length; i++) records.push({ t: 'add', k: order[i], v: snap.get(order[i]), at: i })
+    } else {
+      e.each((k, row) => records.push({ t: 'add', k, v: row }))
     }
+    out({ keyDomain, seq: 0, records })
   }
   return e.connect({
     wantsOrder: true,

@@ -87,7 +87,7 @@ import { DataNode, SourceNode, reheight } from '../kernel/node.js'
                                                            
                                                    
 import { Scope, currentScope, runInScope } from '../kernel/scope.js'
-import { outward, release } from '../kernel/textkeys.js'
+import { outward,              } from '../kernel/textkeys.js'
 // Benign module cycle: builders.ts imports el/text from here — both sides
 // only use the other's exports at CALL time (function declarations, hoisted).
 import { normChildren } from './builders.js'
@@ -783,7 +783,7 @@ class ListBinding {
                             // inherited element namespace for row builds
                       // marker before which every row element is placed
                               // the user's view (domLinks, liveLists)
-                             // what the list reads: the view, or its TextKeys edge when numbered
+                            // what the list reads: the view, or a numbered view's TextView (text keys)
                                                  
                                    
                                  // mirror of the view's order channel
@@ -797,7 +797,15 @@ class ListBinding {
     this.ns = ctx.ns
     this.rowFn = vnode.rowFn
     this.view = nodeOf(vnode.view)
-    this.src = outward(this.view) // a numbered view's rows come with text keys
+    // A view with no arrival order and no order of its own (an unordered
+    // view whose rows came from a backed source) would show its rows in the
+    // order they came, which differs from server to server (BACKING.md
+    // section 5 item 6): refused, before anything is made.
+    if (this.view.noArrival && this.view.currentOrder() === null)
+      throw new Error(
+        "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view first (az or za)",
+      )
+    this.src = outward(this.view) // text keys, in the view's order
     this.recs = new Map()
     this.boundary = ctx.boundary
     this.disposed = false
@@ -812,7 +820,6 @@ class ListBinding {
       snap = this.src.snapshot()
       ord = this.src.currentOrder()
     } catch (e) {
-      release(this.src)
       this.anchor.remove()
       throw e
     }
@@ -836,7 +843,6 @@ class ListBinding {
       }
       this.recs.clear()
       this.anchor.remove()
-      release(this.src)
       throw e
     }
     const b = this.boundary

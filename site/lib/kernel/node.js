@@ -42,6 +42,10 @@ import { Scope, currentScope } from './scope.js'
                              
                                                                          
                                      
+                                                                     
+                                                                           
+                        
+                      
  
 
 let nextNodeId = 1

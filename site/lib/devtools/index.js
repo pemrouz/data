@@ -107,7 +107,7 @@ export function inspect(handleOrNode         )              {
 
 function nodeValue(n               )          {
   if (n.kind === 'scalar') return (n       ).value()
-  if (n.domain !== null) return materializeOut(n) // a numbered view: text keys
+  if (n.noArrival) return materializeOut(n) // text keys, in one order (BACKING.md section 5)
   return materialize(n.snapshot(), n.currentOrder())
 }
 

@@ -30,7 +30,7 @@ import { installReactive } from '../ops/reactive.js'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.js'
 import { ingest as seamIngest } from '../seam/index.js'
 import { BackedSource } from '../seam/backed.js'
-import { outward, release, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut } from '../kernel/textkeys.js'
+import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable,              } from '../kernel/textkeys.js'
                                                     
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
@@ -103,8 +103,9 @@ function readAt(state             )          {
   if (state.path.length === 0) {
     const n = state.node
     if (n.kind === 'scalar') return (n       ).value()
-    if (n.domain === null) return materialize(n.snapshot(), n.currentOrder())
-    // a numbered node's read has text keys (BACKING.md section 5); a backed
+    if (!n.noArrival) return materialize(n.snapshot(), n.currentOrder())
+    // a numbered node's read has text keys, and a node with no arrival
+    // order gives its keys in one order (BACKING.md section 5); a backed
     // source's read is a new frozen value (section 4): its rows come frozen
     // from their bytes, and so does the container
     const v = materializeOut(n)
@@ -144,6 +145,7 @@ function childRead(state             )          {
   if (state.source !== null) return readAt(state)
   // operator-view child: read through the materialized snapshot
   const n = state.node
+  if (n.noArrival) readable(n) // a broken source's view, or a disposed one, is not read
   if (n.domain !== null) {
     // a numbered view: the text key becomes a row number (numOf), then one
     // row read; no snapshot, no listener
@@ -206,7 +208,7 @@ function connectPath(
   // batch's commit (clause 7 — no half-applied snapshot, no redelivery).
   return attachSettled(src.runtime, () => {
   if (opts.initial !== false) out({ type: 'update', key: [], value: clone(readAt(state)) })
-  return outward(src).connect({ // a backed source's: its TextKeys edge (text keys, rows made)
+  return outward(src).connect({ // a backed source's: through its translator (text keys, rows made)
     wantsOrder: false,
     origin: opts.origin ?? null,
     apply(batch) {
@@ -386,7 +388,7 @@ function makeMethod(state             , name        )                          {
         // seed reads the snapshot, so a mid-batch attach defers the whole
         // thing to the batch's commit (clause 7 — no overlap, no gap).
         n.assertUsable() // a broken backed source throws now, not at a deferred attach
-        // A numbered view's records ride its TextKeys edge (text keys).
+        // A numbered view's records come through its translator (text keys).
         if (Array.isArray(a) && (b === undefined || (typeof b === 'object' && b !== null))) {
           return attachSettled(n.runtime, () =>
             connectOut(n, (e) => new V2RecordSink(e, (r                ) => (a                    ).push(r), (b              ) ?? {})),
@@ -501,8 +503,8 @@ function makeMethod(state             , name        )                          {
         // attachSettled: a mid-batch sink() defers init+connect to the
         // batch's commit (clause 7 — init is the settled state, the batch's
         // own deltas are not redelivered).
-        // A numbered view's sink rides its TextKeys edge: text keys in init
-        // and in every batch, and rows made (never a backing's bytes).
+        // A numbered view's sink comes through its translator: text keys in
+        // init and in every batch, and rows made (never a backing's bytes).
         return attachSettled(n.runtime, () =>
           connectOut(n, (e) => {
             if (s.init) s.init(e.snapshot(), e.currentOrder() ?? undefined)
@@ -521,19 +523,12 @@ function makeMethod(state             , name        )                          {
   throw new Error(`data: makeMethod(${name}) — not a builtin`) // unreachable: gated by BUILTIN
 }
 
-// A subscription on n: on its TextKeys edge when n is numbered (n itself
-// otherwise). make builds the entry from the node it reads (its first state
-// included); if it throws, an edge made for it is dropped again.
-function connectOut   (n             , make                                    )                     {
+// A subscription on n: attached to n itself, through its translator when n
+// is numbered (BACKING.md section 5 item 1). make builds the entry from
+// what it reads (its first state included, with text keys).
+function connectOut   (n             , make                                   )                     {
   const e = outward(n)
-  let entry                
-  try {
-    entry = make(e)
-  } catch (err) {
-    release(e)
-    throw err
-  }
-  return e.connect(entry)
+  return e.connect(make(e))
 }
 
 // ── the proxy ────────────────────────────────────────────────────────────────

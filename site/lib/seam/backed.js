@@ -18,12 +18,14 @@
 // source is its views' key domain (kernel/node.ts RowDomain): a row
 // number's text key comes from a key cache, an array by number, read from
 // the backing at most once per number (keyOf, or the key a pass or a read
-// by number fills); a notice that brings a row that was not there drops the
-// number's entry first, so a reused place never shows an old key. Keys
+// by number fills), and only for a row a take makes a delta for (at the
+// take's end, so B6 is checked before the commit) or a read needs; a notice
+// that brings a row that was not there drops the number's entry first, so a
+// reused place never shows an old key. Keys
 // leave data only as text keys: reads translate as they read, and every
-// subscription attaches to the TextKeys edge (kernel/textkeys.ts). A read by
-// text key is one find(); a text key coming in to a view becomes a number
-// through numOf().
+// subscription goes through the node's translator (kernel/textkeys.ts). A
+// read by text key is one find(); a text key coming in to a view becomes a
+// number through numOf().
 //
 // Step 1 calls listen(true, null) once, at bind, and never again: data
 // always listens, to the whole row. (Step 3 makes listening exact.) So
@@ -48,10 +50,10 @@
 // bit 3 (the record left the row as it was) makes no delta.
 //
 // A change record makes its row and row before from the take's bytes the
-// first time an operator or the edge reads them, then keeps them, so every
+// first time an operator or the translator reads them, then keeps them, so every
 // listener of the commit shares one value. Reading one after the take's
 // end() throws, loudly: the backing may reuse the bytes. No public consumer
-// meets a change record: the TextKeys edge makes the rows it passes out.
+// meets a change record: the translator makes the rows it passes out.
 //
 // A broken promise (B2 to B6), or the shell's abort(), drops the take and
 // breaks the source (BACKING.md section 4): from then on every read, take,
@@ -250,7 +252,8 @@ export class BackedSource              extends DataNode                         
   // A row number's text key, from the key cache: read from the backing at
   // most once per number (a notice that brings a row that was not there
   // drops the number's entry first, so a reused place never shows an old
-  // key).
+  // key). Reads check the fault first (assertUsable), the commit in flight
+  // does not: a fault one of its effects causes leaves it to complete.
   textOf(num        )         {
     const k = this.keys[num          ]
     return k !== undefined ? k : this.readKey(num             )
@@ -283,14 +286,16 @@ export class BackedSource              extends DataNode                         
     return decodeValue(r.buf, r.at, r.len)     
   }
 
-  // The node protocol (operators and the edge): rows by row number. One
-  // read() each, as of the last take (B1); the read fills the key cache.
+  // The node protocol (operators, and the reads a subscription's first
+  // state makes): rows by row number. One read() each, as of the last take
+  // (B1). It leaves the key cache alone: a number data holds has its key
+  // there already (a pass, the take that brought the row, or a read-again
+  // item filled it), and the same key.
   rowAt(num        )                {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof num !== 'number') return undefined
     const r = this.rr
     if (!this.backing.read(num             , r)) return undefined
-    this.keys[num] = r.key
     return decodeValue(r.buf, r.at, r.len)     
   }
 
@@ -478,14 +483,20 @@ export class BackedSource              extends DataNode                         
       take.open = false
       return
     }
-    take.ending = true
+    // A key is read only for a row the take makes a delta for, when the
+    // cache does not hold it: here, before the commit, so a number with no
+    // key (B6) drops the take whole
     let dirty = false
-    for (const c of this.changes.values()) {
-      if (c.op !== null) {
+    try {
+      for (const c of this.changes.values()) {
+        if (c.op === null) continue
         dirty = true
-        break
+        if (this.keys[c.key] === undefined) this.readKey(c.key)
       }
+    } catch (e) {
+      throw this.failTake(take, e         )
     }
+    take.ending = true
     const rt = this.runtime
     const seq = rt.seq + 1 // the take's commit, when it makes one
     try {
@@ -543,13 +554,12 @@ export class BackedSource              extends DataNode                         
     if (!take.dead) this.runtime.closeBatch()
   }
 
-  // A notice's row: its text key from the key cache (and the backing, once
-  // per number). A row that was not there drops its number's entry first,
-  // so a place given to another key can never show the old key (BACKING.md
-  // section 5). A number with no key breaks B6 here, at the notice.
-          keyFor(num           , fresh         )         {
+  // A row of a notice or read-again item, for the messages: its text key
+  // if the cache holds it, else its number (a message never asks the
+  // backing).
+          label(num           )         {
     const k = this.keys[num]
-    return k === undefined || fresh ? this.readKey(num) : k
+    return k === undefined ? `number ${num}` : JSON.stringify(k)
   }
 
           notice(take      , flags        , num           , at        , len        , pat        , plen        )       {
@@ -566,12 +576,17 @@ export class BackedSource              extends DataNode                         
     if (!beforeInside(pat, plen, bytes.length))
       throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0 (not given)`)
     const before = (flags & BEFORE) !== 0
-    const key = this.keyFor(num, before && plen === 0) // the text key, for the cache (and the messages)
+    // A row that was not there: its number may be another key's now (a
+    // place given again, B6), so the cache drops the number's entry, and a
+    // place given to another key can never show the old key (BACKING.md
+    // section 5). No key is read here: takeEnd reads it if the take makes a
+    // delta for the row.
+    if (before && plen === 0) this.keys[num] = undefined
     let c = this.changes.get(num)
     if (c === undefined) {
       // B4: while data listens, a row's first notice in a take carries the
       // row as data was last told it; length 0 is "no row before"
-      if (!before) throw broken('B4', `row ${JSON.stringify(key)}'s first notice in a take came without the row before (flag bit 2)`)
+      if (!before) throw broken('B4', `row ${this.label(num)}'s first notice in a take came without the row before (flag bit 2)`)
       c = new BackedChange(num, take)
       if (plen > 0) {
         c.live = true
@@ -581,22 +596,22 @@ export class BackedSource              extends DataNode                         
       }
       this.changes.set(num, c)
     } else if (c.again) {
-      throw broken('B5', `row ${JSON.stringify(key)} came both as a read-again item and as a notice in one take`)
+      throw broken('B5', `row ${this.label(num)} came both as a read-again item and as a notice in one take`)
     }
     if ((flags & SAME) !== 0) {
-      if (!c.live) throw broken('B3', `row ${JSON.stringify(key)}: a notice says a record left the row as it was, but the row is not there`)
+      if (!c.live) throw broken('B3', `row ${this.label(num)}: a notice says a record left the row as it was, but the row is not there`)
       return
     }
     if ((flags & OUT) !== 0) {
       if (!c.live)
-        throw broken('B3', `row ${JSON.stringify(key)}: a notice says a record took the row out, but the row is not there (a remove of nothing makes no notice)`)
+        throw broken('B3', `row ${this.label(num)}: a notice says a record took the row out, but the row is not there (a remove of nothing makes no notice)`)
       c.live = false
       c.rb = null
       c.op = c.op === 'add' ? null : 'remove' // add then remove: nothing; else a remove with the first row before
       return
     }
     // the row is there after the record: its bytes must come while data listens
-    if (at === -1) throw broken('B4', `row ${JSON.stringify(key)}: a notice came without the row's bytes while data listens`)
+    if (at === -1) throw broken('B4', `row ${this.label(num)}: a notice came without the row's bytes while data listens`)
     c.rb = bytes
     c.ra = at
     c.rl = len
@@ -615,12 +630,8 @@ export class BackedSource              extends DataNode                         
       throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0`)
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
-    let key        
-    if (now) {
-      key = r.key
-      this.keys[num] = key
-    } else key = this.keyFor(num, false)
-    if (this.changes.has(num)) throw broken('B5', `row ${JSON.stringify(key)} came more than once in a take that reads again`)
+    if (now) this.keys[num] = r.key // the read gives the key; a row not there now needs none here
+    if (this.changes.has(num)) throw broken('B5', `row ${this.label(num)} came more than once in a take that reads again`)
     const c = new BackedChange(num, take)
     c.again = true
     if (plen > 0) {

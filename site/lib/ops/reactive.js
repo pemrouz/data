@@ -83,7 +83,7 @@ const PKEY = 'p' // the single key inside every hidden param SourceNode
  
 
 function materializeNode(n               )          {
-  if (n.domain !== null) return materializeOut(n) // a numbered view: text keys
+  if (n.noArrival) return materializeOut(n) // text keys, in one order (BACKING.md section 5)
   const snap = n.snapshot()
   const order = n.currentOrder()
   if (order !== null) return order.map((k) => snap.get(k))

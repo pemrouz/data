@@ -16,7 +16,7 @@
                                                                                       
 import { attachSettled, leafAt } from '../kernel/node.js'
                                                                      
-import { outward } from '../kernel/textkeys.js'
+import { outward,              } from '../kernel/textkeys.js'
 
 const sclone = (v         ) => (v === undefined ? v : structuredClone(v))
 const ident = (v         ) => v
@@ -41,10 +41,10 @@ export class V2RecordSink    {
                                              
                                           
                                  // local mirror of the node's order channel
-                           
+                           // the node, or a numbered node's TextView (text keys)
                                              // sclone (v2 parity) or identity (clone:false)
 
-  constructor(node             , out                             , opts             = {}) {
+  constructor(node            , out                             , opts             = {}) {
     this.node = node
     this.out = out
     ;(this                                  ).origin = opts.origin ?? null
@@ -150,7 +150,7 @@ export function connectRecords   (node             , arr                  , opts
   // attachSettled: the sink CONSTRUCTOR emits the initial whole-value record,
   // so a mid-batch attach defers construction+connect together (clause 7).
   node.assertUsable() // a broken backed source throws now, not at a deferred attach
-  // a numbered node's records ride its TextKeys edge (text keys, rows made)
+  // a numbered node's records come through its translator (text keys, rows made)
   return attachSettled(node.runtime, () => {
     const e = outward(node)
     return e.connect(new V2RecordSink(e, (r) => arr.push(r), opts))
