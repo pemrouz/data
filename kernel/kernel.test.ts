@@ -1160,6 +1160,46 @@ test('batch consolidation: a same-path write that made a parent never annihilate
   same(kb.length, 0)
 })
 
+test('batch consolidation: a change merged to nothing keeps the row before the batch as the next change\'s prev', () => {
+  // A field set and then set back to undefined in one batch merges to
+  // nothing (clause 10: at the leaf, absence is undefined), but the store
+  // now holds a new object with the field holding undefined. A later change
+  // of the row in the same batch must still send the row before the batch
+  // as its prev (delta.ts: the first prev), the row the sinks were told.
+  const rt = new Runtime()
+  const k0 = { b: 1 }
+  const r0 = { b: 1 }
+  const s0 = { b: 1 }
+  const src = new SourceNode<any>(rt, { k: k0, r: r0, s: s0 })
+  conform(src) // legality and replay
+  const batches: CommitBatch<any>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  rt.batch(() => {
+    for (const key of ['k', 'r', 's']) {
+      src.write(key, ['a'], {})
+      src.write(key, ['a'], undefined)
+    }
+    src.write('k', ['n'], 1) // a change after
+    src.remove('r') // a remove after
+    src.write('s', [], s0) // the row before, written back: still nothing
+  })
+  same(batches.length, 1)
+  const byKey = new Map(batches[0].rows.map((d) => [d.key, d as any]))
+  same([...byKey.keys()].sort(), ['k', 'r'])
+  same(byKey.get('k').op, 'update')
+  assert.strictEqual(byKey.get('k').prev, k0)
+  assert.strictEqual(byKey.get('k').row, src.get('k'))
+  same(byKey.get('k').path, [])
+  same(byKey.get('r').op, 'remove')
+  assert.strictEqual(byKey.get('r').prev, r0)
+  // the next batch starts clean: its prev is the row as the last batch left it
+  const k1 = src.get('k')
+  rt.batch(() => src.write('k', ['n'], 2))
+  same(batches.length, 2)
+  assert.strictEqual((batches[1].rows[0] as any).prev, k1)
+  same((batches[1].rows[0] as any).path, ['n'])
+})
+
 test('batch consolidation: a field write, then the row before written back whole, sends nothing (clause 8)', () => {
   // The two writes have different paths, so the merge is a whole-row update;
   // but the last write put back the very row the batch began with

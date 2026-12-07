@@ -382,12 +382,19 @@ export class SourceNode<T> extends DataNode<T> {
   declare order: RowKey[] | null
   declare pending: Map<RowKey, RowDelta<T>>
   declare preBatchOrder: RowKey[] | null
+  // Rows whose changes in this batch merged to nothing while the store still
+  // holds a new object equal to the row before at the deep-write layer (a
+  // field set and then set back to undefined): key → the row before the
+  // batch, so a later change in the same batch keeps it as its prev (delta.ts:
+  // the first prev). Null when empty; dropped at settle.
+  declare annulled: Map<RowKey, T> | null
   declare inDirty: boolean // runtime dirty-list membership flag
 
   constructor(runtime: Runtime, value: Record<string, T> | T[], name = 'source') {
     super(runtime, 'source', name, [])
     this.pending = new Map()
     this.preBatchOrder = null
+    this.annulled = null
     this.inDirty = false
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
@@ -686,9 +693,14 @@ export class SourceNode<T> extends DataNode<T> {
 
   private applyRemove(key: RowKey): void {
     if (this.ordered && this.order === null) this.ensureOrder() // before the pending annihilation below
-    const prev = this.store.del(key) as T
+    let prev = this.store.del(key) as T
     const prior = this.pending.get(key)
     if (prior === undefined) {
+      const an = this.annulled
+      if (an !== null && an.has(key)) {
+        prev = an.get(key) as T // the first prev (see annulled)
+        an.delete(key)
+      }
       this.pending.set(key, { op: 'remove', key, prev })
     } else if (prior.op === 'add') {
       this.pending.delete(key) // add + remove annihilate
@@ -707,6 +719,19 @@ export class SourceNode<T> extends DataNode<T> {
   private recordUpdate(key: RowKey, row: T, prev: T, path: Path, deleted?: boolean): void {
     const prior = this.pending.get(key)
     if (prior === undefined) {
+      const an = this.annulled
+      if (an !== null && an.has(key)) {
+        // an earlier change of this row in the batch merged to nothing: the
+        // update's prev is the row before the batch, not the store's copy
+        const first = an.get(key) as T
+        if (Object.is(first, row)) return // and this write puts that row back: still nothing
+        an.delete(key)
+        // whole-row (path []): the merged batch changed this row at two
+        // paths, and the store's copy may differ from the first prev outside
+        // this write's path (a field holding undefined, where it had none)
+        this.pending.set(key, { op: 'update', key, row, prev: first, path: [] })
+        return
+      }
       this.pending.set(
         key,
         deleted === true
@@ -727,8 +752,11 @@ export class SourceNode<T> extends DataNode<T> {
           // merge means the whole row is content-identical. (Clause 10 corner:
           // an explicit-undefined leaf deleted in the same batch that set it
           // annihilates too — at the deep-write layer leaf-absent ≡
-          // leaf-undefined, the documented value-domain equivalence.)
+          // leaf-undefined, the documented value-domain equivalence.) The
+          // store keeps the new row; a later change of the row in this batch
+          // takes the row before the batch as its prev (annulled).
           this.pending.delete(key)
+          if (!Object.is(row, prior.prev)) (this.annulled ??= new Map()).set(key, prior.prev)
           return
         }
         // The leaf came back, but a write on the way made a parent: the row,
@@ -764,6 +792,7 @@ export class SourceNode<T> extends DataNode<T> {
   }
 
   settle(seq: number, origin: OriginToken): CommitBatch<T> | null {
+    this.annulled = null
     if (this.pending.size === 0 && this.preBatchOrder === null) return null
     // Fast path for the batch-of-one (single-row commits dominate real ticks).
     let rows: RowDelta<T>[]
