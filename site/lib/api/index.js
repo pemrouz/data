@@ -571,8 +571,10 @@ function operatorCall(state             , prop        , def     )               
       }
     }
     // A view whose making throws after it was linked (its first state ran a
-    // user function that threw, a reactive argument was refused) leaves
-    // nothing behind: every node made since the call started is disposed.
+    // user function that threw, a reactive argument was refused) fails
+    // loudly and leaves nothing behind: every node made since the call
+    // started is disposed (a half-made node left linked settled on every
+    // later commit and ran the function that threw again).
     const out = wrap({
       node: makeAll(() => def2.create(state.node, ...args)),
       source: null,

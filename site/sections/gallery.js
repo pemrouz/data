@@ -32,7 +32,7 @@ function gate(root, onStart, onStop) {
 
 /* ---------- a · the run panel ---------- */
 const TESTS = [
-  'SCHEDULE_VERSION === 4',
+  'SCHEDULE_VERSION === 5',
   '01 apply phase · every write routes through commit',
   '02 read-your-writes · source reads see the write inside the batch',
   '03 flush phase · consolidated batches settle height-ordered',

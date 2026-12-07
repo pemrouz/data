@@ -51,11 +51,11 @@ Notes: `between(col, [lo, hi])` takes REACTIVE bounds (a value handle works); `z
 `length(fn)` = counts per bucket; `median/percentile/quantile` are R-type-7; `intersect/union/except` never dedup.
 52 reserved names on a handle (the 33 + verbs + a few throwing placeholders like `page`, `join`).
 
-## The contract — contract/SCHEDULE.md, SCHEDULE_VERSION 4, eleven clauses
+## The contract — contract/SCHEDULE.md, SCHEDULE_VERSION 5, eleven clauses
  1 Apply phase — every write routes through the runtime's commit
  2 Read-your-writes — source reads see post-write values inside the batch
  3 Flush phase — consolidated batches settle height-ordered at batch close
- 4 Effects last, isolated — effect sinks run after settle; a throwing sink can't corrupt state (AggregateError)
+ 4 Effects last, isolated — effect sinks run after settle; a throwing sink or view can't corrupt state or stop later writes (AggregateError)
  5 Re-entrancy — a write inside an effect queues as the NEXT commit
  6 Origin tokens — every batch carries its origin; replicas suppress their own echo
  7 Snapshot-then-deltas — a sink attached between commits gets init(snapshot) then only deltas (mid-batch attach defers to the commit)

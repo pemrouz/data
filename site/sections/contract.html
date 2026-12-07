@@ -6,7 +6,7 @@
       <div class="sec-head"><span class="sec-no">05</span><h2>The contract</h2></div>
       <p class="lead-para">
         Everything runs under an executable timing contract — <code>SCHEDULE.md</code>,
-        <code>SCHEDULE_VERSION 4</code>: eleven numbered clauses, each pinned by a test, and
+        <code>SCHEDULE_VERSION 5</code>: eleven numbered clauses, each pinned by a test, and
         the same test file runs in the consumer's CI against data HEAD.
       </p>
 
@@ -91,7 +91,7 @@ rows.get(0).set('qty', 500); hook.dispose()  // 50 → 500 joins big; n 2 → 3
         </div>
 
         <div class="law-row pending" data-clause="4">
-          <div class="law-l"><span class="clause-no" data-literal>04</span><span class="law-title">Effects last, isolated</span><span class="law-gist">effect sinks run after settle; a throwing sink can't corrupt state</span><span class="law-n" id="law-n-4-b"></span></div>
+          <div class="law-l"><span class="clause-no" data-literal>04</span><span class="law-title">Effects last, isolated</span><span class="law-gist">effect sinks run after settle; a throwing sink or view can't corrupt state or stop later writes</span><span class="law-n" id="law-n-4-b"></span></div>
 <pre class="code law-proof" id="law-proof-4-b">const rows = $([{ qty: 1 }, { qty: 2 }]), was = rows.rowCount(); let sibling = 0
 rows.sink({ apply() { throw new Error('boom') } })
 rows.sink({ apply: () =&gt; sibling++ })

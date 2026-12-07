@@ -101,7 +101,7 @@
         <a class="cta-link" href="#start">quickstart ↓</a>
         <a class="cta-link" href="https://github.com/pemrouz/data">github →</a>
       </div>
-      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 4 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
+      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 5 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
     </div>
 
     <!-- b · the claim with a live figure — REAL: the figure is $(trades) on the page's one
@@ -178,7 +178,7 @@
         <a class="cta-link" href="#start">quickstart ↓</a>
         <a class="cta-link" href="https://github.com/pemrouz/data">github →</a>
       </div>
-      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 4 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
+      <p class="trust"><b>0</b> dependencies <span class="sep">·</span> type-stripped, not bundled <span class="sep">·</span> SCHEDULE_VERSION 5 <span class="sep">·</span> <b>330+</b> tests <span class="sep">·</span> MIT</p>
     </div>
 
   </div>
@@ -335,7 +335,7 @@
         <span class="race-title">follow one write · trades.t3.qty.update(v) · four sinks</span>
         <div class="race-ctrl">
           <span class="ctrl fw-seq">seq <b id="race-seq-c">—</b></span>
-          <span class="ctrl fw-dimctl">SCHEDULE_VERSION 4 · SCHEMA_VERSION 3</span>
+          <span class="ctrl fw-dimctl">SCHEDULE_VERSION 5 · SCHEMA_VERSION 3</span>
           <button id="race-tour-c" type="button" title="play a scripted drag through both thresholds">▶ play the crossings</button>
         </div>
       </div>
@@ -1048,7 +1048,7 @@ batch(() =&gt; {
       <div class="sec-head"><span class="sec-no" data-literal>05</span><h2>The contract</h2></div>
       <p class="lead-para">
         Everything runs under an executable timing contract — <code>SCHEDULE.md</code>,
-        <code>SCHEDULE_VERSION 4</code>: eleven numbered clauses, each pinned by a test, and
+        <code>SCHEDULE_VERSION 5</code>: eleven numbered clauses, each pinned by a test, and
         the same test file runs in the consumer's CI against data HEAD.
       </p>
 
@@ -1133,7 +1133,7 @@ rows.get(0).set('qty', 500); hook.dispose()  // 50 → 500 joins big; n 2 → 3
         </div>
 
         <div class="law-row pending" data-clause="4">
-          <div class="law-l"><span class="clause-no" data-literal>04</span><span class="law-title">Effects last, isolated</span><span class="law-gist">effect sinks run after settle; a throwing sink can't corrupt state</span><span class="law-n" id="law-n-4-b"></span></div>
+          <div class="law-l"><span class="clause-no" data-literal>04</span><span class="law-title">Effects last, isolated</span><span class="law-gist">effect sinks run after settle; a throwing sink or view can't corrupt state or stop later writes</span><span class="law-n" id="law-n-4-b"></span></div>
 <pre class="code law-proof" id="law-proof-4-b">const rows = $([{ qty: 1 }, { qty: 2 }]), was = rows.rowCount(); let sibling = 0
 rows.sink({ apply() { throw new Error('boom') } })
 rows.sink({ apply: () =&gt; sibling++ })

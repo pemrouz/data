@@ -62,6 +62,25 @@ export function backedOf(n               )                   {
   return (n.domain           ) === n ? n.domain : null
 }
 
+// data 5 (BACKING.md section 4): the errors a backed source broke with. A
+// backing call that threw, an answer the backing may not give, or bytes
+// the decoder refused break the source where data meets them, and the
+// error is thrown on, marked here. It is the backing's broken promise, not
+// a view's own throw: met while a commit settles it unwinds that commit
+// (Runtime.commitOnce: the view that met it is not stopped), and a row
+// operator does not take it for its function's throw on a row
+// (Runtime.rowThrew).
+const backingFaults = new WeakSet        ()
+
+export function backingFault(e       )        {
+  backingFaults.add(e)
+  return e
+}
+
+export function isBackingFault(e         )          {
+  return typeof e === 'object' && e !== null && backingFaults.has(e)
+}
+
 let nextNodeId = 1
 
 const NO_UPS                           = Object.freeze([])
@@ -77,7 +96,11 @@ let making                         = null
 // Run make(), which makes nodes (the api's operator calls); if it throws,
 // dispose every node it made, the last made first, and throw its error. A
 // node whose own constructor threw may not finish its dispose: the base
-// one finishes it. A call inside another one hands its nodes to the outer.
+// one finishes it (every subclass here calls it first, then throws on a
+// field its constructor never set; one made outside this tree, as a
+// DataNode subclass of a consumer's, may throw before it). A call inside
+// another one (a view made from a user function as a view seeds) hands
+// its nodes to the outer, so they go if the outer call fails.
 export function makeAll   (make         )    {
   const outer = making
   const mine                  = []
@@ -1012,7 +1035,7 @@ export class SourceNode    extends DataNode    {
       rt.queueWrite(() => {
         this.queued--
         this.write(key, path, value, at, ver)
-      })
+      }, this)
       return
     }
     const st = this.store
@@ -1075,7 +1098,7 @@ export class SourceNode    extends DataNode    {
       rt.queueWrite(() => {
         this.queued--
         this.insert(row, at)
-      })
+      }, this)
       return -1
     }
     const key = this.ordered ? this.store.mintKey() : this.autoObjectKey()
@@ -1102,7 +1125,7 @@ export class SourceNode    extends DataNode    {
       rt.queueWrite(() => {
         this.queued--
         this.remove(key, path, ver)
-      })
+      }, this)
       return
     }
     if (ver !== undefined && (typeof ver !== 'number' || ver !== ver))
@@ -1142,7 +1165,7 @@ export class SourceNode    extends DataNode    {
       rt.queueWrite(() => {
         this.queued--
         this.move(key, to)
-      })
+      }, this)
       return
     }
     if (!this.ordered)
@@ -1313,17 +1336,28 @@ export class SourceNode    extends DataNode    {
   // pending update kept in `merged` whose every written leaf reads as in its
   // prev, with every container along the way kept (see keptAlong). A list
   // that belongs to an update since replaced (a remove, a remove and an add,
-  // a whole-row write of the prev) is stale and skipped.
+  // a whole-row write of the prev) is stale and skipped. The check reads
+  // the row as user code does: a getter or a Proxy trap on it runs. One
+  // that throws makes the row count as changed, as sameContent does, and
+  // the error is not kept (no user function was called; data chose to read
+  // the row): the update is sent whole-row (path []), since data could not
+  // read the leaf, and a later read of it could make a path's update look
+  // like a phantom. Before, the throw unwound the commit.
           dropNetZero(merged                        )       {
     for (const [key, m] of merged) {
       const u = m.u
       if (this.pending.get(key) !== u) continue
       let zero = true
-      for (const p of m.paths) {
-        if (!keptAlong(u.prev, p) || !Object.is(leafAt(u.prev, p), leafAt(u.row, p))) {
-          zero = false
-          break
+      try {
+        for (const p of m.paths) {
+          if (!keptAlong(u.prev, p) || !Object.is(leafAt(u.prev, p), leafAt(u.row, p))) {
+            zero = false
+            break
+          }
         }
+      } catch {
+        this.pending.set(key, { op: 'update', key, row: u.row, prev: u.prev, path: [] })
+        continue
       }
       if (zero) this.pending.delete(key)
     }

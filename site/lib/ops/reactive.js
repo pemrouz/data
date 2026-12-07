@@ -333,7 +333,7 @@ export class CompareRNode    extends FilterNode    {
       // becomes an update carrying the pre-batch prev).
       for (const [k, row] of this.parents[0].snapshot()                  ) {
         const was = this.view.has(k)
-        const now = this.pred(row, k)
+        const now = this.keep(row, k)
         if (was && !now) {
           const prev = this.view.get(k)     
           this.view.delete(k)

@@ -1,16 +1,16 @@
 [
  {
   "index": 0,
-  "line": 39,
+  "line": 40,
   "name": "SCHEDULE_VERSION is exported at runtime and matches this suite",
   "clause": "version",
   "gist": "SCHEDULE_VERSION — the constant this suite executes; a clause change without a bump fails here.",
   "inherited": false,
-  "source": "test('SCHEDULE_VERSION is exported at runtime and matches this suite', () => {\n  same(SCHEDULE_VERSION, 4) // v2: clause 10 deep-path law (W3); v3: clause 11 value domain (W15); v4: clause 7 mid-batch attach\n})"
+  "source": "test('SCHEDULE_VERSION is exported at runtime and matches this suite', () => {\n  same(SCHEDULE_VERSION, 5) // v2: clause 10 deep-path law (W3); v3: clause 11 value domain (W15); v4: clause 7 mid-batch attach; v5: clause 4 isolates operators, clause 5's cap leaves nothing behind\n})"
  },
  {
   "index": 1,
-  "line": 44,
+  "line": 45,
   "name": "clause 1: bare write = synchronous batch of one; Object.is-equal write emits nothing",
   "clause": 1,
   "gist": "Clause 1 — a bare write is a SYNCHRONOUS batch of one; central Object.is no-op drop.",
@@ -19,7 +19,7 @@
  },
  {
   "index": 2,
-  "line": 60,
+  "line": 61,
   "name": "clause 2: mid-batch reads see all writes so far; no effect fires until batch close",
   "clause": 2,
   "gist": "Clause 2 — read-your-writes mid-batch: sources AND derived reads consistent; no emission until close.",
@@ -28,7 +28,7 @@
  },
  {
   "index": 3,
-  "line": 81,
+  "line": 82,
   "name": "clause 3: height-ordered propagation, exactly once, parents settled before a child sink fires",
   "clause": 3,
   "gist": "Clause 3 — topological flush: exactly-once per node per commit; no sink sees a half-applied graph.",
@@ -37,16 +37,16 @@
  },
  {
   "index": 4,
-  "line": 108,
-  "name": "clause 4: a throwing effect never starves siblings; failures collect into one AggregateError",
+  "line": 112,
+  "name": "clause 4: a throwing effect or operator never starves siblings or later commits; failures collect into one AggregateError",
   "clause": 4,
-  "gist": "Clause 4 — effects run LAST, exception-isolated; failures aggregate into ONE AggregateError.",
+  "gist": "Clause 4 — effects run LAST, exception-isolated; failures aggregate into ONE AggregateError. Operators are isolated too (SCHEDULE_VERSION 5): pre-v5 a throwing operator escaped the commit half-way — the source's sinks missed it, later siblings never settled, and the stale agenda made EVERY later commit in the runtime, on any source, rethrow the same error.",
   "inherited": false,
-  "source": "test('clause 4: a throwing effect never starves siblings; failures collect into one AggregateError', () => {\n  const rt = new Runtime()\n  const src = new SourceNode<Row>(rt, {})\n  const total = sum(src, 'n')\n  const seen: number[] = []\n\n  src.connect({\n    wantsOrder: false,\n    origin: null,\n    apply() {\n      // Effects run after ALL operator state settles: the downstream\n      // aggregate already reflects this commit's write.\n      same((total as any).value(), 3)\n      throw new Error('sink boom')\n    },\n  })\n  src.connect({ wantsOrder: false, origin: null, apply: (b: CommitBatch<Row>) => seen.push(b.seq) })\n\n  assert.throws(\n    () => src.write('a', [], { n: 3 }),\n    (e: unknown) => e instanceof AggregateError && /1 effect\\(s\\) failed during commit/.test((e as Error).message),\n  )\n  same(seen.length, 1) // the sibling sink still received the commit\n  same(src.snapshot().get('a'), { n: 3 }) // and the write itself committed\n})"
+  "source": "test('clause 4: a throwing effect or operator never starves siblings or later commits; failures collect into one AggregateError', () => {\n  const rt = new Runtime()\n  const src = new SourceNode<Row>(rt, {})\n  const total = sum(src, 'n')\n  const seen: number[] = []\n\n  src.connect({\n    wantsOrder: false,\n    origin: null,\n    apply() {\n      // Effects run after ALL operator state settles: the downstream\n      // aggregate already reflects this commit's write.\n      same((total as any).value(), 3)\n      throw new Error('sink boom')\n    },\n  })\n  src.connect({ wantsOrder: false, origin: null, apply: (b: CommitBatch<Row>) => seen.push(b.seq) })\n\n  assert.throws(\n    () => src.write('a', [], { n: 3 }),\n    (e: unknown) => e instanceof AggregateError && /1 effect\\(s\\) failed during commit/.test((e as Error).message),\n  )\n  same(seen.length, 1) // the sibling sink still received the commit\n  same(src.snapshot().get('a'), { n: 3 }) // and the write itself committed\n\n  // Operators. A row operator (filter/map) leaves the row its function throws on OUT of its\n  // view; any other operator that throws is stopped (disposed). Nothing else is touched.\n  const rt2 = new Runtime()\n  const cats = new SourceNode<any>(rt2, { luna: { n: 1 } })\n  const got = capture<any>(cats)\n  const big = filter(cats, (r: any) => r.n > 0) // throws on a null row\n  conform(big)\n  const ranked = az(cats, (x: any, y: any) => x.n - y.n) // a non-row operator: throws on null too\n  const tally = sum(cats, 'n') // a sibling with no function of its own\n  let err: any = null\n  try {\n    cats.write('mochi', [], null)\n  } catch (e) {\n    err = e\n  }\n  ok(err instanceof AggregateError)\n  same(err.message, 'data: 2 view(s) failed during commit')\n  same(err.errors.map((e: Error) => e.message).sort(), [\n    'data: az view threw during a commit and is stopped (disposed) — the other views and effects still updated',\n    'data: filter threw on row \"mochi\" — left out of that view until the row changes',\n  ])\n  ok(err.errors.every((e: Error) => e.cause instanceof TypeError)) // the original throw rides as cause\n  same(got.length, 1) // the source's sink still received the commit\n  same(cats.snapshot().get('mochi'), null) // the write committed\n  ok(!big.hasRow('mochi'))\n  ok(ranked.disposed)\n  same(cats.children.includes(ranked), false)\n\n  // Later commits start clean — on this source, and on one built after the failure.\n  cats.write('biscuit', [], { n: 2 })\n  same([...big.snapshot().keys()], ['luna', 'biscuit'])\n  same(tally.value(), 3)\n  same(got.length, 2) // each commit delivered once: no stale redelivery of the failed one\n  const later = new SourceNode<any>(rt2, {})\n  const all = filter(later, () => true)\n  later.write('x', [], { n: 1 })\n  ok(all.hasRow('x'))\n  cats.write('mochi', [], { n: 5 }) // the left-out row comes back when it changes\n  ok(big.hasRow('mochi'))\n  same(tally.value(), 8)\n})"
  },
  {
   "index": 5,
-  "line": 135,
+  "line": 180,
   "name": "clause 5: effect-issued writes drain FIFO as separate next commits",
   "clause": 5,
   "gist": "Clause 5 — re-entrancy: a write inside an effect queues as the NEXT commit, FIFO; cycles hit the cap.",
@@ -55,16 +55,16 @@
  },
  {
   "index": 6,
-  "line": 160,
+  "line": 205,
   "name": "clause 5: an unbounded write cascade throws at the cycle cap, not an infinite loop",
   "clause": 5,
   "gist": "Clause 5 — re-entrancy: a write inside an effect queues as the NEXT commit, FIFO; cycles hit the cap.",
   "inherited": true,
-  "source": "test('clause 5: an unbounded write cascade throws at the cycle cap, not an infinite loop', () => {\n  const rt = new Runtime()\n  const src = new SourceNode<{ n: number }>(rt, { k: { n: 0 } })\n  let i = 0\n  src.connect({\n    wantsOrder: false,\n    origin: null,\n    apply() {\n      src.write('k', ['n'], ++i) // always-fresh value: a genuine cycle\n    },\n  })\n  assert.throws(() => src.write('k', ['n'], -1), /re-entrant write cascade exceeded 1000 commits/)\n})"
+  "source": "test('clause 5: an unbounded write cascade throws at the cycle cap, not an infinite loop', () => {\n  const rt = new Runtime()\n  const src = new SourceNode<{ n: number }>(rt, { k: { n: 0 } })\n  let i = 0\n  src.connect({\n    wantsOrder: false,\n    origin: null,\n    apply() {\n      src.write('k', ['n'], ++i) // always-fresh value: a genuine cycle\n    },\n  })\n  assert.throws(() => src.write('k', ['n'], -1), /re-entrant write cascade exceeded 1000 commits/)\n  // The cap leaves nothing behind (SCHEDULE_VERSION 5): it used to fire with the source still\n  // dirty and the queue full, so the next write — even on an unrelated source — resumed the\n  // cycle and threw the same error.\n  const other = new SourceNode<{ n: number }>(rt, {})\n  const got = capture<{ n: number }>(other)\n  other.write('x', [], { n: 1 })\n  same(got.length, 1)\n  same(src.snapshot().get('k'), { n: i - 1 }) // the last write that ran committed; the queued one the cap dropped never applied\n})"
  },
  {
   "index": 7,
-  "line": 175,
+  "line": 228,
   "name": "clause 6: same-origin sinks are suppressed (source AND derived); re-entrant writes carry issue-time origin",
   "clause": 6,
   "gist": "Clause 6 — origin tokens: batch carries its origin; suppression is a declarative identity compare; issue-time capture for queued writes.",
@@ -73,7 +73,7 @@
  },
  {
   "index": 8,
-  "line": 214,
+  "line": 267,
   "name": "clause 7: init(snapshot) then apply per commit — no gap, no overlap",
   "clause": 7,
   "gist": "Clause 7 — snapshot-then-deltas: init reflects settled state; then every commit exactly once, in order.",
@@ -82,7 +82,7 @@
  },
  {
   "index": 9,
-  "line": 242,
+  "line": 295,
   "name": "clause 7: sink()/connect() attached INSIDE batch() — init is the settled commit, apply starts at the NEXT commit",
   "clause": 7,
   "gist": "Clause 7 addendum (SCHEDULE_VERSION 4) — an attach INSIDE an open batch() observes the batch boundary: the whole attach defers to that batch's commit. Pre-v4 the init snapshot read the half-applied batch (read-your-writes) and apply() then redelivered the same batch — a mid-batch subscriber double-counted every pending write.",
@@ -91,7 +91,7 @@
  },
  {
   "index": 10,
-  "line": 299,
+  "line": 352,
   "name": "clause 8: A→B→A and add+remove annihilate; multi-write batches consolidate to one delta per key",
   "clause": 8,
   "gist": "Clause 8 — emission legality: consolidation ≤1 delta/key; net-zero flips annihilate to NOTHING.",
@@ -100,7 +100,7 @@
  },
  {
   "index": 11,
-  "line": 327,
+  "line": 380,
   "name": "clause 10a: remove(key, path) deletes the field; the delta is a deleted-marked update",
   "clause": 10,
   "gist": "Clause 10a — nested-field removal: property deleted, delta carries deleted:true, no phantom.",
@@ -109,7 +109,7 @@
  },
  {
   "index": 12,
-  "line": 356,
+  "line": 409,
   "name": "clause 10b: every absent-target remove is a silent no-op, never a throw or a write",
   "clause": 10,
   "gist": "Clause 10b — removes are idempotent everywhere: non-live key, absent ancestor, un-owned leaf.",
@@ -118,7 +118,7 @@
  },
  {
   "index": 13,
-  "line": 373,
+  "line": 426,
   "name": "clause 10c: vivify-under-null/scalar on live rows; deep write to a non-live key throws",
   "clause": 10,
   "gist": "Clause 10c — deep writes vivify under null/scalar on LIVE rows; stay loud on dead keys.",
@@ -127,7 +127,7 @@
  },
  {
   "index": 14,
-  "line": 394,
+  "line": 447,
   "name": "clause 8: same-batch field-write/field-delete merges — annihilate, keep-delete, drop-marker, restore",
   "clause": 8,
   "gist": "Clause 8 × 10a — same-batch field-write + field-delete consolidation. The four merge shapes recordUpdate implements; a regression in the keeps-the-marker branch would emit the exact update-to-undefined shape clause 10a outlaws.",
@@ -136,7 +136,7 @@
  },
  {
   "index": 15,
-  "line": 445,
+  "line": 498,
   "name": "clause 10d: a poison record never aborts its siblings; rejects collect into one AggregateError",
   "clause": 10,
   "gist": "Clause 10d — ingest isolates per record: siblings commit, rejects surface after the flush.",
@@ -145,7 +145,7 @@
  },
  {
   "index": 16,
-  "line": 481,
+  "line": 534,
   "name": "clause 9: coalescing changes commit COUNT, never semantics — default stays sync per chunk",
   "clause": 9,
   "gist": "Clause 9 — coalescing is opt-in sugar: same final state, fewer commits; default stays sync.",
@@ -154,7 +154,7 @@
  },
  {
   "index": 17,
-  "line": 513,
+  "line": 566,
   "name": "clause 11: NUL/unicode keys are total; undefined/NaN are first-class; by-ref values are shared-immutable",
   "clause": 11,
   "gist": "Clause 11 — the value-domain portability table: NUL keys, first-class NaN/undefined, by-ref immutability.",

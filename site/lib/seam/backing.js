@@ -43,9 +43,14 @@
 // What the backing tells data, once per take: begin, one notice per record
 // applied (or one again per row changed), end. Never from inside a data call.
 // Every begin is closed, on every path, by end or by abort (B2). end may
-// throw clause 4's AggregateError when a sink threw: the commit has then
-// completed. A broken promise or an abort breaks the source: from then on
-// every read, take, view and sink made on it throws (BACKING.md section 4).
+// throw clause 4's AggregateError when a view or a sink threw: the commit
+// has then completed, and the source stays usable. The source breaks on a
+// broken promise (B2 to B6), an abort, a backing call that throws (bind
+// aside: size, find, read, numOf, keyOf, pass, listen), a row or change
+// record whose bytes are not a value, or a take whose commit unwinds
+// (data's own commit work, or a backing's fault met as the commit
+// settles; end then throws the fault): from then on every read, take,
+// view and sink made on it throws (BACKING.md section 4).
                          
                                                                                      
          

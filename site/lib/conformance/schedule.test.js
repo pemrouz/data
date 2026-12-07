@@ -18,6 +18,7 @@ import { SourceNode } from '../kernel/node.js'
 import { conform } from './harness.js'
 import { filter } from '../ops/rowops.js'
 import { sum } from '../ops/aggregate.js'
+import { az } from '../ops/ordered.js'
 import { intersect } from '../ops/setops.js'
 import { SCHEDULE_VERSION } from '../contract/index.js'
 import { handleFor } from '../api/index.js'
@@ -37,7 +38,7 @@ function capture   (node     , origin                = null)                   {
 
 //! SCHEDULE_VERSION — the constant this suite executes; a clause change without a bump fails here.
 test('SCHEDULE_VERSION is exported at runtime and matches this suite', () => {
-  same(SCHEDULE_VERSION, 4) // v2: clause 10 deep-path law (W3); v3: clause 11 value domain (W15); v4: clause 7 mid-batch attach
+  same(SCHEDULE_VERSION, 5) // v2: clause 10 deep-path law (W3); v3: clause 11 value domain (W15); v4: clause 7 mid-batch attach; v5: clause 4 isolates operators, clause 5's cap leaves nothing behind
 })
 
 //! Clause 1 — a bare write is a SYNCHRONOUS batch of one; central Object.is no-op drop.
@@ -105,7 +106,10 @@ test('clause 3: height-ordered propagation, exactly once, parents settled before
 })
 
 //! Clause 4 — effects run LAST, exception-isolated; failures aggregate into ONE AggregateError.
-test('clause 4: a throwing effect never starves siblings; failures collect into one AggregateError', () => {
+//! Operators are isolated too (SCHEDULE_VERSION 5): pre-v5 a throwing operator escaped the
+//! commit half-way — the source's sinks missed it, later siblings never settled, and the stale
+//! agenda made EVERY later commit in the runtime, on any source, rethrow the same error.
+test('clause 4: a throwing effect or operator never starves siblings or later commits; failures collect into one AggregateError', () => {
   const rt = new Runtime()
   const src = new SourceNode     (rt, {})
   const total = sum(src, 'n')
@@ -129,6 +133,47 @@ test('clause 4: a throwing effect never starves siblings; failures collect into 
   )
   same(seen.length, 1) // the sibling sink still received the commit
   same(src.snapshot().get('a'), { n: 3 }) // and the write itself committed
+
+  // Operators. A row operator (filter/map) leaves the row its function throws on OUT of its
+  // view; any other operator that throws is stopped (disposed). Nothing else is touched.
+  const rt2 = new Runtime()
+  const cats = new SourceNode     (rt2, { luna: { n: 1 } })
+  const got = capture     (cats)
+  const big = filter(cats, (r     ) => r.n > 0) // throws on a null row
+  conform(big)
+  const ranked = az(cats, (x     , y     ) => x.n - y.n) // a non-row operator: throws on null too
+  const tally = sum(cats, 'n') // a sibling with no function of its own
+  let err      = null
+  try {
+    cats.write('mochi', [], null)
+  } catch (e) {
+    err = e
+  }
+  ok(err instanceof AggregateError)
+  same(err.message, 'data: 2 view(s) failed during commit')
+  same(err.errors.map((e       ) => e.message).sort(), [
+    'data: az view threw during a commit and is stopped (disposed) — the other views and effects still updated',
+    'data: filter threw on row "mochi" — left out of that view until the row changes',
+  ])
+  ok(err.errors.every((e       ) => e.cause instanceof TypeError)) // the original throw rides as cause
+  same(got.length, 1) // the source's sink still received the commit
+  same(cats.snapshot().get('mochi'), null) // the write committed
+  ok(!big.hasRow('mochi'))
+  ok(ranked.disposed)
+  same(cats.children.includes(ranked), false)
+
+  // Later commits start clean — on this source, and on one built after the failure.
+  cats.write('biscuit', [], { n: 2 })
+  same([...big.snapshot().keys()], ['luna', 'biscuit'])
+  same(tally.value(), 3)
+  same(got.length, 2) // each commit delivered once: no stale redelivery of the failed one
+  const later = new SourceNode     (rt2, {})
+  const all = filter(later, () => true)
+  later.write('x', [], { n: 1 })
+  ok(all.hasRow('x'))
+  cats.write('mochi', [], { n: 5 }) // the left-out row comes back when it changes
+  ok(big.hasRow('mochi'))
+  same(tally.value(), 8)
 })
 
 //! Clause 5 — re-entrancy: a write inside an effect queues as the NEXT commit, FIFO; cycles hit the cap.
@@ -169,6 +214,14 @@ test('clause 5: an unbounded write cascade throws at the cycle cap, not an infin
     },
   })
   assert.throws(() => src.write('k', ['n'], -1), /re-entrant write cascade exceeded 1000 commits/)
+  // The cap leaves nothing behind (SCHEDULE_VERSION 5): it used to fire with the source still
+  // dirty and the queue full, so the next write — even on an unrelated source — resumed the
+  // cycle and threw the same error.
+  const other = new SourceNode               (rt, {})
+  const got = capture               (other)
+  other.write('x', [], { n: 1 })
+  same(got.length, 1)
+  same(src.snapshot().get('k'), { n: i - 1 }) // the last write that ran committed; the queued one the cap dropped never applied
 })
 
 //! Clause 6 — origin tokens: batch carries its origin; suppression is a declarative identity compare; issue-time capture for queued writes.

@@ -38,6 +38,7 @@
 
                                                                                      
                                                                                      
+import { isBackingFault } from './node.js'
                                            
 
 // What a subscription reads its first state from and connects through: a
@@ -99,16 +100,29 @@ class Translator    {
            node             
            dom                   // null: a view whose keys are its own
   users = 0
-                   done = new WeakMap                                ()
+  // each batch translated, or null: its translation met a backed source's
+  // fault (BACKING.md section 4), thrown once, from the first subscription
+  // it was handed to; the node's other subscriptions are told nothing of
+  // that batch, which none of them can be told whole
+                   done = new WeakMap                                       ()
 
   constructor(node             ) {
     this.node = node
     this.dom = node.domain
   }
 
-  translate(input                )                 {
+  translate(input                )                        {
     const hit = this.done.get(input)
     if (hit !== undefined) return hit
+    try {
+      return this.made(input)
+    } catch (e) {
+      if (isBackingFault(e)) this.done.set(input, null)
+      throw e
+    }
+  }
+
+          made(input                )                 {
     const dom = this.dom
     const rows = input.rows                          
     const out                = new Array(rows.length)
@@ -170,7 +184,10 @@ function connectTranslated   (n             , entry                )            
   const wrapped                 = {
     wantsOrder: entry.wantsOrder,
     origin: entry.origin,
-    apply: (b) => entry.apply(tr.translate(b)),
+    apply: (b) => {
+      const out = tr.translate(b)
+      if (out !== null) entry.apply(out)
+    },
   }
   let handle                    
   try {

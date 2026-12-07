@@ -1,7 +1,7 @@
 {
  "dependencies": 0,
- "tests": 519,
- "SCHEDULE_VERSION": 4,
+ "tests": 649,
+ "SCHEDULE_VERSION": 5,
  "SCHEMA_VERSION": 3,
  "operators": {
   "filter": {
@@ -232,5 +232,5 @@
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-12-07T12:01:24.002Z"
+ "builtAt": "2026-12-07T14:41:16.050Z"
 }

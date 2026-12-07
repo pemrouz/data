@@ -81,12 +81,22 @@
 // inside a data call, or while another backed source's take is open on the
 // same runtime, is refused and breaks the source too: the backing's reads
 // may already show the take that data refused. A call from inside the
-// take's own commit leaves that commit to complete. end() may throw clause
-// 4's AggregateError after a completed commit; that does not break it. An
-// operator that throws as the take's commit settles does: that commit did
-// not complete (BACKING.md B2).
+// take's own commit leaves that commit to complete. Every backing call and
+// every row made from bytes is the backing's promise too (section 3): a
+// call that throws, a key that is not text or bytes the decoder refuses
+// break the source where data meets them, and the error is thrown on,
+// marked as the backing's (backingFault): as the take's commit settles it
+// unwinds that commit, so no view is stopped or leaves a row out for it,
+// and no sink is told the take. end() may throw clause 4's AggregateError
+// after a completed commit; that does not break it, nor does a user
+// function that throws as the take's commit settles (SCHEDULE clause 4,
+// VERSION 5: a filter, map or compare filter leaves the row out, any other
+// operator is stopped, and the commit completes). A commit that does not
+// complete does break it: one that unwinds, which a backing's fault met as
+// it settles, or a throw from data's own commit code outside a view's
+// settle, can do (BACKING.md B2).
 
-import { DataNode, cutOff,                } from '../kernel/node.js'
+import { DataNode, cutOff, backingFault, isBackingFault,                } from '../kernel/node.js'
                                                    
                                                                                             
 import { decodeValue, decodeFields } from './value.js'
@@ -128,9 +138,15 @@ class Take {
 
   // A change record's row from bytes: cut to the source's fields while they
   // are a list (BACKING.md section 6), decided as the record is first read.
+  // Bytes the decoder refuses break the source (badRow), wherever the
+  // record is read: as a view settles, or as the translator reads it.
   make(b            , at        , len        )          {
     const f = this.src.fields
-    return f === null ? decodeValue(b, at, len) : decodeFields(b, at, len, f)
+    try {
+      return f === null ? decodeValue(b, at, len) : decodeFields(b, at, len, f)
+    } catch (e) {
+      throw this.src.badRow(e)
+    }
   }
 }
 
@@ -383,12 +399,21 @@ export class BackedSource              extends DataNode                         
   // A live row's number, from its text key (B1: as of the last take).
   numOfText(key        )              {
     if (this.fault !== null) throw this.brokenNow()
-    return this.backing.numOf(key)
+    try {
+      return this.backing.numOf(key)
+    } catch (e) {
+      throw this.threw('numOf()', e)
+    }
   }
 
   // B6: a number data holds keeps its key; one with none breaks the source.
           readKey(num           )         {
-    const k = this.backing.keyOf(num)
+    let k         
+    try {
+      k = this.backing.keyOf(num)
+    } catch (e) {
+      throw this.threw('keyOf()', e)
+    }
     if (typeof k !== 'string') throw this.fail(broken('B6', `row number ${num} has no key (keyOf gave ${String(k)})`))
     this.keys[num] = k
     return k
@@ -403,6 +428,12 @@ export class BackedSource              extends DataNode                         
   }
 
   // ── reads: each one goes to the backing and makes a new value ─────────────
+  //
+  // Every backing call and every row made from bytes is the backing's
+  // promise (BACKING.md section 3): a call that throws, a key that is not
+  // text, or bytes the decoder refuses break the source where data meets
+  // them, inside a take, as a take's commit settles, or in a read inside or
+  // outside a batch, and the error is thrown on (threw, badRow).
 
   // A row by text key: one find(), one value made (a handle's read; a text
   // key is how a key comes in). Any other key is not a row here.
@@ -411,8 +442,12 @@ export class BackedSource              extends DataNode                         
     if (typeof key !== 'string') return undefined
     const r = this.rr
     r.key = key // find() leaves the key it is given: never a stale one
-    if (!this.backing.find(key, r)) return undefined
-    return decodeValue(r.buf, r.at, r.len)     
+    try {
+      if (!this.backing.find(key, r)) return undefined
+    } catch (e) {
+      throw this.threw('find()', e)
+    }
+    return this.rowOf(r)
   }
 
   // The node protocol (operators, and the reads a subscription's first
@@ -424,15 +459,23 @@ export class BackedSource              extends DataNode                         
     if (this.fault !== null) throw this.brokenNow()
     if (typeof num !== 'number') return undefined
     const r = this.rr
-    if (!this.backing.read(num             , r)) return undefined
-    return decodeValue(r.buf, r.at, r.len)     
+    try {
+      if (!this.backing.read(num             , r)) return undefined
+    } catch (e) {
+      throw this.threw('read()', e)
+    }
+    return this.rowOf(r)
   }
 
   hasRow(num        )          {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof num !== 'number') return false
     const r = this.rr
-    if (!this.backing.read(num             , r)) return false
+    try {
+      if (!this.backing.read(num             , r)) return false
+    } catch (e) {
+      throw this.threw('read()', e)
+    }
     this.keys[num] = this.textKey(r.key, num, 'read()')
     return true
   }
@@ -444,27 +487,59 @@ export class BackedSource              extends DataNode                         
     if (typeof key !== 'string') return undefined
     const r = this.rr
     r.key = key
-    if (!this.backing.find(key, r)) return undefined
+    try {
+      if (!this.backing.find(key, r)) return undefined
+    } catch (e) {
+      throw this.threw('find()', e)
+    }
     const v = r.ver
     return v === v ? v : undefined
   }
 
   rowCount()         {
     if (this.fault !== null) throw this.brokenNow()
-    return this.backing.size()
+    try {
+      return this.backing.size()
+    } catch (e) {
+      throw this.threw('size()', e)
+    }
   }
 
   // One pass, a new frozen row per visit, keyed by row number, in the
   // backing's order (a backed source has no order to give: BACKING.md
-  // section 5 item 6). The pass fills the key cache as it goes.
+  // section 5 item 6). The pass fills the key cache as it goes. fn's own
+  // throw (a view's function as it is made, say) is passed back through
+  // the backing's pass() as it was: it breaks nothing.
   each(fn                               )       {
     if (this.fault !== null) throw this.brokenNow()
     const r = new ReadSlot() // its own: fn may read rows by key while the pass runs
     const keys = this.keys
-    this.backing.pass(r, () => {
-      keys[r.num] = this.textKey(r.key, r.num, 'pass()')
-      fn(r.num, decodeValue(r.buf, r.at, r.len)     )
-    })
+    let mine                        = null // fn's throw
+    try {
+      this.backing.pass(r, () => {
+        keys[r.num] = this.textKey(r.key, r.num, 'pass()')
+        const row = this.rowOf(r)
+        try {
+          fn(r.num, row)
+        } catch (e) {
+          mine = { e }
+          throw e
+        }
+      })
+    } catch (e) {
+      if (mine !== null && (mine                  ).e === e) throw e
+      throw this.threw('pass()', e)
+    }
+  }
+
+  // A row made from the bytes a read filled in: refused bytes break the
+  // source (badRow).
+          rowOf(r          )    {
+    try {
+      return decodeValue(r.buf, r.at, r.len)     
+    } catch (e) {
+      throw this.badRow(e)
+    }
   }
 
   snapshot()                 {
@@ -481,10 +556,14 @@ export class BackedSource              extends DataNode                         
     if (this.fault !== null) throw this.brokenNow()
     let best                    
     const r = new ReadSlot()
-    this.backing.pass(r, () => {
-      const k = this.textKey(r.key, r.num, 'pass()')
-      if (best === undefined || (first ? k < best : k > best)) best = k
-    })
+    try {
+      this.backing.pass(r, () => {
+        const k = this.textKey(r.key, r.num, 'pass()')
+        if (best === undefined || (first ? k < best : k > best)) best = k
+      })
+    } catch (e) {
+      throw this.threw('pass()', e)
+    }
     return best
   }
 
@@ -499,12 +578,34 @@ export class BackedSource              extends DataNode                         
   // The first fault is kept; a later one is not (it names the same break).
   // At the first, the views over the source are cut off (cutOff): told
   // nothing more from any parent, so a plain source that feeds one commits.
+  // Every error the source breaks with is marked (backingFault): thrown on
+  // from a read made as a commit settles, it unwinds that commit, and no
+  // view takes it for its own throw.
           fail(e       )        {
+    backingFault(e)
     if (this.fault === null) {
       this.fault = e
       cutOff(this)
     }
     return e
+  }
+
+  // A backing call threw (BACKING.md section 3): the source breaks, naming
+  // it. An error the source broke with already (a key or bytes refused
+  // inside a pass) is thrown on as it is.
+          threw(call        , e         )        {
+    if (isBackingFault(e)) return e         
+    const why = e instanceof Error ? e.message : String(e)
+    return this.fail(new Error(`data: the backing's ${call} threw (BACKING.md section 3): ${why}`, { cause: e }))
+  }
+
+  // Bytes the decoder refused (BACKING.md section 4: a row is fero's SHAPES
+  // 4 value): the source breaks, naming it. Change records call this too
+  // (Take.make).
+  badRow(e         )        {
+    if (isBackingFault(e)) return e         
+    const why = e instanceof Error ? e.message.replace(/^data: /, '') : String(e)
+    return this.fail(new Error(`data: the backing gave a row whose bytes are not a value (BACKING.md section 4): ${why}`, { cause: e }))
   }
 
           brokenNow()        {
@@ -621,10 +722,13 @@ export class BackedSource              extends DataNode                         
   }
 
   // The take's commit. It may throw clause 4's AggregateError when a sink
-  // threw: the commit has then completed, and the source is not broken (B2).
-  // When an operator throws while the commit settles, the commit does not
-  // complete and the views after it lose the take for good: the source is
-  // broken, naming that error, and the error is thrown (B2).
+  // or a view threw: the commit has then completed, and the source is not
+  // broken (B2; SCHEDULE clause 4, VERSION 5), unless what threw was the
+  // backing's fault met as a sink was told (the source broke where it met
+  // it). When the commit unwinds, it does not complete and the views after
+  // the throw lose the take for good: the source is broken, naming that
+  // error (a backing's fault, by the fault itself), and the error is thrown
+  // (B2).
   takeEnd()       {
     if (this.fault !== null) throw this.brokenInTake()
     const take = this.take
@@ -663,7 +767,7 @@ export class BackedSource              extends DataNode                         
     }
     take.ending = true
     const rt = this.runtime
-    this.commitSeq = rt.seq + 1 // the take's commit, when it makes one
+    this.commitSeq = 0 // the take's commit: the one this source settles in (settle)
     try {
       if (dirty) rt.written(this       ) // the runtime's dirty list takes any node with inDirty + settle
       // the commit runs here: operators and sinks read the change records;
@@ -676,17 +780,23 @@ export class BackedSource              extends DataNode                         
     }
   }
 
-  // The take's commit did not complete: an operator threw as it settled, so
-  // the views after it lost the take for good. The source breaks as the
+  // The take's commit did not complete: it unwound as it settled (a
+  // backing's fault, which broke the source already, or a throw from data's
+  // own commit code; a view's throw never unwinds it), so the
+  // views after the throw lost the take for good. The source breaks as the
   // runtime drops the commit, before the attaches deferred into the take
   // run: a sink asked for inside the take is refused, naming this fault,
   // like one asked for after (section 4). end() then throws the commit's
-  // error (with the refusals, clause 4's AggregateError).
+  // error (with the refusals, clause 4's AggregateError). The take's commit
+  // is the one this source settled in (settle sets commitSeq): the first
+  // of the flush, unless a commit unwound before this source's turn to
+  // settle, which leaves the take's change pending for the next commit
+  // (Runtime.dropCommit); that one does not break the source.
           commitSeq = 0
                    commitDropped = (seq        , error         )       => {
-    if (seq !== this.commitSeq) return // a later commit of the flush (a queued write)
+    if (seq !== this.commitSeq) return // not the commit this source settled in (a queued write's, or one before its turn)
     const why = error instanceof Error ? error.message : String(error)
-    this.fail(new Error(`data: the take's commit did not complete, an operator threw as it settled (BACKING.md B2): ${why}`, { cause: error }))
+    this.fail(new Error(`data: the take's commit did not complete, it unwound as it settled (BACKING.md B2): ${why}`, { cause: error }))
   }
 
   // The shell could not finish the take (B2): drop it, close data's batch,
@@ -796,7 +906,17 @@ export class BackedSource              extends DataNode                         
     } else if (c.op !== 'add') {
       c.op = 'update' // add then update stays an add
     }
-    if (c.op === 'update' && sameByValue(c.pb, c.pa, c.pl, c.rb, c.ra, c.rl)) c.op = null // clause 8: no phantom
+    if (c.op === 'update' && this.sameRow(c.pb, c.pa, c.pl, c.rb, c.ra, c.rl)) c.op = null // clause 8: no phantom
+  }
+
+  // sameByValue, whose float compare makes the two values: refused bytes
+  // break the source (badRow), as any row made from bytes does.
+          sameRow(a                   , ai        , al        , b                   , bi        , bl        )          {
+    try {
+      return sameByValue(a, ai, al, b, bi, bl)
+    } catch (e) {
+      throw this.badRow(e)
+    }
   }
 
           readAgain(take      , num           , pat        , plen        )       {
@@ -806,7 +926,12 @@ export class BackedSource              extends DataNode                         
     // a lean take (B7): the row is not read
     if (!take.listened) return
     const r = this.rr
-    const now = this.backing.read(num, r) // the row as it is now, as of this take
+    let now         
+    try {
+      now = this.backing.read(num, r) // the row as it is now, as of this take
+    } catch (e) {
+      throw this.threw("a read-again item's read()", e)
+    }
     if (now) this.keys[num] = this.textKey(r.key, num, "a read-again item's read()") // the read gives the key; a row not there now needs none here
     if (this.changes.has(num)) throw broken('B5', `row ${this.label(num)} came more than once in a take that reads again`)
     const c = new BackedChange(num, take)
@@ -826,7 +951,7 @@ export class BackedSource              extends DataNode                         
       c.ra = 0
       c.rl = r.len
       c.op = plen > 0 ? 'update' : 'add'
-      if (c.op === 'update' && sameByValue(c.pb, c.pa, c.pl, c.rb, 0, c.rl)) c.op = null
+      if (c.op === 'update' && this.sameRow(c.pb, c.pa, c.pl, c.rb, 0, c.rl)) c.op = null
     } else {
       c.op = plen > 0 ? 'remove' : null
     }
@@ -836,6 +961,7 @@ export class BackedSource              extends DataNode                         
   // ── the commit ─────────────────────────────────────────────────────────────
 
   settle(seq        , origin             )                        {
+    this.commitSeq = seq // the take's commit (commitDropped)
     let rows                        = null
     for (const c of this.changes.values()) if (c.op !== null) (rows ??= []).push(c)
     if (rows === null) return null

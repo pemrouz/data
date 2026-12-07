@@ -5,7 +5,7 @@
 // shift/hole bookkeeping (those concepts no longer exist).
 
                                                                                       
-import { DataNode } from '../kernel/node.js'
+import { DataNode, isBackingFault } from '../kernel/node.js'
 import { textKeyed } from '../kernel/textkeys.js'
                                                    
 import { defineOperator } from './registry.js'
@@ -31,8 +31,18 @@ export class FilterNode    extends DataNode    {
 
   snapshot()                 {
     if (this.runtime.midBatch) {
+      // A row the predicate throws on is left out here too, as settle leaves
+      // it out — and settle is what reports it, when the batch commits. A
+      // backed source's fault met inside it (BACKING.md section 4) is not
+      // the predicate's: it goes on.
       const m = new Map           ()
-      this.parents[0].each((k, row) => { if (this.pred(row     , k)) m.set(k, row     ) })
+      this.parents[0].each((k, row) => {
+        try {
+          if (this.pred(row     , k)) m.set(k, row     )
+        } catch (e) {
+          if (isBackingFault(e)) throw e
+        }
+      })
       return m
     }
     return new Map(this.view)
@@ -66,11 +76,26 @@ export class FilterNode    extends DataNode    {
     return out.length ? { seq, origin, rows: out, order: undefined, scalar: undefined } : null
   }
 
+  // The predicate as settle runs it (SCHEDULE clause 4, VERSION 5): a row it
+  // throws on is left OUT of the view — exactly as if it returned false, so
+  // the view and everything downstream stay consistent — and the runtime
+  // names it in the flush's AggregateError. The next change to that row asks
+  // again. Construction still calls pred bare: a view built over a row its
+  // predicate throws on fails to build, loudly.
+            keep(row   , key        )          {
+    try {
+      return this.pred(row, key)
+    } catch (e) {
+      this.runtime.rowThrew(this, key, e)
+      return false
+    }
+  }
+
             applySrcBatch(input                  , out               )       {
     for (const d of input.rows                          ) {
       switch (d.op) {
         case 'add':
-          if (this.pred(d.row, d.key)) {
+          if (this.keep(d.row, d.key)) {
             this.view.set(d.key, d.row)
             out.push(d)
           }
@@ -83,7 +108,7 @@ export class FilterNode    extends DataNode    {
           break
         case 'update': {
           const was = this.view.has(d.key)
-          const now = this.pred(d.row, d.key)
+          const now = this.keep(d.row, d.key)
           if (was && now) {
             this.view.set(d.key, d.row)
             out.push(d)
@@ -157,7 +182,7 @@ export class RescopeFilterNode    extends FilterNode    {
     src.each((k, row) => {
       const was = this.view.has(k)
       const old = this.view.get(k)
-      const now = this.pred(row, k)
+      const now = this.keep(row, k)
       if (was && !now) {
         this.view.delete(k)
         out.push({ op: 'remove', key: k, prev: old      })
@@ -198,8 +223,16 @@ export class MapNode         extends DataNode      {
 
   snapshot()                   {
     if (this.runtime.midBatch) {
+      // A row fn throws on is left out, as settle leaves it out (and reports
+      // it); a backed source's fault met inside fn goes on (as above).
       const m = new Map             ()
-      this.parents[0].each((k, row) => m.set(k, this.fn(row     , k)))
+      this.parents[0].each((k, row) => {
+        try {
+          m.set(k, this.fn(row     , k))
+        } catch (e) {
+          if (isBackingFault(e)) throw e
+        }
+      })
       return m
     }
     return new Map(this.view)
@@ -225,29 +258,59 @@ export class MapNode         extends DataNode      {
     return this.view.get(key)
   }
 
+  // A row fn throws on is left OUT of the view (SCHEDULE clause 4, VERSION 5)
+  // and named in the flush's AggregateError; the next change to that row maps
+  // it again. So the view is the parent's rows minus the ones fn throws on: a
+  // remove of a left-out row is a no-op, an update of one is an add. (The
+  // `prev === undefined` guards keep the membership probe off the hot path —
+  // a mapped value may legitimately BE undefined.)
   settle(seq        , origin             )                          {
     const input = this.in0
     if (input === null) return null
     const out                  = []
+    const view = this.view
     for (const d of input.rows                          ) {
       switch (d.op) {
         case 'add': {
-          const mapped = this.fn(d.row, d.key)
-          this.view.set(d.key, mapped)
+          let mapped     
+          try {
+            mapped = this.fn(d.row, d.key)
+          } catch (e) {
+            this.runtime.rowThrew(this, d.key, e)
+            break
+          }
+          view.set(d.key, mapped)
           out.push({ op: 'add', key: d.key, row: mapped })
           break
         }
         case 'remove': {
-          const prev = this.view.get(d.key)       
-          this.view.delete(d.key)
+          const prev = view.get(d.key)       
+          if (prev === undefined && !view.has(d.key)) break // left out
+          view.delete(d.key)
           out.push({ op: 'remove', key: d.key, prev })
           break
         }
         case 'update': {
-          const prev = this.view.get(d.key)       
-          const next = this.fn(d.row, d.key)
+          const prev = view.get(d.key)       
+          const had = prev !== undefined || view.has(d.key)
+          let next     
+          try {
+            next = this.fn(d.row, d.key)
+          } catch (e) {
+            this.runtime.rowThrew(this, d.key, e)
+            if (had) {
+              view.delete(d.key)
+              out.push({ op: 'remove', key: d.key, prev })
+            }
+            break
+          }
+          if (!had) {
+            view.set(d.key, next)
+            out.push({ op: 'add', key: d.key, row: next })
+            break
+          }
           if (Object.is(prev, next)) break // equality cut-off
-          this.view.set(d.key, next)
+          view.set(d.key, next)
           out.push({ op: 'update', key: d.key, row: next, prev, path: [] })
           break
         }
