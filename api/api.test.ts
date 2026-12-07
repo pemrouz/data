@@ -2881,3 +2881,71 @@ test('data 5: a view over a backed source cut off below a disposed view is no lo
   same(total[value], 6)
   same([C[node].held, mid[node].held], [true, true])
 })
+
+// data 4's own: data built its plain objects by assignment, o[key] = row,
+// and for the key __proto__ that sets the object's prototype in place of a
+// field (Object.keys() leaves it out). A row keyed __proto__ is an own
+// field of every object data builds from keys, as every other key is.
+test('a row keyed __proto__ is an own field of each object data builds from keys: a group bucket, group and length(fn) reads, a to() argument, a view\'s read, in a batch and not, over a plain source and a backed one', () => {
+  const P = '__proto__'
+  const ownIn = (o: any, where: string) => {
+    ok(Object.hasOwn(o, P), `${where}: an own field`)
+    same(Object.getPrototypeOf(o), Object.prototype, `${where}: its prototype stays Object.prototype`)
+    ok(Object.keys(o).includes(P), `${where}: listed by Object.keys()`)
+  }
+  const start = () => {
+    const o: any = { a: { g: 'x', n: 1 } }
+    Object.defineProperty(o, P, { value: { g: 'x', n: 2 }, enumerable: true, writable: true, configurable: true })
+    return o
+  }
+  const rt = new Runtime()
+  const b = new RefBacking({ rows: { a: { g: 'x', n: 1 }, [P]: { g: 'x', n: 2 } } as any })
+  for (const [kind, h] of [['plain', $(start(), { runtime: rt })], ['backed', backed(b, { runtime: rt })]] as const) {
+    let arg: any = null
+    const to = h.to((o: any) => ((arg = o), Object.keys(o).length))
+    const g = h.group((r: any) => r.g)
+    const named = h.group(() => P) // a bucket named __proto__
+    const counts = h.length((r: any) => (r.n === 2 ? P : 'one'))
+    const f = h.filter(() => true)
+    if (kind === 'backed') b.take()
+    const check = (when: string) => {
+      ownIn(g[value].x, `${kind}, ${when}: a group bucket`)
+      ownIn(named[value], `${kind}, ${when}: a group read with a bucket named __proto__`)
+      same(named[value][P][P], { g: 'x', n: 2 })
+      ownIn(counts[value], `${kind}, ${when}: a length(fn) read`)
+      same(counts[value][P], { value: 1 })
+      ownIn(f[value], `${kind}, ${when}: a filter's read`)
+      if (kind === 'plain') ownIn(h[value], `${kind}, ${when}: the source's read`)
+      ownIn(arg, `${kind}, ${when}: a to() argument`)
+    }
+    check('as made')
+    rt.batch(() => {
+      to[value] // a read in a batch makes fn's argument from the parent
+      check('in a batch')
+    })
+    // a write: the to() argument is kept in place, and over a backed source
+    // put back in text-key order (its names taken out and set again)
+    if (kind === 'plain') h.set('_a', { g: 'x', n: 3 })
+    else {
+      b.set('_a', { g: 'x', n: 3 })
+      b.take()
+    }
+    check('after a write')
+    same(to[value], 3)
+    // the row keyed __proto__ goes, and comes again: added to the objects
+    // data keeps (the to() argument is kept in place)
+    if (kind === 'plain') h.get(P).remove()
+    else {
+      b.remove(P)
+      b.take()
+    }
+    same(to[value], 2)
+    if (kind === 'plain') h.set(P, { g: 'x', n: 2 })
+    else {
+      b.set(P, { g: 'x', n: 2 })
+      b.take()
+    }
+    check('after it came again')
+    same(to[value], 3)
+  }
+})

@@ -840,6 +840,16 @@ export function reheight(n: DataNode<any>): void {
   for (const c of n.children) reheight(c)
 }
 
+// o[k] = v, where k is a key data did not choose (a row's key, a bucket's
+// name, a field name): for k '__proto__' a plain assignment sets o's
+// prototype (on a plain object or an array) instead of a field, so that one
+// key is defined as an own field, as every other key is. One compare for
+// every other key.
+export function setOwn(o: object, k: PropertyKey, v: unknown): void {
+  if (k === '__proto__') Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true })
+  else (o as any)[k] = v
+}
+
 export function leafAt(v: unknown, path: Path): unknown {
   let cur: any = v
   for (const p of path) {

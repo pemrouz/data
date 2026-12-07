@@ -18,7 +18,7 @@
 // stable, membership changes are honest add/remove, order is its own channel.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, type SubscriptionHandle } from '../kernel/node.ts'
+import { DataNode, setOwn, type SubscriptionHandle } from '../kernel/node.ts'
 import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { ScalarNode, fieldOf } from './aggregate.ts'
@@ -2562,7 +2562,7 @@ function inTextOrderInPlace(o: Record<string, unknown>): void {
   names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   const vals = names.map((k) => o[k])
   for (const k of names) delete o[k]
-  for (let i = 0; i < names.length; i++) o[names[i]] = vals[i]
+  for (let i = 0; i < names.length; i++) setOwn(o, names[i], vals[i])
 }
 
 export class ToValueNode<In> extends ScalarNode<In> {
@@ -2580,8 +2580,9 @@ export class ToValueNode<In> extends ScalarNode<In> {
     const str = (this.str = keyText(parent))
     const text = (this.text = keyOrderOf(parent))
     const m: Record<string, unknown> = {}
-    if (text === null) parent.each((k, v) => { m[str(k)] = v })
-    else for (const [k, v] of inTextOrder(text, parent.snapshot())) m[str(k)] = v
+    // a row keyed __proto__ is a field of fn's argument, not its prototype
+    if (text === null) parent.each((k, v) => setOwn(m, str(k), v))
+    else for (const [k, v] of inTextOrder(text, parent.snapshot())) setOwn(m, str(k), v)
     this.mirror = m
     const order = parent.currentOrder()
     this.cur = fn(order === null ? m : materialize(parent.snapshot(), order), undefined)
@@ -2589,7 +2590,7 @@ export class ToValueNode<In> extends ScalarNode<In> {
 
   protected applyDelta(d: RowDelta<In>): void {
     if (d.op === 'remove') delete this.mirror[this.str(d.key)]
-    else this.mirror[this.str(d.key)] = d.row
+    else setOwn(this.mirror, this.str(d.key), d.row)
   }
 
   protected read(): unknown {

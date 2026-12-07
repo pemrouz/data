@@ -14,7 +14,7 @@
 
 import type { ChangeRecordV2 } from '../contract/index.ts'
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { attachSettled, leafAt } from '../kernel/node.ts'
+import { attachSettled, leafAt, setOwn } from '../kernel/node.ts'
 import type { DataNode, SubscriptionHandle } from '../kernel/node.ts'
 import { outward, type Outward } from '../kernel/textkeys.ts'
 
@@ -139,7 +139,7 @@ export class V2RecordSink<T> {
 export function materialize<T>(snap: Map<RowKey, T>, order: readonly RowKey[] | null): unknown {
   if (order) return order.map((k) => snap.get(k))
   const o: Record<string, unknown> = {}
-  for (const [k, v] of snap) o[String(k)] = v
+  for (const [k, v] of snap) setOwn(o, String(k), v) // a row keyed __proto__ is a field, not the prototype
   return o
 }
 

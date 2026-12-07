@@ -38,6 +38,7 @@
 
 import type { CommitBatch, OrderDelta, RowDelta, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, RowDomain, SubscriptionHandle } from './node.ts'
+import { setOwn } from './node.ts'
 import type { Runtime } from './runtime.ts'
 
 // What a subscription reads its first state from and connects through: a
@@ -325,9 +326,7 @@ export function materializeOut(n: DataNode<any>): unknown {
     return order.map((k) => snap.get(k))
   }
   const o: Record<string, unknown> = {}
-  eachOut(n, (k, v) => {
-    o[String(k)] = v
-  })
+  eachOut(n, (k, v) => setOwn(o, String(k), v)) // a row keyed __proto__ is a field
   return o
 }
 
@@ -397,6 +396,6 @@ export function plainOf(n: DataNode<any>, snap: Map<RowKey, unknown>, order: rea
   if (order) return order.map((k) => snap.get(k))
   const str = keyText(n)
   const o: Record<string, unknown> = {}
-  for (const [k, v] of n.noArrival ? inTextOrder(str, snap) : snap) o[str(k)] = v
+  for (const [k, v] of n.noArrival ? inTextOrder(str, snap) : snap) setOwn(o, str(k), v)
   return o
 }

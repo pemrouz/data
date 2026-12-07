@@ -733,3 +733,16 @@ test('max/min via the handle: a reactive column arg dispatches to maxR/minR and 
   same(m1[V], 20)
   same(d.min(cfg.get('c'))[V], 10)
 })
+
+// data 4's own: a collection node's value as a reactive argument was built
+// by assignment, and a row keyed __proto__ set the object's prototype
+test('reactiveArg: a raw collection node\'s value holds a row keyed __proto__ as an own field', () => {
+  const rt = new Runtime()
+  const rows: any = { a: { n: 1 } }
+  Object.defineProperty(rows, '__proto__', { value: { n: 2 }, enumerable: true, writable: true, configurable: true })
+  const src = new SourceNode<any>(rt, rows)
+  const v = reactiveArg(src).current() as any
+  assert.ok(Object.hasOwn(v, '__proto__'))
+  assert.strictEqual(Object.getPrototypeOf(v), Object.prototype)
+  assert.deepStrictEqual(Object.keys(v), ['a', '__proto__'])
+})

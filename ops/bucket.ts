@@ -44,7 +44,7 @@
 //   emits nothing for that bucket.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, setOwn } from '../kernel/node.ts'
 import { keyText, textKeyed } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { defineOperator } from './registry.ts'
@@ -220,7 +220,7 @@ export class BucketNode<T, B> extends DataNode<B> {
     if (this.counts) return { value: this.count!.get(bk) ?? 0 } as unknown as B
     const sk = this.skOf!.get(bk)!
     const o: Record<string, T> = {}
-    for (const s of sk.sorted) o[s] = sk.bySk.get(s) as T
+    for (const s of sk.sorted) setOwn(o, s, sk.bySk.get(s)) // a row keyed __proto__ is a member, not the prototype
     return o as unknown as B
   }
 
@@ -238,7 +238,7 @@ export class BucketNode<T, B> extends DataNode<B> {
     }
     keys.sort(cmpKeys)
     const o: Record<string, T> = {}
-    for (const sk of keys) o[sk] = byKey.get(sk) as T
+    for (const sk of keys) setOwn(o, sk, byKey.get(sk))
     return o as unknown as B
   }
 

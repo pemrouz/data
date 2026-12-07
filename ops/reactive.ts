@@ -52,7 +52,7 @@
 // see integration notes); the handle symbols are recovered via Symbol.for.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, SourceNode } from '../kernel/node.ts'
+import { DataNode, SourceNode, setOwn } from '../kernel/node.ts'
 import { materializeOut } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { registry } from './registry.ts'
@@ -88,7 +88,7 @@ function materializeNode(n: DataNode<any>): unknown {
   const order = n.currentOrder()
   if (order !== null) return order.map((k) => snap.get(k))
   const out: Record<string, unknown> = {}
-  for (const [k, v] of snap) out[String(k)] = v
+  for (const [k, v] of snap) setOwn(out, String(k), v) // a row keyed __proto__ is a field
   return out
 }
 
