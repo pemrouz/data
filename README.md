@@ -66,25 +66,28 @@ The delta protocol is deliberately CLOSED
 channel (`orderInsert`/`orderRemove`/`orderMove`), one scalar shape, one
 consolidated batch envelope. Every operator consumes and emits exactly this.
 
-## Consumer
+## data 5 (a pre-release)
 
-Inside the repo this library is source-served — node
-`--experimental-strip-types` reads the `.ts` directly; `dist/` exists only
-for npm. Its in-repo consumer is **fero** ([github.com/pemrouz/fero](https://github.com/pemrouz/fero);
-checked out beside this repo as `../fero-v2`) — a replicated, partitioned
-runtime whose substrate imports the one entry
-[api/index.ts](api/index.ts) by relative path and applies replication
-records through the hot lane ([seam/index.ts](seam/index.ts) `lane()`), with
-fero's CI riding this repo's SCHEDULE conformance suite cross-repo.
+data 5 (`5.0.0-pre.0`, on the `data-5` branch) adds what fero v5's servers
+need. A data 4 program runs as before, and `SCHEDULE_VERSION` is still 4.
+On npm, `latest` stays on data 4; a pre-release is installed by its exact
+version (`npm i data@5.0.0-pre.0`) once it is published.
 
-**Row versions (data 5, on the `data-5` branch).** A replica often needs to
-know which write a row came from. The lane takes one version per record as
-an optional second argument: `apply(records, versions)`, where `versions[i]`
-(a number) belongs to `records[i]`. data keeps it for the row the record
-touches, even when the record changes nothing, and `versionOf(source, key)`
-reads it back. The record keeps its form (`{ type, key, value, at? }`), the
-version is never a field of the row, and a whole-row remove drops it with
-the row. Without the second argument the lane works exactly as in data 4.
+**A source on a runtime of its own.** `$(value, { runtime, name })` makes a
+plain source that commits on the `Runtime` you pass (the module's own when
+you leave it out), with that name in the graph. So one process can hold
+several servers, each on its runtime. A view over sources on two runtimes
+throws when it is made. `batch()` and `runtime()` stay on the module's
+runtime.
+
+**Row versions.** A replica often needs to know which write a row came
+from. The lane takes one version per record as an optional second
+argument: `apply(records, versions)`, where `versions[i]` (a number)
+belongs to `records[i]`. data keeps it for the row the record touches, even
+when the record changes nothing, and `versionOf(source, key)` reads it
+back. The record keeps its form (`{ type, key, value, at? }`), the version
+is never a field of the row, and a whole-row remove drops it with the row.
+Without the second argument the lane works exactly as in data 4.
 
 ```js
 import { $, lane, HOT, versionOf } from 'data'
@@ -96,6 +99,59 @@ versionOf(rows, 'a')                        // 41
 apply([{ type: HOT.update, key: ['a', 'n'], value: 1 }], [42]) // changes nothing …
 versionOf(rows, 'a')                        // 42 — … but the version still moves
 ```
+
+**A backed source** keeps its rows outside JavaScript, in a *backing*: on a
+fero server, the kernel's row store. `backed(backing, { runtime, name })`
+makes one and gives back a handle that reads and builds views like any
+source handle. It keeps no rows. Every read asks the backing and makes a
+new value from the row's bytes (fero's value form), frozen as it is made,
+so two reads of an unchanged row are two objects, equal by version
+(`versionOf`), never the same one. Every change comes from a *take* that
+the backing tells, one commit a take; every write verb throws.
+
+```js
+import { backed, value, versionOf, Runtime } from 'data'
+
+const server = new Runtime()
+const orders = backed(shell, { runtime: server, name: 'orders' }) // shell: your RowBacking
+const total = orders.sum('price')  // data asks the backing to listen, to the field 'price'
+orders.get('o1')[value]             // a new frozen row, made from the backing's bytes
+versionOf(orders, 'o1')             // the row's version, from the backing
+```
+
+Inside, data keys a backed source's rows by the backing's own row numbers.
+They never leave data: every key you are given is the row's text key, and
+every output with no order of its own (`each()`, the keys of `[value]`, a
+commit's rows, `group`'s buckets, `limit` and `reverse`) follows the text
+keys' order (UTF-16 code units). Ties in `az`, `za` and `top` break by text
+key too.
+
+The backing implements three small interfaces, typed in
+[types/public.d.ts](types/public.d.ts):
+
+- `RowBacking`: `bind(teller)`, called once; reads as of the last take,
+  `size()`, `find(key, out)`, `read(num, out)`, `numOf(key)`, `keyOf(num)`
+  and `pass(out, visit)`; and `listen(on, fields)`, which data calls as its
+  listeners come and go, with the fields they read.
+- `RowRead`: one row as a read fills it: `num`, `key`, `ver`, and its bytes
+  in `buf` at `[at, at + len)`.
+- `Teller`: how the backing tells a take: `begin(bytes)`, one
+  `notice(...)` per record (or one `again(...)` per row to read again),
+  then `end()`, or `abort(reason)` when it cannot finish.
+
+[BACKING.md](BACKING.md) is the design: what a backing promises (B1 to B7),
+what data does, and the checks that hold it (C1 to C6).
+
+## Consumer
+
+Inside the repo this library is source-served — node
+`--experimental-strip-types` reads the `.ts` directly; `dist/` exists only
+for npm. Its in-repo consumer is **fero** ([github.com/pemrouz/fero](https://github.com/pemrouz/fero);
+checked out beside this repo as `../fero-v2`) — a replicated, partitioned
+runtime whose substrate imports the one entry
+[api/index.ts](api/index.ts) by relative path and applies replication
+records through the hot lane ([seam/index.ts](seam/index.ts) `lane()`), with
+fero's CI riding this repo's SCHEDULE conformance suite cross-repo.
 
 ```js
 import { $, batch } from 'data'            // exports["."] → dist/api/index.js (api/index.ts in-repo)
@@ -121,6 +177,8 @@ sub.dispose()
 - `npm run typecheck` — four `tsc` programs, including the shipped
   [types/public.d.ts](types/public.d.ts) consumer gate.
 - `npm run perf` — the m1–m4 budget gates (machine-calibrated absolutes).
+- `npm run bench:backing` — data 5's backed source timed at 10^3, 10^5 and
+  10^6 rows (recorded in STATUS.md, never judged).
 - `npm run build` — `dist/` for npm (`npm run pack:check` builds and lists
   the tarball; `prepublishOnly` = build + test + typecheck).
 
