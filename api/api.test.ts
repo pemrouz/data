@@ -2630,3 +2630,78 @@ test('data 5: rowOf refuses a target that is not a view, a scalar, and a child p
   assert.throws(() => rowOf(d.get('a'), 'val'), /data: rowOf\(\) reads a row of a view, not of a child path/)
   assert.throws(() => rowOf(d.a, 'val'), /not of a child path/)
 })
+
+// data 4's own: a mirror whose order is another mirror's (a mirror of it,
+// or of a tap of it) kept an empty order once the inner mirror moved from
+// an ordered view to an unordered one, and so read [] (and hid every row
+// added later); moved the other way between two views with no rows, it
+// stayed unordered. After any move it reads what a mirror made now over
+// the same target reads.
+test('a mirror over a mirror, or over a tap of one, reads what a mirror made now over it reads after the inner mirror moves (ordered and unordered, in a batch and not, over a plain source and a backed one)', () => {
+  const start = { a: { n: 3 }, b: { n: 1 }, c: { n: 2 } }
+  const moves = [['ord', 'un'], ['un', 'ord'], ['ord', 'ord2'], ['ordEmpty', 'unEmpty'], ['unEmpty', 'ordEmpty']] as const
+  let cases = 0
+  const fails: string[] = []
+  for (const kind of ['plain', 'backed'] as const)
+    for (const outer of ['mirror', 'tap'] as const)
+      for (const [from, to] of moves)
+        for (const inBatch of [false, true]) {
+          const rt = new Runtime()
+          const ref = kind === 'backed' ? new RefBacking({ rows: structuredClone(start) }) : null
+          const S: any = ref !== null ? backed(ref, { runtime: rt }) : $(structuredClone(start), { runtime: rt })
+          const write = (k: string, row: { n: number } | null) => {
+            if (ref === null) {
+              if (row === null) S.get(k).remove()
+              else S.set(k, row)
+            } else {
+              if (row === null) ref.remove(k)
+              else ref.set(k, row)
+              ref.take()
+            }
+          }
+          const views: Record<string, any> = {
+            ord: S.az('n'),
+            ord2: S.za('n'),
+            un: S.filter((r: any) => r.n > 0),
+            ordEmpty: S.filter((r: any) => r.n > 100).az('n'),
+            unEmpty: S.filter((r: any) => r.n > 100),
+          }
+          const inner = views[from].mirror()
+          const mid = outer === 'tap' ? inner.tap(() => {}) : inner
+          const m = mid.mirror()
+          conform(m[node]) // connected before the move: every batch legal, replayed onto its state
+          const told: any[] = []
+          m.sink({ init() {}, apply: (b: any) => void told.push(b) })
+          const name = `${kind}, over a ${outer}, ${from} to ${to}${inBatch ? ', in a batch' : ''}`
+          const check = (when: string) => {
+            const fresh = mid.mirror()
+            const got = [JSON.stringify(m[value]), JSON.stringify(m[node].currentOrder())] // the keys in order too
+            const want = [JSON.stringify(fresh[value]), JSON.stringify(fresh[node].currentOrder())]
+            fresh.dispose()
+            if (got[0] !== want[0] || got[1] !== want[1]) throw new Error(`${when}: ${got.join(' ')}, not ${want.join(' ')}`)
+          }
+          try {
+            if (inBatch && ref === null)
+              rt.batch(() => {
+                S.get('b').set('n', 1.5)
+                inner.set(views[to])
+                S.get('c').set('n', 2.5)
+              })
+            else if (inBatch) rt.batch(() => inner.set(views[to]))
+            else inner.set(views[to])
+            check('after the move')
+            write('d', { n: 200 }) // a row every view holds, the ones with no rows before too
+            check('after an add')
+            write('a', null)
+            check('after a remove')
+            write('e', { n: 300 })
+            check('after a second add')
+            same(told.length > 0, true)
+          } catch (e: any) {
+            fails.push(`${name}: ${(e.errors?.[0] ?? e).message}`)
+          }
+          cases++
+        }
+  same(fails, [])
+  same(cases, 40)
+})
