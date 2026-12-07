@@ -642,6 +642,51 @@ test('betweenR churn: 300 seeded steps mixing writes, removes, and bound moves �
 
 // ── maxR / minR ──────────────────────────────────────────────────────────────
 
+// setBounds skips a write when the new bounds equal the bounds source's
+// stored value. Called from an effect, an earlier bounds write may still
+// wait in the queue: when the argument goes X, Y and back to X in one
+// flush, the call for X saw X stored and wrote nothing, then the queued Y
+// landed, and the view stayed at Y while its argument read X.
+test('betweenR: bounds that go back to their stored value while an earlier bounds write waits in the queue end at the argument\'s value', () => {
+  const names = (h: any) => Object.keys(h[V]).sort()
+  // an effect connected before the view puts the bounds back in the same flush
+  const d = $({ a: { val: 100 }, b: { val: 500 }, c: { val: 900 } } as Record<string, Row>)
+  const filters = $({ w: [0, 1000] as number[] })
+  filters.sink({
+    apply() {
+      if (filters.get('w')[V][1] === 200) filters.set('w', [0, 1000])
+    },
+  })
+  const dim = d.between('val', filters.get('w'))
+  conform(dim[N])
+  filters.set('w', [0, 200])
+  same(filters.get('w')[V], [0, 1000])
+  same(names(dim), ['a', 'b', 'c'])
+  same((dim[N] as BetweenNode<Row>).bounds(), [0, 1000])
+
+  // bounds from a to() of a reactive view: no effect of the user's
+  const s = $({ a: { val: 100 }, b: { val: 300 }, c: { val: 500 }, d: { val: 700 } } as Record<string, Row>)
+  const c = $({ t: 400 })
+  const span = (h: any) =>
+    h.between(
+      'val',
+      h.gt('val', c.get('t')).to((o: Record<string, Row>) => {
+        const vs = Object.values(o).map((r) => r.val)
+        return vs.length === 0 ? [] : [Math.min(...vs), Math.max(...vs)]
+      }),
+    )
+  const below = s.filter(() => true).except(s.gt('val', c.get('t'))) // rows with val <= t
+  const b = span(below)
+  conform(b[N])
+  const bad: string[] = []
+  for (const t of [200, 600, 50, 800, 250, 600]) {
+    c.set('t', t)
+    const fresh = span(s.filter(() => true).except(s.gt('val', c.get('t'))))
+    if (names(b).join() !== names(fresh).join()) bad.push(`t = ${t}: ${names(b)}, not ${names(fresh)}`)
+  }
+  same(bad, [])
+})
+
 test('maxR/minR: reactive column re-projects — one scalar delta per move; incremental after', () => {
   // STATUS gap 3's "wrap max/min in installReactive": a reactive column arg
   // used to project rows through r?.[proxy] → undefined → a silently-
