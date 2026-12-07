@@ -2804,6 +2804,90 @@ test('data 5: rowOf refuses a target that is not a view, a scalar, and a child p
 // added later); moved the other way between two views with no rows, it
 // stayed unordered. After any move it reads what a mirror made now over
 // the same target reads.
+// mirror.set() from an effect: a write there queues as a next commit
+// (SCHEDULE clause 5), and so does the whole move, in order. It used to
+// move the mirror at once and queue only its control write, so a write
+// queued before it committed first and the mirror took its new parent's
+// batch over its old rows: its sink was told an update for a row it never
+// had, and the flush threw a legality error under a check.
+test('mirror.set() from an effect after a write queued there moves the mirror in its own queued commit, after that write: legal batches to its sinks; right after the call it reads the rows it had, as a source read right after a queued write gives the value before it', () => {
+  const make = () => {
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+    const X = S.filter((r: any) => r.n < 2) // a
+    const Y = S.filter((r: any) => r.n >= 2) // b
+    const M = X.mirror()
+    const T = $({ go: 0 }, { runtime: rt })
+    return { rt, S, X, Y, M, T }
+  }
+  {
+    // checked: every batch legal, and replayed they give its state
+    const { S, Y, M, T } = make()
+    const check = conform(M[node])
+    T.sink({
+      apply: () => {
+        S.get('b').set('n', 3) // queued first
+        M.set(Y) // queued after it
+      },
+    })
+    T.set('go', 1)
+    check()
+    same(M[value], { b: { n: 3 } })
+  }
+  {
+    // what a sink is told, and what the effect reads right after each call
+    const { S, X, Y, M, T } = make()
+    const told: string[] = []
+    M.sink({ apply: (b: any) => told.push(b.rows.map((d: any) => `${d.op}:${String(d.key)}`).join(',')) })
+    const seen: unknown[] = []
+    T.sink({
+      apply: () => {
+        S.get('b').set('n', 3)
+        seen.push(S.get('b')[value]) // the value before the queued write
+        M.set(Y)
+        seen.push(M[value], M[node].current() === X[node]) // the rows it had: it has not moved yet
+      },
+    })
+    T.set('go', 1)
+    same(seen, [{ n: 2 }, { a: { n: 1 } }, true])
+    same(told, ['remove:a,add:b'])
+    same(M[value], { b: { n: 3 } })
+    same(M[node].current() === Y[node], true)
+  }
+  {
+    // two moves in one effect, the second back to where it points now: in
+    // order, so it ends where it started (a move to its own parent is
+    // judged when it runs, not when it is called)
+    const { S, X, Y, M, T } = make()
+    const check = conform(M[node])
+    T.sink({
+      apply: () => {
+        M.set(Y)
+        S.get('a').set('n', 0)
+        M.set(X)
+      },
+    })
+    T.set('go', 1)
+    check()
+    same(M[node].current() === X[node], true)
+    same(M[value], { a: { n: 0 } })
+  }
+  {
+    // a move refused as it runs joins the flush's errors; the rest of the
+    // queue drains on
+    const { S, M, T } = make()
+    T.sink({
+      apply: () => {
+        M.set(S.sum('n') as any)
+        S.get('a').set('n', 0)
+      },
+    })
+    assert.throws(() => T.set('go', 1), /mirror\.set\(\) expects a collection view/)
+    same(S.get('a')[value], { n: 0 })
+    same(M[value], { a: { n: 0 } })
+  }
+})
+
 test('a mirror over a mirror, or over a tap of one, reads what a mirror made now over it reads after the inner mirror moves (ordered and unordered, in a batch and not, over a plain source and a backed one)', () => {
   const start = { a: { n: 3 }, b: { n: 1 }, c: { n: 2 } }
   const moves = [['ord', 'un'], ['un', 'ord'], ['ord', 'ord2'], ['ordEmpty', 'unEmpty'], ['unEmpty', 'ordEmpty']] as const
