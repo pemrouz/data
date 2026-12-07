@@ -204,7 +204,14 @@ let sameSteps = 0
 
 function sameContent(a: unknown, b: unknown): boolean {
   sameSteps = SAME_STEPS
-  return same(a, b, 0)
+  try {
+    return same(a, b, 0)
+  } catch {
+    // a getter or a Proxy trap threw, or a byte view's buffer was detached:
+    // no user function was called, data chose to read the value, so the
+    // error is not kept; the row counts as changed (an update, legal)
+    return false
+  }
 }
 
 function same(a: unknown, b: unknown, depth: number): boolean {

@@ -1246,6 +1246,63 @@ test('a view made inside a batch over rows that hold a cycle or nest 5,000 deep:
   assert.deepStrictEqual(recs.slice(1), [['k']]) // counted as changed: an update
 })
 
+// The compare reads a row as user code would, so a value clause 11 allows
+// can make it throw: a getter that throws, a revoked Proxy, a Proxy whose
+// trap throws, a strict-mode arguments object, a byte view over a detached
+// buffer. No user function threw there (data chose to read the value), so
+// the throw counts as changed: the view made in the batch is given the
+// update, the commit completes, and no error is kept. Before, the error
+// left the settle, the whole commit was dropped, and a view made before the
+// batch, which has nothing to do with the row, was told nothing.
+test('a view made inside a batch over a row the compare cannot read (a getter that throws, a revoked Proxy, detached bytes): the commit completes, and a view made before is told', () => {
+  const boom = () => {
+    throw new Error('the getter threw')
+  }
+  const detached = () => {
+    const u = new Uint8Array([1, 2])
+    ;(u.buffer as any).transfer()
+    return u
+  }
+  const revoked = () => {
+    const r = Proxy.revocable({ n: 1 }, {})
+    r.revoke()
+    return r.proxy
+  }
+  const cases: [string, () => any][] = [
+    ['a getter that is not enumerable and throws', () => Object.defineProperty({ n: 1 }, 'x', { get: boom, enumerable: false })],
+    ['a revoked Proxy', revoked],
+    ['a byte view over a detached buffer', () => ({ n: 1, b: detached() })],
+    ['a byte view over a detached buffer, as the row', detached],
+    ['a Proxy whose get trap throws', () => new Proxy({ n: 1 }, { get: boom })],
+    ['a strict-mode arguments object', () => (function (_a: number) { return arguments })(1)],
+  ]
+  const bad: string[] = []
+  for (const [name, make] of cases) {
+    const rt = new Runtime()
+    const s = $({ k: make(), z: { n: 0 } }, { runtime: rt })
+    const before = s.filter(() => true)
+    let told = 0
+    before.sink({ apply() { told++ } })
+    let v: any
+    const recs: string[] = []
+    try {
+      rt.batch(() => {
+        s.get('z').set('n', 1) // a write above: the view made next keeps a birth
+        v = s.filter(() => true)
+        v[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => recs.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
+        s.set('k', make()) // written whole
+      })
+    } catch (e: any) {
+      bad.push(`${name}: ${(e.errors?.[0] ?? e).message}`)
+      continue
+    }
+    if (told !== 1) bad.push(`${name}: the view made before was told ${told} commits`)
+    if (recs.join() !== 'update k') bad.push(`${name}: the view made in the batch was told [${recs.join(', ')}]`)
+    if (v[node].snapshot().get('k') !== s[node].snapshot().get('k')) bad.push(`${name}: the view made in the batch does not hold the source's row`)
+  }
+  assert.deepStrictEqual(bad, [])
+})
+
 // The same compare over a row that reaches one object by many paths: each
 // of its 20 levels holds the next twice, so the row has 2^20 paths to its
 // last object. The walk is bounded in work too (counted by a getter on
