@@ -391,11 +391,12 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
     this.init = init
     let acc = this.seed()
     // a parent with no arrival order (numbered) folds its first state in
-    // text-key order (BACKING.md section 5 item 5), and so each commit's
-    // rows where the parent has no order of its own (settle)
+    // its order if it has one, as data 4 does, else in text-key order
+    // (BACKING.md section 5 item 5), and so each commit's rows where it has
+    // no order (settle)
     const text = (this.text = keyOrderOf(parent))
-    if (text !== null) for (const [k, row] of inTextOrder(text, parent.snapshot())) acc = addFn(acc, row as In, k)
-    else parent.each((k, row) => { acc = addFn(acc, row as In, k) })
+    if (text === null) parent.each((k, row) => { acc = addFn(acc, row as In, k) })
+    else for (const [k, row] of this.inFoldOrder(parent.snapshot())) acc = addFn(acc, row as In, k)
     this.acc = acc
     this.cur = this.publishable()
   }
@@ -429,9 +430,18 @@ export class ReduceIncrementalNode<In> extends ScalarNode<In> {
 
   protected recompute(snap: Map<RowKey, unknown>): unknown {
     let acc = this.seed()
-    const text = keyOrderOf(this.parents[0])
-    for (const [k, row] of text === null ? snap : inTextOrder(text, snap)) acc = this.addFn(acc, row as In, k)
+    for (const [k, row] of this.text === null ? snap : this.inFoldOrder(snap)) acc = this.addFn(acc, row as In, k)
     return acc
+  }
+
+  // A parent with no arrival order: its rows in its order, or in text-key
+  // order where it has none.
+  private inFoldOrder(snap: Map<RowKey, unknown>): (readonly [RowKey, unknown])[] {
+    const order = this.parents[0].currentOrder()
+    if (order === null) return inTextOrder(this.text as (k: RowKey) => string, snap)
+    const out: [RowKey, unknown][] = []
+    for (const k of order) if (snap.has(k)) out.push([k, snap.get(k)])
+    return out
   }
 
   settle(seq: number, origin: OriginToken): CommitBatch<never> | null {

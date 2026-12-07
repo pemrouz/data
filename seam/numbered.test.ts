@@ -6,7 +6,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { installMockDom } from '../render/mock-dom.ts'
-import { $, backed, node, value, wireSink, render, list, el } from '../api/index.ts'
+import { $, backed, node, value, wireSink, render, list, el, handleFor } from '../api/index.ts'
+import { SourceNode } from '../kernel/node.ts'
 import { translatorOf } from '../kernel/textkeys.ts'
 import { Scope, runInScope } from '../kernel/scope.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
@@ -574,6 +575,40 @@ test('numbered: every output with no order of its own comes in text-key order, n
   assert.strictEqual(host.children.length, 0)
   render(host, list(f.az('n'), (_r: unknown, k: string) => el('li', null, k)))
   assert.deepStrictEqual(host.children.filter((c: any) => c.tag === 'li').map((c: any) => c.text), ['z', 'a', 'c', 'aa', 'b'])
+})
+
+test('numbered: both reduce forms fold an ordered view in its order, as over a plain source; text order only where it has none', () => {
+  const rows = { a: { n: 3 }, b: { n: 1 }, c: { n: 2 } }
+  const add = (acc: string, _r: unknown, k: string): string => acc + k
+  const rem = (acc: string, _r: unknown, k: string): string => acc.replace(k, '')
+  const P = $(structuredClone(rows)) as any
+  assert.strictEqual(P.az('n').reduce(add, rem, '')[value], 'bca')
+  assert.strictEqual(P.az('n').reduce(add, '')[value], 'bca')
+  for (const seed of [undefined, 1, 2, 5]) {
+    const { b, h } = setup(rows, { seed })
+    const rt = h[node].runtime
+    const ctl = handleFor(new SourceNode(rt, { t: 0 }))
+    const r3 = h.az('n').reduce(add, rem, '')
+    const r2 = h.az('n').reduce(add, '')
+    assert.strictEqual(r3[value], 'bca', `seed ${seed}: three-argument, first state`)
+    assert.strictEqual(r2[value], 'bca', `seed ${seed}: two-argument`)
+    // inside an open batch every view recomputes from its parents
+    rt.batch(() => {
+      ctl.set('t', 1)
+      assert.strictEqual(r3[value], 'bca', `seed ${seed}: three-argument, inside a batch`)
+    })
+    // with no order: text keys, the first state and each commit's rows
+    const u3 = h.filter(() => true).reduce(add, rem, '')
+    assert.strictEqual(u3[value], 'abc')
+    b.set('e', { n: 0 })
+    b.set('d', { n: 9 })
+    b.take()
+    assert.strictEqual(u3[value], 'abcde', `seed ${seed}: a commit's rows in text-key order`)
+    rt.batch(() => {
+      ctl.set('t', 2)
+      assert.strictEqual(u3[value], 'abcde', `seed ${seed}: inside a batch`)
+    })
+  }
 })
 
 test('numbered: text order is UTF-16 code units, exactly (not code points, not locale, not numbers)', () => {
