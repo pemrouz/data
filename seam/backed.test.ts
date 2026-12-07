@@ -12,7 +12,7 @@ import { deeplyFrozen } from '../conformance/value-kit.ts'
 import { encodeValue } from './value.ts'
 import { BackedSource } from './backed.ts'
 import type { RowBacking, RowNumber, RowRead, Teller } from './backing.ts'
-import { BEFORE, SAME, OUT } from './backing.ts'
+import { BEFORE, SAME, OUT, FIELDS, TYPE_MASK } from './backing.ts'
 
 type Delta = { op: string; key: unknown; row?: unknown; prev?: unknown; path?: unknown }
 
@@ -519,6 +519,38 @@ test('backed: a broken promise throws, names it, and leaves the runtime able to 
   assert.throws(() => t.notice(BEFORE, num.b, 1, at.b[0], 0, 0, 0), /broke B3/)
   after()
   assert.deepStrictEqual(backedSeen, []) // no take of these committed
+})
+
+test('backed: the notice flags are SHAPES 10.6 field 1, by their literal numbers', () => {
+  // the shared constants against the numbers fero's SHAPES 10.6 gives, not
+  // against each other: the reference backing uses the same constants, so
+  // C2 alone could not see one of them moved to another bit
+  assert.strictEqual(TYPE_MASK, 3)
+  assert.strictEqual(BEFORE, 4)
+  assert.strictEqual(SAME, 8)
+  assert.strictEqual(FIELDS, 16)
+  assert.strictEqual(OUT, 32)
+  // and a take told with the numbers themselves
+  const { t, h, bytes, at, num } = handTold({ a: { v: 1 }, b: { v: 2 }, c: 3 })
+  const { batches } = record(h)
+  t.begin(bytes)
+  t.notice(1 | 4, num.a, 1, at.a[0], at.a[1], 1, 0) // insert; the row before follows: none
+  t.notice(0 | 4, num.b, 1, at.b[0], at.b[1], at.a[0], at.a[1]) // update; the row before is { v: 1 }
+  t.notice(0 | 4 | 8, num.c, 1, -1, 0, at.c[0], at.c[1]) // the record left c as it was
+  t.notice(0, num.a, 2, at.c[0], at.c[1], -1, 0) // a's second notice: no row before (bit 2 clear)
+  t.end()
+  t.begin(bytes)
+  t.notice(2 | 4 | 32, num.c, 3, -1, 0, at.c[0], at.c[1]) // remove; the record took c out
+  t.end()
+  assert.deepStrictEqual(batches, [
+    [
+      { op: 'add', key: 'a', row: 3 },
+      { op: 'update', key: 'b', row: { v: 2 }, prev: { v: 1 }, path: [] },
+    ],
+    [{ op: 'remove', key: 'c', prev: 3 }],
+  ])
+  t.begin(bytes)
+  assert.throws(() => t.notice(4 | 16, num.a, 4, at.a[0], at.a[1], 1, 0), /broke B3.*bit 4/)
 })
 
 test('backed: a disposed backed source ignores later takes', () => {
