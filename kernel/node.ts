@@ -174,22 +174,30 @@ function birthOf(p: DataNode<any>, shared: Map<DataNode<any>, unknown>): Birth {
   return b
 }
 
-// data 4 (K3): whether two values hold the same content. The same value by
-// Object.is; or two arrays, two plain objects or two byte arrays (of one
-// kind) whose items, fields or bytes hold the same content, objects with the
-// same keys in the same order. Any other object (a Date, a Map, a class's)
-// only by Object.is. A parent whose read makes its rows again (a map read
-// inside a batch, a backed source, whose every read makes a row from bytes)
-// gives a row of the same content where nothing changed; any change a write
-// can make (a leaf not Object.is the one before, a field added or taken
-// out) gives one of other content. A row may hold any value (clause 11): a
-// cycle, nesting thousands deep, or one object reached by many paths (a
-// row of 40 objects, each holding the next twice, has 2^40 paths). So the
-// walk goes at most SAME_DEPTH arrays and objects down, and into at most
-// SAME_STEPS of them for one row or value; past either, two values that
-// differ by Object.is count as changed, which gives an update (legal, and
-// what a node made in a batch was given before this compare came). It
-// never overflows the stack, and its work is bounded.
+// data 4 (K3): whether two values hold the same content:
+// - the same value by Object.is;
+// - two arrays, or two plain objects (of prototype Object.prototype or
+//   null), of one prototype, with the same own keys (Reflect.ownKeys:
+//   indices, names and symbols, enumerable or not, an array's length too)
+//   in the same order, and the same content under each key, read as a get
+//   (a getter runs). A hole in an array is a key that is not there;
+// - two byte views of one kind (a Uint8Array, a DataView, ...) with the
+//   same bytes.
+// Any other object (a Date, a Map, a class's, a function) is the same only
+// by Object.is. Not compared: a key's attributes (enumerable, writable,
+// configurable, a getter in place of a value) and whether an object is
+// frozen. A parent whose read makes its rows again (a map read inside a
+// batch, a backed source, whose every read makes a row from bytes) gives a
+// row of the same content where nothing changed; a write that changes a
+// value under any key, adds or takes out a key, or puts the keys in
+// another order gives one of other content. A row may hold any value
+// (clause 11): a cycle, nesting thousands deep, or one object reached by
+// many paths (a row of 40 objects, each holding the next twice, has 2^40
+// paths). So the walk goes at most SAME_DEPTH arrays and objects down, and
+// into at most SAME_STEPS of them for one row or value; past either, two
+// values that differ by Object.is count as changed, which gives an update
+// (legal, and what a node made in a batch was given before this compare
+// came). It never overflows the stack, and its work is bounded.
 const SAME_DEPTH = 64
 const SAME_STEPS = 10_000
 let sameSteps = 0
@@ -205,13 +213,6 @@ function same(a: unknown, b: unknown, depth: number): boolean {
   if (depth === SAME_DEPTH || --sameSteps < 0) return false
   const pa = Object.getPrototypeOf(a)
   if (pa !== Object.getPrototypeOf(b)) return false
-  if (pa === Array.prototype) {
-    const x = a as unknown[]
-    const y = b as unknown[]
-    if (x.length !== y.length) return false
-    for (let i = 0; i < x.length; i++) if (!same(x[i], y[i], depth + 1)) return false
-    return true
-  }
   if (ArrayBuffer.isView(a)) {
     const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
     const v = b as ArrayBufferView
@@ -220,9 +221,11 @@ function same(a: unknown, b: unknown, depth: number): boolean {
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
     return true
   }
-  if (pa !== Object.prototype && pa !== null) return false
-  const ka = Object.keys(a)
-  const kb = Object.keys(b)
+  if (pa === Array.prototype) {
+    if ((a as unknown[]).length !== (b as unknown[]).length) return false
+  } else if (pa !== Object.prototype && pa !== null) return false
+  const ka = Reflect.ownKeys(a)
+  const kb = Reflect.ownKeys(b)
   if (ka.length !== kb.length) return false
   for (let i = 0; i < ka.length; i++) {
     const k = ka[i]

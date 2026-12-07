@@ -1109,6 +1109,41 @@ test('a view made inside a batch over rows that reach one object by a million pa
   assert.ok(reads < 100_000, `the compare read the shared object ${reads} times`)
 })
 
+// The compare at the commit reads every own key of an array or a plain
+// object: a symbol, a field that is not enumerable, an array's named field,
+// and an array's holes (a hole is a key that is not there). A whole-row
+// write that changes only one of these is a change: the source sends an
+// update, and a view made in the batch must take it.
+test('a view made inside a batch takes a whole-row write that changes only a symbol-keyed field, a field that is not enumerable, an array\'s named field, or a hole into undefined', () => {
+  const sym = Symbol('s')
+  const hidden = (h: number) => Object.defineProperty({ n: 1 }, 'h', { value: h, enumerable: false })
+  const cases: [string, () => any, () => any, (r: any) => unknown][] = [
+    ['a symbol-keyed field', () => ({ n: 1, [sym]: 1 }), () => ({ n: 1, [sym]: 2 }), (r) => r[sym]],
+    ['a field that is not enumerable', () => hidden(1), () => hidden(2), (r) => r.h],
+    ["an array's named field", () => ({ n: 1, a: Object.assign([1], { tag: 'x' }) }), () => ({ n: 1, a: Object.assign([1], { tag: 'y' }) }), (r) => r.a.tag],
+    ['a hole into undefined', () => ({ n: 1, a: [1, , 3] }), () => ({ n: 1, a: [1, undefined, 3] }), (r) => 1 in r.a],
+  ]
+  const bad: string[] = []
+  for (const [name, before, after, read] of cases) {
+    const rt = new Runtime()
+    const s = $({ k: before(), z: { n: 0 } }, { runtime: rt })
+    const recs: string[] = []
+    let v: any
+    rt.batch(() => {
+      s.get('z').set('n', 1) // a write above: the views made next keep a birth
+      v = s.filter(() => true)
+      conform(v[node])
+      s.filter(() => true).tap((r: any) => recs.push(`${r.type} ${r.key}`))
+      s.set('k', after())
+    })
+    const want = s[node].snapshot().get('k')
+    const got = v[node].snapshot().get('k')
+    if (got !== want) bad.push(`${name}: the view holds ${String(read(got))}, the source ${String(read(want))}`)
+    if (recs.slice(1).join() !== 'update k') bad.push(`${name}: a tap made in the batch was told [${recs.slice(1).join(', ')}]`)
+  }
+  assert.deepStrictEqual(bad, [])
+})
+
 test('data 5: a view made between two notices of a take is given no update for a row whose content did not change since its making; what it reads of the backing, counted', () => {
   const rows: Record<string, { v: number }> = {}
   for (let i = 0; i < 100; i++) rows['k' + i] = { v: i }
