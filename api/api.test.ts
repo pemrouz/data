@@ -1439,6 +1439,36 @@ test('a view made inside a batch over a map whose rows are DAGs 14 levels deep i
   assert.ok(reads < 3_000, `the compare read the shared object ${reads} times`)
 })
 
+// A pair is remembered only once it finished comparing the same. A pair
+// still being compared, met again through a cycle, is walked again to the
+// depth bound, as below 1,000 steps: an unchanged row whose cycle comes
+// after 1,000 steps counts as changed (an update), as one whose cycle
+// comes first does.
+test('a view made inside a batch over rows whose cycle the compare meets after 1,000 steps: the row counts as changed, as before 1,000', () => {
+  const cyclic = () => {
+    const o: any = { i: 0 }
+    o.next = { i: 1, next: { i: 2, next: o } }
+    return o
+  }
+  const many = () => Array.from({ length: 1_200 }, (_, i) => ({ i }))
+  const shapes: [string, () => any][] = [
+    ['the cycle first', () => ({ c: cyclic(), big: many() })],
+    ['the cycle after 1,200 objects', () => ({ big: many(), c: cyclic() })],
+  ]
+  for (const [name, make] of shapes) {
+    const rt = new Runtime()
+    const s = $({ k: { n: 1 }, z: { n: 0 } }, { runtime: rt })
+    const m = s.map((r: KRow, key: string) => (key === 'z' ? { n: r.n } : make()))
+    const recs: string[] = []
+    rt.batch(() => {
+      s.get('z').set('n', 1) // a write above: the view made next keeps a birth
+      const v = m.filter(() => true)
+      v[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => recs.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
+    })
+    assert.deepStrictEqual(recs, ['update k'], name)
+  }
+})
+
 // The compare at the commit reads every own key of an array or a plain
 // object: a symbol, a field that is not enumerable, an array's named field,
 // and an array's holes (a hole is a key that is not there). A whole-row
