@@ -37,14 +37,19 @@
 // dispose takes the view and every node below it, as a scope's end does,
 // or the view alone (and each mirror pointed at a node it takes, which the
 // run disposes too): then every view whose rows come from a node it
-// disposes is cut off (a set operator whose other operand stays live
-// among them), and keeps the state its last batch told (conform()'s
-// check, called just after the dispose: a write earlier in the batch is not
-// in it), unchanged through every write after, in the batch and later, its
-// functions never called (a call on the disposed node's rows would change
-// it, or throw). A view is disposed only when no view left live reads a
-// node the dispose takes (a dedup hit may have made one an inner node of
-// another view, or its dependency).
+// disposes is cut off (a union with any operand, an except or an intersect
+// with its first only), and keeps the state its last batch told
+// (conform()'s check, called just after the dispose: a write earlier in the
+// batch is not in it), unchanged through every write after, in the batch
+// and later, its functions never called (a call on the disposed node's rows
+// would change it, or throw). An except or an intersect whose other operand
+// goes, or is cut off, and whose first stays, stays live: it reads that
+// operand at the state its last batch told, so its twin is made over the
+// source's rows with the ids that state held. A view is disposed only when
+// no view left live reads a node the dispose takes (a dedup hit may have
+// made one an inner node of another view, or its dependency); the nodes of
+// the views that stay live, and such an except's or intersect's other
+// operand, do not count.
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -152,6 +157,9 @@ interface View {
   dead: boolean
   cut: boolean // cut off below a disposed view: it keeps `frozen`
   frozen: unknown
+  // an except or an intersect whose other operand went (disposed or cut
+  // off) while its first stayed: the ids of that operand's rows as it went
+  other: Set<string> | null
   inBatch: number // the batch it was made in; -1: outside any batch
   own: boolean // its node was made by this making (not a dedup hit)
   path: string
@@ -191,6 +199,7 @@ test('views made at random points inside batches each take the batch once (seede
     made: 0, born: 0, reactiveBase: 0, argView: 0, two: 0, queued: 0, queued2: 0, queued3: 0, nested: 0,
     moved: 0, movedToBorn: 0, movedBack: 0, arrMoves: 0, dedupBorn: 0, disposed: 0, compared: 0, outputOnly: 0,
     overMirror: 0, movedToMirror: 0, turned: 0, keptBelow: 0, cut: 0, cutBorn: 0, cutCopied: 0, cutCompared: 0,
+    kept2: 0, kept2Compared: 0,
   }
   const mark = new Runtime() // node ids only grow: a source made here before a making gives a mark
   for (let seed = 1; seed <= SEEDS && fails.length === 0; seed++) {
@@ -214,7 +223,7 @@ test('views made at random points inside batches each take the batch once (seede
     const C2 = $(control(), { runtime: rt2 })
     const log: ((S: any, A: any, C: any) => void)[] = []
     const source = (h: any, root: 'S' | 'A'): View => ({
-      h, spec: null, base: null, base2: null, root, dead: false, cut: false, frozen: undefined, inBatch: -1, own: false, path: root,
+      h, spec: null, base: null, base2: null, root, dead: false, cut: false, frozen: undefined, other: null, inBatch: -1, own: false, path: root,
     })
     const roots: View[] = [source(S, 'S'), source(A, 'A')]
     // Batches opened by an effect: connected before the reactive views'
@@ -233,14 +242,14 @@ test('views made at random points inside batches each take the batch once (seede
       for (const name of ['filter', 'map', 'az', 'gt reactive t', 'za reactive k', 'gt by min of reactive']) {
         const spec = kind(name)
         views.push({
-          h: spec.make(r.h, C), spec, base: r, base2: null, root: r.root, dead: false, cut: false, frozen: undefined,
+          h: spec.make(r.h, C), spec, base: r, base2: null, root: r.root, dead: false, cut: false, frozen: undefined, other: null,
           inBatch: -1, own: false, path: `${r.path}.${name}`,
         })
       }
       const f = views[views.length - 6]
       views.push({
         h: f.h.mirror(), spec: kind('mirror'), base: f, base2: null, root: r.root, dead: false, cut: false,
-        frozen: undefined, inBatch: -1, own: false, path: `${f.path}.mirror`,
+        frozen: undefined, other: null, inBatch: -1, own: false, path: `${f.path}.mirror`,
       })
     }
     // each node checked from its first state: its check for later (conform())
@@ -365,7 +374,7 @@ test('views made at random points inside batches each take the batch once (seede
       if (n.birth !== null) counts.born++
       if (spec.two !== true) lastMade = { base, spec, batch: batchNo }
       const path = `${base.path}>${spec.name}${base2 !== null ? `(${base2.path})` : ''}`
-      views.push({ h, spec, base, base2, root: base.root, dead: false, cut: false, frozen: undefined, inBatch: batchNo, own, path })
+      views.push({ h, spec, base, base2, root: base.root, dead: false, cut: false, frozen: undefined, other: null, inBatch: batchNo, own, path })
       counts.made++
       if (spec.name === 'mirror' && keepsOrder(base)) counts.overMirror++
       if (base.spec !== null && /reactive|by /.test(base.spec.name)) counts.reactiveBase++
@@ -418,14 +427,20 @@ test('views made at random points inside batches each take the batch once (seede
       const made = views.filter((v) => !v.dead && !v.cut && v.inBatch >= 0 && v.own)
       if (made.length === 0) return
       // now and then one with a view over it made in this batch (cut off
-      // with the state it was made with)
+      // with the state it was made with), or the other operand of an except
+      // or an intersect (which stays live, unless it goes too)
       const withBorn = made.filter((m) => views.some((b) => !b.dead && !b.cut && b.base === m && b.inBatch === batchNo))
-      const v = withBorn.length > 0 && R.chance(0.5) ? R.pick(withBorn) : R.pick(made)
+      const other2 = made.filter((m) =>
+        views.some((b) => !b.dead && !b.cut && b.base2 === m && (b.spec?.name === 'intersect2' || b.spec?.name === 'except2')),
+      )
+      const v =
+        withBorn.length > 0 && R.chance(0.5) ? R.pick(withBorn) : other2.length > 0 && R.chance(0.9) ? R.pick(other2) : R.pick(made)
       const taken = new Set(below(v.h[node]))
       const all = R.chance(0.5) // every node below it, as a scope's end does; or it alone
       // the views that go with it (the same node; over it, with all; a mirror
       // pointed at one that goes or is cut off), and the views cut off: each
-      // other view whose rows come from one that goes or is cut off
+      // other view whose rows come from one that goes or is cut off (a
+      // union's any operand; an except's or an intersect's first only)
       const gone = new Set<View>()
       const cut = new Set<View>()
       const goes = (b: View) => gone.has(b) || cut.has(b)
@@ -433,28 +448,37 @@ test('views made at random points inside batches each take the batch once (seede
         grew = false
         for (const b of views) {
           if (b.dead || b.cut || goes(b)) continue
-          const over = (b.base !== null && goes(b.base)) || (b.base2 !== null && goes(b.base2))
+          const over1 = b.base !== null && goes(b.base)
+          const over = over1 || (b.base2 !== null && goes(b.base2))
           const n = b.h[node]
           if ((first && b === v) || [...gone].some((r) => r.h[node] === n)) gone.add(b)
           else if ([...cut].some((r) => r.h[node] === n)) cut.add(b)
           else if (over && (all || b.spec?.name === 'mirror')) gone.add(b)
-          else if (over) cut.add(b)
+          else if (over1 || (over && b.spec?.name === 'union2')) cut.add(b)
           else continue
           grew = true
         }
       }
-      // a view left live that reads a node the dispose takes: skip
+      // an except or an intersect whose other operand goes or is cut off, and
+      // its first not: it stays live, that operand read at its last state
+      const stays = (b: View) => !b.dead && !b.cut && !goes(b)
+      const kept2 = views.filter((b) => stays(b) && b.base2 !== null && b.other === null && (b.base2.dead || b.base2.cut || goes(b.base2)))
+      // a view left live that reads a node the dispose takes: skip (the
+      // nodes of the views that stay live may be below it, and such an except
+      // or intersect reads its other operand at its last state)
+      const liveNodes = new Set(views.filter(stays).map((o) => o.h[node]))
+      const otherGone = new Set(views.filter((b) => stays(b) && (b.other !== null || kept2.includes(b))).map((b) => b.h[node]))
       const reads = (n: any, acc: Set<any>) => {
         if (acc.has(n)) return
         acc.add(n)
-        for (const p of n.parents) reads(p, acc)
+        for (const p of otherGone.has(n) ? n.parents.slice(0, 1) : n.parents) reads(p, acc)
         if (n.args !== null) for (const a of n.args) reads(a, acc)
       }
       for (const o of views) {
-        if (o.dead || o.cut || goes(o)) continue
+        if (!stays(o)) continue
         const acc = new Set<any>()
         reads(o.h[node], acc)
-        for (const x of taken) if (acc.has(x)) return
+        for (const x of taken) if (acc.has(x) && !liveNodes.has(x)) return
       }
       for (const r of gone) r.dead = true
       if (all) disposeAll(v.h[node])
@@ -470,6 +494,15 @@ test('views made at random points inside batches each take the batch once (seede
         counts.cut++
         if (r.inBatch === batchNo) counts.cutBorn++
         if (r.h[node].kept !== null) counts.cutCopied++ // its rows are its parents' (a set operator's other operand live)
+      }
+      // each except or intersect left live over an operand that went keeps
+      // reading that operand's last state: the state its last batch told
+      // (or its first), the ids of whose rows stand in for it on the twin
+      for (const b of kept2) {
+        const o = b.base2 as View
+        checks.get(o.h[node])?.()
+        b.other = new Set(Object.values(readOf(o) as Record<string, Row>).map((r) => r.id))
+        counts.kept2++
       }
     }
     const steps = (count: number, where: string) => {
@@ -498,7 +531,14 @@ test('views made at random points inside batches each take the batch once (seede
       const had = memo.get(v)
       if (had !== undefined) return had
       const b = fresh(v.base, memo, made)
-      const b2 = v.base2 !== null ? fresh(v.base2, memo, made) : undefined
+      let b2 = v.base2 !== null && v.other === null ? fresh(v.base2, memo, made) : undefined
+      if (v.other !== null) {
+        // its other operand went: the source's rows with the ids it held then
+        // stand in for it (an except or an intersect reads only its keys)
+        const ids = v.other
+        b2 = twin[v.root].filter((r: Row) => ids.has(r.id))
+        made.push(b2)
+      }
       const h = (v.spec as Spec).make(b, C2, b2)
       memo.set(v, h)
       made.push(h)
@@ -527,6 +567,7 @@ test('views made at random points inside batches each take the batch once (seede
         const want = readOf({ ...v, h: fresh(v, memo, made) })
         const got = readOf(v)
         counts.compared++
+        if (v.other !== null) counts.kept2Compared++
         try {
           assert.deepStrictEqual(got, want)
         } catch {
@@ -568,7 +609,7 @@ test('views made at random points inside batches each take the batch once (seede
     made: 2200, born: 1200, reactiveBase: 800, argView: 300, two: 120, queued: 350, queued2: 200, queued3: 110,
     nested: 190, moved: 650, movedToBorn: 25, movedBack: 12, arrMoves: 250, dedupBorn: 50, disposed: 200,
     compared: 40000, outputOnly: 130, overMirror: 60, movedToMirror: 40, turned: 20, keptBelow: 35, cut: 75,
-    cutBorn: 25, cutCopied: 10, cutCompared: 1000,
+    cutBorn: 25, cutCopied: 10, cutCompared: 1000, kept2: 8, kept2Compared: 30,
   }
   for (const [k, n] of Object.entries(floors)) assert.ok(counts[k as keyof typeof counts] >= n, `${k}: ${counts[k as keyof typeof counts]}, under ${n}`)
 })
