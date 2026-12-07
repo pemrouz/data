@@ -52,7 +52,9 @@
 // same runtime, is refused and breaks the source too: the backing's reads
 // may already show the take that data refused. A call from inside the
 // take's own commit leaves that commit to complete. end() may throw clause
-// 4's AggregateError after a completed commit; that does not break it.
+// 4's AggregateError after a completed commit; that does not break it. An
+// operator that throws as the take's commit settles does: that commit did
+// not complete (BACKING.md B2).
 
 import { DataNode } from '../kernel/node.js'
                                                    
@@ -171,10 +173,18 @@ function inside(at        , len        , size        )          {
   return Number.isInteger(at) && Number.isInteger(len) && at >= 0 && len >= 1 && at + len <= size
 }
 
-// A row before: length 0 is "no row" (pat -1, not given, or any offset in
-// the take); otherwise a row's bytes inside the take (B3, B4).
+// A row after a record: at -1 is "no bytes", and comes with length 0;
+// otherwise a row's bytes inside the take (B3).
+function rowInside(at        , len        , size        )          {
+  return at === -1 ? len === 0 : inside(at, len, size)
+}
+
+// A row before: pat -1 is "not given", and comes with length 0, as at -1
+// does; length 0 at an offset in the take is "no row"; otherwise a row's
+// bytes inside the take (B3, B4).
 function beforeInside(pat        , plen        , size        )          {
-  if (plen === 0) return pat === -1 || (Number.isInteger(pat) && pat >= 0 && pat <= size)
+  if (pat === -1) return plen === 0
+  if (plen === 0) return Number.isInteger(pat) && pat >= 0 && pat <= size
   return inside(pat, plen, size)
 }
 
@@ -404,6 +414,9 @@ export class BackedSource              extends DataNode    {
 
   // The take's commit. It may throw clause 4's AggregateError when a sink
   // threw: the commit has then completed, and the source is not broken (B2).
+  // When an operator throws while the commit settles, the commit does not
+  // complete and the views after it lose the take for good: the source is
+  // broken, naming that error, and the error is thrown (B2).
   takeEnd()       {
     if (this.fault !== null) throw this.brokenNow()
     const take = this.take
@@ -422,9 +435,18 @@ export class BackedSource              extends DataNode    {
         break
       }
     }
+    const rt = this.runtime
+    const seq = rt.seq + 1 // the take's commit, when it makes one
     try {
-      if (dirty) this.runtime.written(this       ) // the runtime's dirty list takes any node with inDirty + settle
-      this.runtime.closeBatch() // the commit runs here: operators and sinks read the change records
+      if (dirty) rt.written(this       ) // the runtime's dirty list takes any node with inDirty + settle
+      rt.closeBatch() // the commit runs here: operators and sinks read the change records
+    } catch (e) {
+      const d = rt.dropped
+      if (dirty && d !== null && d.seq === seq) {
+        const why = d.error instanceof Error ? d.error.message : String(d.error)
+        this.fail(new Error(`data: the take's commit did not complete, an operator threw as it settled (BACKING.md B2): ${why}`, { cause: d.error }))
+      }
+      throw e
     } finally {
       take.open = false
       this.take = null
@@ -491,10 +513,10 @@ export class BackedSource              extends DataNode    {
       throw broken('B3', `a notice's flags are ${String(flags)}: bits 6 and 7 are 0, and nothing above them is set`)
     if ((flags & FIELDS) !== 0 && this.fields === null)
       throw broken('B3', 'a notice has flag bit 4 (only the listeners\' fields) while data asked for whole rows')
-    if (at !== -1 && !inside(at, len, bytes.length))
-      throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes (at -1: no bytes)`)
+    if (!rowInside(at, len, bytes.length))
+      throw broken('B3', `a notice's row is at [${String(at)}, +${String(len)}): it must be at least one byte, inside the take's ${bytes.length} bytes, or at -1 with length 0 (no bytes)`)
     if (!beforeInside(pat, plen, bytes.length))
-      throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes (at -1: not given)`)
+      throw broken('B3', `a notice's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0 (not given)`)
     const before = (flags & BEFORE) !== 0
     const key = this.keyFor(num, before && plen === 0)
     let c = this.changes.get(key)
@@ -542,7 +564,7 @@ export class BackedSource              extends DataNode    {
           readAgain(take      , num           , pat        , plen        )       {
     const bytes = take.bytes
     if (!beforeInside(pat, plen, bytes.length))
-      throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes`)
+      throw broken('B3', `a read-again item's row before is at [${String(pat)}, +${String(plen)}): it must be no row (length 0) or at least one byte inside the take's ${bytes.length} bytes, or at -1 with length 0`)
     const r = this.rr
     const now = this.backing.read(num, r) // the row as it is now, as of this take
     let key        
