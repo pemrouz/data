@@ -197,7 +197,10 @@ starts a take.
   time an operator or sink reads them, then kept in the record, so every
   listener of that commit shares one value. Reading one after the take's
   `end` throws, loudly: the shell may reuse the bytes. A public consumer
-  never meets this: section 5's edge makes the rows as it passes them out.
+  never meets this: section 5's translator makes the rows as it passes
+  them out, while the commit runs. Only a consumer connected to the inner
+  node itself (`handle[node]`, section 5 item 1) gets change records
+  *(changed 2026-12-07, after step 2's review)*.
 - **Whole-row updates.** A notice does not say which field changed, so a
   backed source's updates are whole-row updates (`path: []`). That is a
   legal delta (SCHEDULE clause 8). So where a plain source drops a field's
@@ -211,11 +214,18 @@ starts a take.
   no longer be kept right: from then on every read of the source, every
   take told to it and every view or sink made on it throws, naming the
   first fault. Other sources on the runtime go on *(added 2026-12-07)*.
-  Views and sinks made before the fault keep their last state and are told
-  nothing more; reading them does not throw, because a check on every
-  node's read would cost every source. The shell, which has the error,
+  Views and sinks made before the fault are told nothing more. A read of
+  such a view that needs the source's rows or keys (a filter's rows, a
+  child read by text key, an ordered view's rows, any key turned into
+  text) throws, naming the fault: the backing may already show the
+  dropped take, so its answers cannot be trusted. A read served wholly
+  from the view's own state (a `sum`, an `avg`) gives its last state. No
+  read asks the backing after the fault. The shell, which has the error,
   must treat the source and everything made on it as gone
-  *(added 2026-12-07, after step 1's recheck)*.
+  *(added 2026-12-07, after step 1's recheck; changed 2026-12-07, after
+  step 2's review: the first text said reads of such views do not throw,
+  which an ordered view's rows did not hold even at step 1, and step 2's
+  reads by text key did not either)*.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
@@ -245,16 +255,42 @@ node behind a reactive argument (a threshold, a window size, a column,
 
 **Outward.** Every place a key leaves `data` gives the text key:
 
-1. **Subscriptions.** A sink, `connect()`, `records()`, `connectPath`,
-   `wireSink`, a DOM `list` and devtools attach, on a numbered node, to an
-   edge node (`TextKeys`) made for it on first use and dropped with its
-   last consumer. It turns each batch's keys and order into text keys, and
-   makes the rows it passes out. Its first state (clause 7) is the node's,
-   with text keys. `wireSink`'s `keyDomain` for it is `'string'`.
+1. **Subscriptions.** A sink, `connect()`'s record forms (`connect([])`
+   and `connect(anchor, fn)`: section 1's `records()`, with compat's
+   `connectRecords`), `connectPath`, `wireSink`, a DOM `list` and `tap`'s
+   records attach, on a numbered node, to the node itself, as any sink on
+   a plain node does: the same height, and the same place among the
+   node's effects (the order they were attached in). So clause 4's order
+   of effects is the one a plain source gives: a source's sinks run
+   before the sinks of its views. Each goes through a translator kept for
+   that node: made with the node's first such subscription and dropped
+   with its last, it turns each commit's batch into text keys and made
+   rows once, and hands the same translated batch to every subscription
+   of that node. It is not a node: it adds nothing to the node's children
+   (fero's substrate counts them) and nothing to the runtime's registry.
+   The first state (clause 7) is read from the node, with text keys, and
+   an attach inside a batch waits for its commit, as on a plain node.
+   `wireSink`'s `keyDomain` for it is `'string'`. `connect(obj, prop)` and
+   the DOM's text and attribute bindings listen to the node itself too,
+   with no translator: they give out no key of a batch, only the whole
+   value read again (item 2). Devtools only reads (`graph()`, `fromDOM`,
+   `inspect`) and attaches nothing. `handle[node]` is the inner node: a
+   consumer connected to it directly gets row numbers and change records,
+   which data's public verbs never give out; fero's substrate uses it only
+   to look at the graph. *(Changed 2026-12-07, after step 2's review: step
+   2 first built the translator as a child node, `TextKeys`, one level
+   below the node, so a sink on a backed source ran after the sinks of
+   views made on it before, against clause 4, and each attach after the
+   last detach left an entry in the runtime's registry.)*
 2. **Reads.** `get`, `[value]`, `snapshot`, `each`, `first`, `last` and a
    child handle's reads turn keys into text keys as they read, and make no
    listener. A text key coming in (`get(key)`, a property name) is turned
-   into a row number through the backing (`numOf`, `find`).
+   into a row number through the backing (`numOf`, `find`). A read of a
+   view over a backed source that was disposed, or whose parent was,
+   throws, saying so: its row numbers would be turned into text through
+   the live key cache, and a place given to another key since then would
+   show the old row under the new key *(changed 2026-12-07, after step
+   2's review)*.
 3. **App code.** Every function of the user's that an operator calls with a
    key (`map`, `filter`, `group`, `length(fn)`, `reduce`, a DOM `list`'s
    row function) gets the text key.
@@ -281,16 +317,22 @@ node behind a reactive argument (a threshold, a window size, a column,
    order counts only for the rows there when the view is made), so over a
    backing they follow the text keys whether the parent is ordered or not.
    `first()` and `last()` of an ordered view give the two ends of its
-   order. The two-argument `reduce` folds an unordered numbered parent in
-   text-key order (in `data` 4, in its parent's arrival order), and an
-   ordered one in its order, as before. The three-argument `reduce` folds
-   its first state in text-key order, then each commit's rows in the order
-   the commit gives them, which item 6 does not promise. So a fold whose
-   steps do not commute, a `sum` or `avg` of numbers that are not whole
-   (adding floats depends on order), and a `max` or `min` over values that
-   `<` does not order (NaN, or numbers and texts mixed) may give different
-   results on two servers, as on a plain source they may for the same rows
-   arriving in two orders. C4 folds commutatively and sums whole numbers.
+   order. Both `reduce` forms fold an ordered parent in its order, as
+   `data` 4 does (the three-argument one its first state; each commit's
+   rows then come in the order the commit gives them, as in `data` 4), and
+   an unordered numbered parent in text-key order (in `data` 4, in its
+   parent's arrival order): the two-argument one at each fold, the
+   three-argument one its first state and each commit's rows *(changed
+   2026-12-07, after step 2's review: the first text folded the
+   three-argument form's first state in text-key order over an ordered
+   parent too, which left `data` 4's order for no gain, and folded each
+   commit's rows in the commit's order over an unordered one)*. So a fold
+   whose steps do not commute over an ordered view, a `sum` or `avg` of
+   numbers that are not whole (adding floats depends on order), and a
+   `max` or `min` over values that `<` does not order (NaN, or numbers and
+   texts mixed) may give different results on two servers, as on a plain
+   source they may for the same rows arriving in two orders. C4 folds commutatively where the order is not
+   promised, and sums whole numbers.
    *(Added 2026-12-07, after C4's first run.)* A view whose keys are its
    own but whose rows come from a numbered node (`group`, `lengthBuckets`
    and `distinct` over one, every view over those, and a set operator with
@@ -303,17 +345,55 @@ node behind a reactive argument (a threshold, a window size, a column,
    between such a view and one that has an arrival order throws, as across
    domains. C4 found this: `first()` of a `group` view gave two different
    buckets over the two numberings.
-6. **No order.** An output that has no order (a snapshot of an unordered
-   view, the rows of one commit) has no promised order over a backing, as
-   over a plain source. The check below compares such outputs as sets.
+6. **One order for every output.** *(Changed 2026-12-07, after step 2's
+   review. The first text said an output with no order (a snapshot of an
+   unordered view, the rows of one commit) has no promised order over a
+   backing, as over a plain source, and C4 compared such outputs as sets.
+   fero's `data-backing.5` says every order `data` gives out uses the text
+   key, and its check asks for byte-equal outputs from two servers; that
+   is the stricter reading, and the one taken.)* Over a numbered node, and
+   over a view with no arrival order (item 5), every output comes in one
+   order, the same on every server: an ordered view's in its order, and
+   every other output in its keys' text order (UTF-16 code units), also
+   where `data` 4 gives no order. That covers `each()`; the key order of
+   `snapshot()` and `[value]`, and so their JSON; a sink's first state;
+   the rows of one commit, as every subscription is given them
+   (`wireSink` keeps its application order of verb groups: removes, moves,
+   adds at a position, the other adds, updates; text-key order inside each
+   group, an add at a position at its place); `group`'s buckets; the keys
+   of the object `to()` gets; and `keys()`'s rows. A JavaScript object
+   lists its integer-like keys first, in numeric order, whatever order
+   they were set in, so an object's keys (`[value]`, `snapshot()`, `to()`'s
+   object, a bucket's members) come integer-like first, then the rest in
+   text order: still the same on every server. A DOM `list` over an
+   unordered view with no arrival order is refused when it is made, with
+   a message to order the view first (`az` or `za`): it would show its
+   rows in the order they came. The order is made where it is given out: a
+   read sorts its rows (n log n for n rows), and each commit's rows are
+   sorted once for all of the node's subscriptions, by item 1's
+   translator, which a view with no arrival order has too. `data` 4's
+   nodes pay one field check.
+7. **Page cursors.** `data` has no paging (`page` is only a reserved
+   name), so `data-backing.5`'s page cursor has nothing to cover in `data`
+   yet; a paging verb, when one comes, gives its cursors as text keys
+   *(added 2026-12-07, after step 2's review)*.
 
 **The key cache.** Turning a row number into its text key reads the backing
 (`keyOf`, or the key a `read` or `pass` fills). Each backed source keeps the
 text keys it has seen in an array by row number, so a key is read from the
-backing at most once *(reasoned: B6 keeps a number's key while `data` may
-hold it)*. A notice that brings a row that was not there drops its number's
-entry first, so a reused place can never show an old key. The array costs
-one slot a row number seen.
+backing at most once per add of a row at that number, and never on an
+update or a read *(reasoned: B6 keeps a number's key while `data` may hold
+it)*. A notice that brings a row that was not there drops its number's
+entry, so a reused place can never show an old key. A key is read only for
+a row whose take makes a delta, or when a read or a view needs it: never
+for a row that comes and goes within one take, or within the window a
+read-again take covers. B6 is checked whenever a key is read. The array
+costs one slot a row number seen, and keeps a removed row's key until its
+number is reused *(changed 2026-12-07, after step 2's review: the first
+text said "at most once", though a key is read again at each add at its
+number; and a key was read at every notice, so a backing that answers no
+key for a number `data` never held broke the source over a row that made
+no delta)*.
 
 **Types.** `RowNumber` is a branded number in the shipped types. It appears
 only in `RowBacking`, `RowRead` and `Teller`. No other public type of
@@ -374,9 +454,10 @@ through the backing.
    their take has ended): the edge of section 5 comes with step 2. C3
    comes with step 1's fixes *(placed 2026-12-07; no step held it)*.
 2. **Step 2, row numbers inside** (`data-backing.2`, `.5`): keys by row
-   number, the numbered domain on every node, `TextKeys` and every outward
-   place of section 5, ties and orders by text key, the key cache, the type
-   check.
+   number, the numbered domain on every node, the translator and every
+   outward place of section 5 *(the translator's name changed 2026-12-07,
+   after step 2's review)*, ties and orders by text key, the key cache,
+   the type check.
 3. **Step 3, listeners and fields** (`data-backing.3`, `.4`): `listen` at
    once, fields declared, rows made with only those fields, read-again.
 4. **Step 4, the pins and the pre-release**: section 11, STATUS, README,
@@ -437,8 +518,9 @@ planted in a scratch copy (a reviewer shows it).
   registry (with a field form where it has one, and a function form that
   reads the key), every read of section 5 item 2, and every subscription of
   item 1, built on each: the outputs are byte-equal, after the first state
-  and after every take. Outputs with no order are compared as sets of text
-  key and the row's JSON; ordered outputs and order deltas exactly. The
+  and after every take, each compared exactly *(changed 2026-12-07, after
+  step 2's review: outputs with no order were compared as sets of text key
+  and the row's JSON, ordered outputs and order deltas exactly)*. The
   same runs also compare each output with the same view over a plain source
   given the same writes, as sets; rows that tie in an ordered view are left
   out of that comparison, since a plain source breaks ties by arrival.
@@ -464,11 +546,40 @@ planted in a scratch copy (a reviewer shows it).
   `last()` of an unordered view or where the row at that end ties, and the
   two-argument `reduce` over an unordered view (on a plain source it folds
   in arrival order).
+  *Changed 2026-12-07, after step 2's review, each change stricter.* A
+  against B, every output is compared exactly, never as a set: what the
+  paragraph above compares as sets (an unordered view's snapshot, `to()`'s
+  object, the rows and records of one commit, `wireSink`'s other records)
+  is compared in the order given, since item 6 gives every output one
+  order. The reads are made after the first state and after each take,
+  and also inside an open batch on the same runtime (`batch()` with a
+  write to a plain control source, the reads made inside it) and from
+  inside each take (after its first notice, as C3's clause 2 test reads):
+  A against B, exactly, each time. The subscriptions add `connect(obj,
+  prop)` and a DOM text binding; a DOM `list` over an unordered view is
+  refused on A and B (item 6), and the test checks that it is. The
+  outputs add views over `group` and `distinct` (`limit`, `reverse`,
+  `first()` and `last()`, `az` with ties, both `reduce` forms) and a union
+  of a plain `group` view and a backed `group` view on one runtime, the
+  plain one first. A against P stays as above: sets, ties left out.
+  Plants added: each read inside a batch giving row numbers or their order
+  (an ordered view's tie, `distinct`'s pick, both `reduce` recomputes,
+  `group`'s member names, `to()`, `keys()`); `connect(obj, prop)` reading
+  keys by number; a set operator taking its arrival order from its first
+  operand only; an output with no order given in row-number order (an
+  unordered view's `[value]` or `each()`).
 - **C5. The row number is not public.** A test reads the shipped
   `types/public.d.ts` and fails if `RowNumber` appears outside the three
-  backing interfaces. The four type programs stay four; `check.public.ts`
-  gains `backed()`, `RowBacking` and `versionOf` on a backed handle, with
-  negatives (a write verb on a backed handle does not type-check).
+  backing interfaces. *(Changed 2026-12-07, after step 2's review,
+  stricter: the test first read the file line by line, and missed an
+  indented declaration, one on `Teller`'s closing line, and
+  `RowRead['num']`.)* It walks the file with the TypeScript compiler: it
+  fails if any type outside the members of `RowBacking`, `RowRead` and
+  `Teller` names `RowNumber`, or indexes into one of those three
+  interfaces; comments do not count. The four type programs stay four;
+  `check.public.ts` gains `backed()`, `RowBacking` and `versionOf` on a
+  backed handle, with negatives (a write verb on a backed handle does not
+  type-check).
 - **C6. Listening.** `listen` is called exactly at the first listener's
   attach, the last one's leave and each change of fields: through views,
   sinks, `connect`, a mid-batch attach, a dispose, a scope's end and a
