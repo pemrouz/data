@@ -602,11 +602,12 @@ export class Runtime {
     if (born !== null) {
       this.born = null
       for (let i = 0; i < born.length; i++) {
-        // (One disposed, or cut off from a broken source, since it was made
-        // has no birth now, and no inputs: it is no parent's child, so no
-        // batch reached it. Its settle gives nothing, as every view's does
-        // with no inputs.)
+        // One disposed, or cut off from a broken source, since it was made
+        // has no birth now: it is not settled. (It has no inputs either, and
+        // data's own views give nothing with none; but a node class made
+        // outside data, on the exported DataNode, need not.)
         const n = born[i]
+        if (n.birth === null) continue
         if (n.settledSeq !== -seq) {
           n.settledSeq = -seq
           agenda.push(n)

@@ -1344,6 +1344,37 @@ test('runtime: a view made in the batch over a source that settled before the co
   same([...W!.snapshot()], [['p', 0], ['w', 2], ['x', 4], ['y', 6]])
 })
 
+test('runtime: a node made in a batch and disposed before its commit is not settled at that commit, whatever its class does with no inputs', () => {
+  // A consumer's node class (DataNode is exported) need not give nothing
+  // when it has no inputs: this one counts its settles. One made after a
+  // write in the batch keeps a birth; disposed in the batch, it has none,
+  // and the commit must not settle it.
+  class Counting extends DataNode<number> {
+    settles = 0
+    settle() {
+      this.settles++
+      return null
+    }
+    snapshot() {
+      return new Map<string, number>()
+    }
+  }
+  const rt = new Runtime()
+  const S = new SourceNode<number>(rt, { a: 1 })
+  let kept: Counting | null = null
+  let gone: Counting | null = null
+  rt.batch(() => {
+    S.write('b', [], 2)
+    kept = new Counting(rt, 'operator', 'counting', [S]) // a birth
+    gone = new Counting(rt, 'operator', 'counting', [S]) // a birth
+    assert.ok(kept.birth !== null && gone.birth !== null)
+    gone.dispose()
+    S.write('c', [], 3) // a write after the making: the one kept has a change to take
+  })
+  assert.strictEqual(kept!.settles, 1, 'the one kept settles at the commit')
+  assert.strictEqual(gone!.settles, 0, 'the one disposed is not settled')
+})
+
 test('runtime: births held by a commit that unwinds after every source settled go with it: later views made in a batch take their batches once (conform, and as views made after them on a twin runtime)', () => {
   const twinOf = (rows: Record<string, number>): number[][] => {
     const t = new Runtime()
