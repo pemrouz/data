@@ -4,6 +4,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { decodeValue, encodeValue, ValueError, MAX_DEPTH } from './value.ts'
 
 const dec = (b: Uint8Array): unknown => decodeValue(b, 0, b.length)
@@ -90,6 +92,28 @@ test('value: bytes read from a Node Buffer are a plain Uint8Array of their own',
   v.bin[0] = 99
   assert.deepStrictEqual([...b.subarray(b.length - 3)], [1, 2, 3]) // the Buffer is unchanged
   assert.deepStrictEqual((dec(b) as any).bin, bytes(1, 2, 3))
+})
+
+test('value: a decode keeps no buffer alive, after a throw too', async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  const refs: WeakRef<Uint8Array>[] = []
+  ;(() => {
+    const good = new Uint8Array(1 << 16)
+    good.set([7, 1, 0x61])
+    refs.push(new WeakRef(good))
+    assert.strictEqual(decodeValue(good, 0, 3), 'a')
+    // each throws; the last decode of all is one that throws
+    for (const bad of [[7, 1, 0xff], [1, 1], [11], [9, 3, 1]]) {
+      const b = new Uint8Array(1 << 16)
+      b.set(bad)
+      refs.push(new WeakRef(b))
+      assert.throws(() => decodeValue(b, 0, bad.length), ValueError)
+    }
+  })()
+  await new Promise((r) => setTimeout(r, 0)) // a WeakRef holds its target until the job ends
+  gc()
+  assert.deepStrictEqual(refs.map((r) => r.deref() === undefined), [true, true, true, true, true])
 })
 
 test('value: a value is read at [at, at + len) and never past it', () => {

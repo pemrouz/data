@@ -216,6 +216,7 @@ export class BackedSource<T = unknown> extends DataNode<T> {
   get(key: RowKey): T | undefined {
     if (typeof key !== 'string') return undefined
     const r = this.rr
+    r.key = key // find() leaves the key it is given: never a stale one
     if (!this.backing.find(key, r)) return undefined
     return decodeValue(r.buf, r.at, r.len) as T
   }
@@ -233,6 +234,7 @@ export class BackedSource<T = unknown> extends DataNode<T> {
   versionOf(key: RowKey): number | undefined {
     if (typeof key !== 'string') return undefined
     const r = this.rr
+    r.key = key
     if (!this.backing.find(key, r)) return undefined
     const v = r.ver
     return v === v ? v : undefined

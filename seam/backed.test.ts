@@ -353,6 +353,35 @@ test('backed: over a backing of Node Buffers, every row data keeps or hands out 
   assert.deepStrictEqual(h.a[value].bin, new Uint8Array([9, 9, 9]))
 })
 
+test('backed: data sets a read slot\'s key before find(), which leaves the key it is given', () => {
+  // find() fills a row by its text key and leaves out.key as it was given:
+  // the slot must hold the key asked for, never a key from an earlier read
+  const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  const stale: string[] = []
+  const wrapped: RowBacking = {
+    bind: (t) => ref.bind(t),
+    size: () => ref.size(),
+    find: (k, o) => {
+      if (o.key !== k) stale.push(`find(${k}) met the key ${JSON.stringify(o.key)}`)
+      return ref.find(k, o)
+    },
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  const h = backed(wrapped)
+  ref.take()
+  ref.set('c', 3)
+  ref.take() // a read-again take: read() fills the slot with c's key
+  assert.deepStrictEqual(h.a[value], { v: 1 })
+  assert.deepStrictEqual(h.b[value], { v: 2 })
+  assert.strictEqual(versionOf(h, 'a'), versionOf(h, 'a'))
+  assert.strictEqual(h.nope[value], undefined)
+  assert.deepStrictEqual(stale, [])
+})
+
 // ── broken promises, told by hand ────────────────────────────────────────────
 
 // A backing that keeps the Teller and answers reads from a fixed table.

@@ -274,11 +274,14 @@ export function decodeValue(buf: Uint8Array, at: number, len: number): unknown {
   r.u8 = buf
   r.p = at
   r.end = at + len
-  const v = r.value(0)
-  if (r.p !== r.end)
-    throw new ValueError('Trailing', `data: ${r.end - r.p} byte(s) left over after a value (at byte ${r.p})`)
-  r.u8 = EMPTY // keep no buffer alive between decodes
-  return v
+  try {
+    const v = r.value(0)
+    if (r.p !== r.end)
+      throw new ValueError('Trailing', `data: ${r.end - r.p} byte(s) left over after a value (at byte ${r.p})`)
+    return v
+  } finally {
+    r.u8 = EMPTY // keep no buffer alive between decodes, after a throw too
+  }
 }
 
 // ── the encoder ──────────────────────────────────────────────────────────────
