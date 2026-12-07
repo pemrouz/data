@@ -311,19 +311,28 @@ export class ReduceNode<In> extends ScalarNode<In> {
   protected applyDelta(): void {}
 
   // Unordered parents fold via the no-copy each() pass; ordered parents need
-  // keyed access in display order, so they keep the snapshot read.
+  // keyed access in display order, so they keep the snapshot read. A parent
+  // with no arrival order takes its own method: data 4's path pays one
+  // field check.
   private fold(): unknown {
     const p = this.parents[0]
+    if (p.noArrival) return this.foldNoArrival(p.snapshot())
     const order = p.currentOrder()
     if (order !== null) return this.foldOrdered(p.snapshot(), order)
-    // a parent with no arrival order (numbered): fold in text-key order
-    const text = keyOrderOf(p)
-    if (text !== null) return this.foldRows(inTextOrder(text, p.snapshot()))
     let acc = this.seedAcc()
     p.each((k, row) => {
       acc = this.fn(acc, row as In, k)
     })
     return acc
+  }
+
+  // A parent with no arrival order (numbered): in its order if it has one,
+  // else in text-key order (BACKING.md section 5 item 5).
+  private foldNoArrival(snap: Map<RowKey, unknown>): unknown {
+    const p = this.parents[0]
+    const order = p.currentOrder()
+    if (order !== null) return this.foldOrdered(snap, order)
+    return this.foldRows(inTextOrder(keyOrderOf(p) as (k: RowKey) => string, snap))
   }
 
   private seedAcc(): unknown {
@@ -348,10 +357,9 @@ export class ReduceNode<In> extends ScalarNode<In> {
 
   protected recompute(snap: Map<RowKey, unknown>): unknown {
     const p = this.parents[0]
+    if (p.noArrival) return this.foldNoArrival(snap)
     const order = p.currentOrder()
     if (order !== null) return this.foldOrdered(snap, order)
-    const text = keyOrderOf(p)
-    if (text !== null) return this.foldRows(inTextOrder(text, snap))
     let acc = this.seedAcc()
     for (const [k, row] of snap) acc = this.fn(acc, row as In, k)
     return acc

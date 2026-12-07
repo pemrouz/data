@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { installMockDom } from '../render/mock-dom.ts'
-import { $, backed, node, value, wireSink, render, list, el, handleFor } from '../api/index.ts'
+import { $, backed, batch, node, value, wireSink, render, list, el, handleFor } from '../api/index.ts'
 import { SourceNode } from '../kernel/node.ts'
 import { translatorOf } from '../kernel/textkeys.ts'
 import { Scope, runInScope } from '../kernel/scope.ts'
@@ -621,6 +621,17 @@ test('numbered: both reduce forms fold an ordered view in its order, as over a p
   const P = $(structuredClone(rows)) as any
   assert.strictEqual(P.az('n').reduce(add, rem, '')[value], 'bca')
   assert.strictEqual(P.az('n').reduce(add, '')[value], 'bca')
+  // a plain source has an arrival order, and folds in it (data 4): never in
+  // text-key order, at a fold or inside a batch
+  const Q = $({ b: 1, c: 2, a: 3 }) as any
+  const q2 = Q.reduce(add, '')
+  const q3 = Q.reduce(add, rem, '')
+  assert.deepStrictEqual([q2[value], q3[value]], ['bca', 'bca'])
+  batch(() => {
+    Q.set('d', 4)
+    assert.deepStrictEqual([q2[value], q3[value]], ['bcad', 'bcad'])
+  })
+  assert.deepStrictEqual([q2[value], q3[value]], ['bcad', 'bcad'])
   for (const seed of [undefined, 1, 2, 5]) {
     const { b, h } = setup(rows, { seed })
     const rt = h[node].runtime
