@@ -234,7 +234,14 @@ no keys (a scalar) has none. An operator over parents of two different
 domains (two backed sources, or a backed source and a plain one) throws
 when it is made: their row numbers cannot be compared, and set operations
 across two backings are left open (section 12). A mirror moved to a view of
-another domain throws too.
+another domain throws too. The parents that count are those whose keys the
+operator keeps: the one input of a row or ordered operator, of `keys`,
+`values` and `tap`, and of a mirror, and every operand of a set operator. A
+parent that only makes the operator run again keeps no key of its own in
+the output, so its domain does not count: `filter(fn, dep)`'s `dep`, the
+node behind a reactive argument (a threshold, a window size, a column,
+`between`'s bounds), and a mirror's hidden control
+*(added 2026-12-07, before step 2's code)*.
 
 **Outward.** Every place a key leaves `data` gives the text key:
 
@@ -268,6 +275,22 @@ another domain throws too.
    early, over a backing only). This is stricter than fero's
    `data-merge-contract.7` asks of a client, where such outputs stay marked
    as depending on arrival.
+   *(Added 2026-12-07, before step 2's code.)* "Over an unordered numbered
+   node" covers every numbered node. In `data` 4, `limit` and `reverse`
+   follow arrival into the view, not their parent's order (the parent's
+   order counts only for the rows there when the view is made), so over a
+   backing they follow the text keys whether the parent is ordered or not.
+   `first()` and `last()` of an ordered view give the two ends of its
+   order. The two-argument `reduce` folds an unordered numbered parent in
+   text-key order (in `data` 4, in its parent's arrival order), and an
+   ordered one in its order, as before. The three-argument `reduce` folds
+   its first state in text-key order, then each commit's rows in the order
+   the commit gives them, which item 6 does not promise. So a fold whose
+   steps do not commute, a `sum` or `avg` of numbers that are not whole
+   (adding floats depends on order), and a `max` or `min` over values that
+   `<` does not order (NaN, or numbers and texts mixed) may give different
+   results on two servers, as on a plain source they may for the same rows
+   arriving in two orders. C4 folds commutatively and sums whole numbers.
 6. **No order.** An output that has no order (a snapshot of an unordered
    view, the rows of one commit) has no promised order over a backing, as
    over a plain source. The check below compares such outputs as sets.
@@ -409,6 +432,26 @@ planted in a scratch copy (a reviewer shows it).
   out of that comparison, since a plain source breaks ties by arrival.
   Plants: one tie broken by row number; one batch key given out by number;
   a user function given a number; `first()` by row number.
+  *How C4 compares (added 2026-12-07, before step 2's code).* Two backed
+  sources over the two numberings, A and B, and a plain source P. A against
+  B: every read, and every subscription's stream from its first state on,
+  where a value with no order is a set: a snapshot object of an unordered
+  view, the object `to()` gets, the rows of one commit (by text key), the
+  records one commit gives on an unordered view (`connect`, `records()`,
+  `tap`, `wireSink`), and the rows a DOM `list` shows for an unordered
+  view. What has an order is compared in order: an ordered view's
+  snapshot, every commit's order deltas, an ordered view's insert, remove
+  and move records in the order given (its update records, addressed by
+  position, as a set), `wireSink`'s moves and positioned adds, and a list's
+  rows for an ordered view. A against P: the state each output leaves
+  after the first state and after each take (the reads, and what a
+  consumer of each subscription holds, folded from what it was given), as
+  sets; not each commit's deltas, which differ from a plain source's in
+  C2's two ways. Left out of the plain comparison: rows that tie in an
+  ordered view (in `limit` and `reverse`, every row), `first()` and
+  `last()` of an unordered view or where the row at that end ties, and the
+  two-argument `reduce` over an unordered view (on a plain source it folds
+  in arrival order).
 - **C5. The row number is not public.** A test reads the shipped
   `types/public.d.ts` and fails if `RowNumber` appears outside the three
   backing interfaces. The four type programs stay four; `check.public.ts`
