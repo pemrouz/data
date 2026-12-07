@@ -155,8 +155,9 @@ All timed on one 4-core machine, Node 22.23, with no other heavy job running
 BACKING.md section 9, step 1. A **backed source** keeps its rows in a
 backing (on a fero server, the kernel's row store) and makes a row from its
 bytes only when the row is read. Step 1 was built on 2026-12-06, read by two
-reviewers, and fixed on 2026-12-07 (the review's F1 to F17; what changed is
-in the bullets below and in the log).
+reviewers, and fixed on 2026-12-07 (the review's F1 to F17); a recheck of
+those fixes found more, fixed the same day (G1 to G10). What changed is in
+the bullets below and in the log.
 
 - **The value form** (`seam/value.ts`). `decodeValue(buf, at, len)` reads
   fero's SHAPES section 4 (tags 1 to 10). It trusts canonical form and
@@ -203,7 +204,11 @@ in the bullets below and in the log).
   `closeBatch()` runs the attaches it deferred even if one throws, and
   throws their errors together. A settle that throws inside a commit no
   longer leaves the runtime unable to commit: the commit's lists are
-  cleared and the error goes to the caller.
+  cleared, its error is kept with the flush's others, and the flush goes on,
+  so the write queue drains in order (clause 5) and deferred attaches run.
+  At the flush's end the error is thrown as it was when it is the only one;
+  else clause 4's AggregateError holds them all. `Runtime.dropped` names the
+  first commit of the latest flush that did not complete.
 - **`backed(backing, opts?)`** (`seam/backed.ts`, from the main entry).
   `BackedSource` is a new kind of node. It binds the backing and calls
   `listen(true, null)` once. Each read goes to the backing and makes a new
@@ -212,7 +217,8 @@ in the bullets below and in the log).
   `pass()`; there is no memo. Bytes data keeps past a call are copied into
   a `Uint8Array` of its own. `versionOf` reads the backing's version (NaN
   there is `undefined`). A notice's flags, lengths and offsets are checked
-  before anything of it is kept (B3). A take's notices are merged by data's
+  before anything of it is kept (B3; an offset of -1, "no bytes" or "not
+  given", comes with length 0). A take's notices are merged by data's
   own rules for two changes to one row in one commit; every update is
   whole-row (path `[]`); bit 3 and a primitive set back to its value make no
   delta. A change record makes its row on first read, shares it with the
@@ -224,59 +230,93 @@ in the bullets below and in the log).
   (B2 to B6), or the shell's `abort()`, drops the take, closes data's batch
   and marks the source broken: from then on every read, take, view and
   sink made on it throws, naming the first fault. The runtime and other
-  sources go on. A `begin()` told from inside a data call, or while another
-  backed source's take is open on the same runtime (one take at a time on a
-  runtime), is refused and breaks the source, since the backing's reads may
-  already show the refused take. A call from inside the take's own commit
+  sources go on. Views and sinks made on it before the fault keep their
+  last state, read without throwing and are told nothing more; the shell,
+  which has the error, must treat the source and all made on it as gone
+  (no check is added to every node's read). A `begin()` told from inside a
+  data call, or while another backed source's take is open on the same
+  runtime (one take at a time on a runtime), is refused and breaks the
+  source, since the backing's reads may already show the refused take. A call from inside the take's own commit
   is refused and leaves that commit to complete. `end()` may throw clause
-  4's AggregateError after a completed commit; that does not break it.
+  4's AggregateError after a completed commit; that does not break it. An
+  operator that throws as the take's commit settles does: that commit did
+  not complete, so `end()` breaks the source, naming the error, and throws
+  it (B2). `end()` and `abort()` throw clause 4's AggregateError when a sink
+  or connect asked for during the take fails as it attaches at the take's
+  close; the take is closed all the same.
 - **Types.** `types/public.d.ts` gains `backed()`, `BackedOpts` (with
   `runtime`), `RowBacking`, `RowRead`, `Teller` and `RowNumber`, used only
   in those; the handle is a `ReadonlyData`, so no write verb type-checks on
   it, and the negatives test `backed()`'s own return type. `types/surface.ts`
   has the twin, with fixtures in `check.ts`, `check.negative.ts` and
-  `check.public.ts`. Still four programs, run under TypeScript 5.7.2 (the
+  `check.public.ts`; its `runtime` option is the kernel's `Runtime` class,
+  imported by type (that brings the kernel's cone into the first program,
+  where it type-checks), so a plain object is refused there as in the
+  shipped types. Still four programs, run under TypeScript 5.7.2 (the
   lockfile's, installed) *(checked)*.
 - **C2** (`conformance/backed.test.ts`): 200 seeds of 50 takes, a backed
   source over the reference backing against a plain `$()` given the same
   writes and versions, in three run shapes (an empty first take; a first
   take that reads again with rows; takes before data binds). After every
   take: `get` of every key, `[value]`, `each`, `rowCount`, `versionOf`, the
-  sinks' deltas as sets, three views under `conform()`, every backed read
-  new and deeply frozen, and each backed batch exactly the change between
-  the reads before and after the take, for exactly the keys its changing
-  records touched. Only BACKING.md's two differences pass: the update's
+  sinks' deltas as sets, three views under `conform()`, the plain source's
+  batches under `conformance/legality.ts`, every backed read new and deeply
+  frozen, and each backed batch exactly the change between the reads
+  before and after the take, for exactly the keys its changing records
+  touched. Only BACKING.md's two differences pass: the update's
   path, and an update of equal content sent by the backed side only, on a
   key two or more changing records touched or in a read-again take.
-- **C3** (`conformance/backed-schedule.test.ts`): SCHEDULE clauses 1 to 5
-  and 7 over a backed source (one commit a take, reads while a take is
-  told, isolated effects and end()'s AggregateError, a write from an effect
-  as the next commit, attaches inside a batch, a take and an effect);
-  clause 8 through `conform()` here and in C2.
+- **C3** (`conformance/backed-schedule.test.ts`): SCHEDULE clauses 1 to 8
+  over a backed source, each with a test (one commit a take, reads while a
+  take is told, isolated effects and end()'s AggregateError, a write from
+  an effect as the next commit, a take's origin, attaches inside a batch, a
+  take and an effect); clause 8 through `conform()` here and in C2. A take
+  carries the runtime's default origin (a backed source has no writer
+  inside data), so a sink with an origin of its own gets every take.
+  Clauses 9 and 10 are about data's own writes, and clause 11's value
+  domain is C1's and C2's.
 - **data 4 faults fixed in `SourceNode`** (each with its regression test;
   no SCHEDULE text changed: they make data obey clause 8 and delta.ts):
   a remove then an add of an `Object.is`-equal row in one batch now sends
   nothing; a same-path merge whose write made a parent (`n` in `n.y`, or a
   row that was not an object) is now a whole-row update, though its leaf
   comes back; a field write then the row before written back whole now
-  sends nothing; and a change merged to nothing (a field set, then set back
-  to undefined) keeps the row before the batch as the next change's prev.
-- **Tests:** 437, up 96 from 341 *(counted)*: value 17, C1 28, kernel and
-  runtime 7, reference backing 9, backed source by hand 25, C2 5, C3 5.
+  sends nothing; and a change merged to nothing (a flip, or a field set,
+  then set back to undefined) keeps the row before the batch as the next
+  change's prev. After the recheck (G1) such an update stays pending with
+  its path, so a later write at the same path keeps that path and a second
+  flip sends nothing again; for a row written at two or more paths the
+  source keeps the paths, and settle drops the update when every written
+  leaf reads as before (a flip at x then at y sends nothing, as in data 4).
+  Two paths merge to a whole-row update, as before.
+- **Tests:** 444, up 103 from 341 *(counted)*: value 17, C1 28, kernel and
+  runtime 10, seam (lane and wireSink) 1, reference backing 9, backed source
+  by hand 27, C2 5, C3 6.
 - **Planted mistakes**, each in a scratch copy, each turned the suite red
   *(checked)*. At the build: undefined read as null; a varint that drops
   its top byte; a memo that gives one object twice; a row read unfrozen; a
   remove that loses its row before when it merges with an update. At the
   review's fixes: each fix's old code (its regression test failed), the
   review's bit-3 phantom (C2) and read-again "no row before" (C2's
-  legality), and deferred attaches run before the take's commit (C3).
+  legality), and deferred attaches run before the take's commit (C3). At
+  the recheck's fixes: each fix's old code (its regression test failed); a
+  same-path flip sent as an update at its path (C2, through the plain
+  source's legality check, green before it); a hand test failing while its
+  take is open (now that test alone fails, where five did); the surface's
+  old structural runtime type (the new negative goes unused).
 - **Perf:** the four gates pass at the start and at the end of the review's
   fixes, no ceiling widened. At the end, three runs of each, turn about,
   against the reviewed step 1 code: m1 bare 0.825 to 1.152 µs there, 0.903
   to 1.219 here; chain 1.315 to 1.877 and 1.370 to 1.834; m2 brush 0.211 to
   0.246 ms and 0.213 to 0.309; m3 frame-16 0.500 to 0.680 µs and 0.517 to
   0.723, and in five more m3 runs, turn about, 0.476 to 0.823 and 0.499 to
-  0.689. The ranges overlap *(measured)*.
+  0.689. The ranges overlap *(measured)*. At the recheck's fixes, three
+  runs each, turn about, against the page commit before them, on a box
+  shared with another build (provisional): m1 bare 0.725 to 1.258 µs there,
+  0.728 to 0.805 here; chain 1.417 to 1.713 and 1.269 to 1.574; chain/bare
+  1.45 to 2.04 and 1.53 to 2.14; m2 brush 0.185 to 0.243 ms and 0.197 to
+  0.275; m3 frame-16 0.459 to 0.570 µs and 0.503 to 0.536. All four gates
+  passed in every run, no ceiling widened *(measured)*.
 - **What a read costs** (a probe, not in the repo, one run of 7): a decode
   of a 7-field row holding an array and an object, 538 to 581 ns; a backed
   read by key over the reference backing at 10^4 rows, 664 to 682 ns; a
@@ -310,12 +350,21 @@ in the bullets below and in the log).
   `limit` and `top` call `parent.rowAt` per row, a backing read each; `'k'
   in h` and `Object.keys(h)` on a backed handle decode every row; the main
   entry now loads three more modules (value, backing, backed).
-- A view over a view of a broken source is not refused when it is made;
-  its reads throw, as every read through the broken source does. A notice
-  with change type 3 is not refused (step 1 does not read the change type).
-- After a settle throws inside a commit, the write queue and deferred
-  attaches are left as they are; the views that settled before the throw
-  hold the change, those after it do not (nothing is rolled back).
+- Views and sinks made on a backed source before it broke keep their last
+  state and read without throwing; a view or sink made later on one of them
+  is not refused either, and reads that state (BACKING.md section 4: the
+  shell treats them all as gone). A notice with change type 3 is not
+  refused (step 1 does not read the change type).
+- After a settle throws inside a commit of a plain source, the views that
+  settled before the throw hold the change and those after it do not, and
+  that commit's effects do not run: nothing is rolled back. (A backed
+  source is broken instead.)
+- From the recheck, for later steps: `ops/reactive.ts`'s `mergePend` and
+  `between`'s own merge turn a remove and an add into an update with no
+  `Object.is` check, a possible phantom on the operator side (clause 8);
+  step 2's C4 runs every operator under `conform()`. m1's chain/bare ratio
+  leaned higher at the end of the review's fixes (1.70 to 1.82, against
+  1.54 to 1.65) within the spread; step 4 measures again.
 - The module-level `ingest()` and `lane()` take any object in the types,
   so a backed handle there type-checks and throws at run time (as an
   operator view does).
@@ -631,6 +680,17 @@ million rows read at fero's batch line or over it.
   to BACKING.md's two differences with the exact check from reads, and C3.
   Suite 437/437, the four type programs clean under TypeScript 5.7.2, the
   four perf gates green.
+- 2026-12-07 — STEP 1'S RECHECK FIXED (see "data 5" above). BACKING.md
+  first said what a broken source's old views do and when end() breaks
+  it; then, each in its own commit: a leaf flipped twice in one batch
+  sends nothing again (the update that merged to nothing keeps its path,
+  and settle drops a row whose written leaves all read as before), a
+  settle that throws no longer stops the flush (errors kept, queue in
+  order), end() breaks a backed source whose take's commit did not
+  complete, at -1 comes with length 0, C2 checks the plain source's
+  batches, C3 runs clause 6, the hand tests close a take a failed test
+  left open, and the surface's runtime option is the Runtime class. Suite
+  444/444, the four type programs clean, the four perf gates green.
 - 2026-12-07 — THE BACKING, STEP 2 (see "data 5" above): rows keyed by
   row number inside, text keys outward through the `TextKeys` edge, ties
   and orders by text key, C4 and C5. BACKING.md settled two choices first.

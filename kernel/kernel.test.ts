@@ -1043,6 +1043,62 @@ test('runtime: a settle that throws inside a commit does not break later commits
   same(mapSeen, ['update:a=30', 'update:c=60', 'update:c=70'])
 })
 
+test('runtime: a settle that throws keeps the flush going — an effect error before it is thrown with it (clause 4)', () => {
+  // P's sink writes Q (queued, clause 5) and then throws; Q's commit, the
+  // next in the flush, throws as its map settles. Before the fix the settle
+  // error left the flush at once and the effect error was lost.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { x: 0 })
+  const Q = new SourceNode<number>(rt, { y: 0 })
+  const settleErr = new Error('settle threw')
+  const effectErr = new Error('effect threw')
+  map(Q, (v) => {
+    if (v > 0) throw settleErr
+    return v
+  })
+  P.connect({ wantsOrder: false, origin: null, apply: () => {
+    Q.write('y', [], 1)
+    throw effectErr
+  } })
+  assert.throws(() => P.write('x', [], 1), (e: unknown) => {
+    assert.ok(e instanceof AggregateError, 'clause 4: one AggregateError of every error')
+    same((e as AggregateError).errors, [effectErr, settleErr])
+    assert.match((e as Error).message, /1 commit\(s\) did not complete/)
+    return true
+  })
+  same(rt.dropped?.error, settleErr)
+  // a commit that threw alone is thrown as it was
+  assert.throws(() => Q.write('y', [], 2), (e: unknown) => e === settleErr)
+})
+
+test('runtime: after a settle throws, the write queue drains in order in the same flush (clause 5)', () => {
+  // P's sink queues a write to Q and then one to R. Q's commit throws as its
+  // map settles; R's write still commits next, in this flush, before any
+  // later write. Before the fix R's write waited in the queue until an
+  // unrelated write's own commit had run.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { x: 0 })
+  const Q = new SourceNode<number>(rt, { y: 0 })
+  const R = new SourceNode<number>(rt, { z: 0 })
+  const S = new SourceNode<number>(rt, { s: 0 })
+  map(Q, (v) => {
+    if (v === 1) throw new Error('settle threw')
+    return v
+  })
+  const order: string[] = []
+  R.connect({ wantsOrder: false, origin: null, apply: (b) => order.push(`R${String((b.rows[0] as any).row)}`) })
+  S.connect({ wantsOrder: false, origin: null, apply: () => order.push('S') })
+  P.connect({ wantsOrder: false, origin: null, apply: () => {
+    Q.write('y', [], 1)
+    R.write('z', [], 1)
+  } })
+  assert.throws(() => P.write('x', [], 1), /settle threw/)
+  same(order, ['R1'])
+  same(R.get('z'), 1)
+  S.write('s', [], 1)
+  same(order, ['R1', 'S'])
+})
+
 // ── consolidation faults that data 5's check C2 found (BACKING.md C2) ────────
 
 test('batch consolidation: a remove then an add of an Object.is-equal row annihilates (no phantom update, clause 8)', () => {
@@ -1198,6 +1254,49 @@ test('batch consolidation: a change merged to nothing keeps the row before the b
   same(batches.length, 2)
   assert.strictEqual((batches[1].rows[0] as any).prev, k1)
   same((batches[1].rows[0] as any).path, ['n'])
+})
+
+test('batch consolidation: a leaf flipped twice at one path sends nothing; a later write there keeps its path and the first prev', () => {
+  // A flip A→B→A nets to nothing at its path, though the store now holds a
+  // new object. The rest of the batch merges with that update, which keeps
+  // the row before the batch as its prev and its path (delta.ts): a second
+  // flip nets to nothing again, a write at the same path keeps that path,
+  // and a write at another path is whole-row (the common prefix of two
+  // paths). A batch is nothing when every leaf it wrote reads as before.
+  const rt = new Runtime()
+  const r0 = () => ({ x: 1, y: 1 })
+  const g0 = r0()
+  const h0 = r0()
+  const src = new SourceNode<any>(rt, { k: r0(), f: r0(), g: g0, h: h0, p: { n: 5 } })
+  conform(src) // legality and replay
+  const batches: CommitBatch<any>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  rt.batch(() => {
+    for (const v of [2, 1, 2, 1]) src.write('k', ['x'], v) // x flipped twice
+    for (const v of [2, 1]) src.write('f', ['x'], v) // x flipped,
+    for (const v of [2, 1]) src.write('f', ['y'], v) // then y flipped
+    for (const v of [2, 1, 3]) src.write('g', ['x'], v) // x flipped, then a change at x
+    for (const v of [2, 1]) src.write('h', ['x'], v) // x flipped,
+    src.write('h', ['y'], 2) // then a change at y
+    src.write('p', ['n', 'y'], 1) // makes n a parent where it was 5,
+    src.write('p', ['n', 'y'], undefined)
+    src.write('p', ['n'], 5) // and n is 5 again
+  })
+  same(batches.length, 1)
+  const byKey = new Map(batches[0].rows.map((d) => [d.key, d as any]))
+  same([...byKey.keys()].sort(), ['g', 'h'])
+  same(byKey.get('g').op, 'update')
+  assert.strictEqual(byKey.get('g').prev, g0)
+  same(byKey.get('g').path, ['x'])
+  same(byKey.get('g').row, { x: 3, y: 1 })
+  assert.strictEqual(byKey.get('h').prev, h0)
+  same(byKey.get('h').path, [])
+  same(byKey.get('h').row, { x: 1, y: 2 })
+  // a batch with no other change sends nothing at all
+  rt.batch(() => {
+    for (const v of [2, 1, 2, 1]) src.write('k', ['x'], v)
+  })
+  same(batches.length, 1)
 })
 
 test('batch consolidation: a field write, then the row before written back whole, sends nothing (clause 8)', () => {

@@ -7,7 +7,7 @@
 // children; scopes hold nodes. Delivery is deterministic.
 
              
-                                                               
+                                                                            
                              
 import { Store } from './store.js'
 import { Scope, currentScope } from './scope.js'
@@ -370,6 +370,30 @@ export function diffOrder(pre                   , post                   )      
 // immediately (read-your-writes); consolidated deltas accumulate per commit;
 // no-op writes are dropped centrally at the single chokepoint.
 
+// A pending update that may net to nothing at settle, with every path the
+// batch wrote in its row since the row's first change (see SourceNode.merged).
+                     
+                   
+                        
+ 
+
+// Add a written path to a Merged list. A write at `path` replaces all below
+// it, so a path written before at or below it says nothing more about the row
+// and leaves the list (its parents may have been made and then replaced by
+// the row before's own value: the row is back, though that path's
+// containers were not kept).
+function addPath(paths        , path      )       {
+  let j = 0
+  for (let i = 0; i < paths.length; i++) {
+    const q = paths[i]
+    let under = q.length >= path.length
+    for (let k = 0; under && k < path.length; k++) under = q[k] === path[k]
+    if (!under) paths[j++] = q
+  }
+  paths.length = j
+  paths.push(path)
+}
+
 export class SourceNode    extends DataNode    {
                          
                            // array-born (has an order channel)
@@ -382,19 +406,22 @@ export class SourceNode    extends DataNode    {
                                 
                                            
                                         
-  // Rows whose changes in this batch merged to nothing while the store still
-  // holds a new object equal to the row before at the deep-write layer (a
-  // field set and then set back to undefined): key → the row before the
-  // batch, so a later change in the same batch keeps it as its prev (delta.ts:
-  // the first prev). Null when empty; dropped at settle.
-                                         
+  // Rows whose pending update in this batch may have merged to nothing: key →
+  // that update and every path the batch wrote in the row since its first
+  // change. A same-path write whose leaf came back (a flip A→B→A, a field
+  // set and then set back to undefined) or a write at a second path makes
+  // one. The update stays pending, so a later change of the row merges with
+  // it (delta.ts: the first prev; the same path keeps its path); settle drops
+  // it when every written leaf still reads as in its prev (clause 8). Null
+  // when empty; dropped at settle.
+                                               
                            // runtime dirty-list membership flag
 
   constructor(runtime         , value                         , name = 'source') {
     super(runtime, 'source', name, [])
     this.pending = new Map()
     this.preBatchOrder = null
-    this.annulled = null
+    this.merged = null
     this.inDirty = false
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
@@ -693,14 +720,9 @@ export class SourceNode    extends DataNode    {
 
           applyRemove(key        )       {
     if (this.ordered && this.order === null) this.ensureOrder() // before the pending annihilation below
-    let prev = this.store.del(key)     
+    const prev = this.store.del(key)     
     const prior = this.pending.get(key)
     if (prior === undefined) {
-      const an = this.annulled
-      if (an !== null && an.has(key)) {
-        prev = an.get(key)      // the first prev (see annulled)
-        an.delete(key)
-      }
       this.pending.set(key, { op: 'remove', key, prev })
     } else if (prior.op === 'add') {
       this.pending.delete(key) // add + remove annihilate
@@ -719,19 +741,6 @@ export class SourceNode    extends DataNode    {
           recordUpdate(key        , row   , prev   , path      , deleted          )       {
     const prior = this.pending.get(key)
     if (prior === undefined) {
-      const an = this.annulled
-      if (an !== null && an.has(key)) {
-        // an earlier change of this row in the batch merged to nothing: the
-        // update's prev is the row before the batch, not the store's copy
-        const first = an.get(key)     
-        if (Object.is(first, row)) return // and this write puts that row back: still nothing
-        an.delete(key)
-        // whole-row (path []): the merged batch changed this row at two
-        // paths, and the store's copy may differ from the first prev outside
-        // this write's path (a field holding undefined, where it had none)
-        this.pending.set(key, { op: 'update', key, row, prev: first, path: [] })
-        return
-      }
       this.pending.set(
         key,
         deleted === true
@@ -741,49 +750,79 @@ export class SourceNode    extends DataNode    {
     } else if (prior.op === 'add') {
       this.pending.set(key, { op: 'add', key, row })
     } else if (prior.op === 'update') {
-      const samePath =
-        prior.path.length === path.length && prior.path.every((p, i) => p === path[i])
-      if (samePath && Object.is(leafAt(prior.prev, path), leafAt(row, path))) {
-        if (keptAlong(prior.prev, path)) {
-          // The batch's net effect at this leaf is zero (e.g. a flip A→B→A, or
-          // set-then-delete of a field the row never owned): annihilate —
-          // emitting it would be a phantom update (clause 8). Same-path merges
-          // structurally share every other field with prev, so a leaf-equal
-          // merge means the whole row is content-identical. (Clause 10 corner:
-          // an explicit-undefined leaf deleted in the same batch that set it
-          // annihilates too — at the deep-write layer leaf-absent ≡
-          // leaf-undefined, the documented value-domain equivalence.) The
-          // store keeps the new row; a later change of the row in this batch
-          // takes the row before the batch as its prev (annulled).
-          this.pending.delete(key)
-          if (!Object.is(row, prior.prev)) (this.annulled ??= new Map()).set(key, prior.prev)
-          return
-        }
-        // The leaf came back, but a write on the way made a parent: the row,
-        // or an object along the path, was missing or not a plain object or
-        // array in the row before (5, a text, null, bytes), and pathCopy made
-        // a new one. The row changed though the leaf did not, so it is a
-        // whole-row update (path []: at the path the leaf reads the same).
-        this.pending.set(key, { op: 'update', key, row, prev: prior.prev, path: [] })
-        return
-      }
-      // Diverged paths whose last write put back the row before itself (a
-      // whole-row write of the prev, Object.is): the batch's net effect is
-      // zero, and an update whose row is its prev is a phantom (clause 8).
-      if (!samePath && Object.is(prior.prev, row)) {
+      // The last write put back the row before the batch itself (a whole-row
+      // write of the prev, Object.is): the batch's net effect is zero, and an
+      // update whose row is its prev is a phantom (clause 8).
+      if (Object.is(prior.prev, row)) {
         this.pending.delete(key)
         return
+      }
+      const samePath =
+        prior.path.length === path.length && prior.path.every((p, i) => p === path[i])
+      // Diverged paths: every path written may have its leaf back by settle.
+      let back = !samePath
+      let whole = !samePath
+      if (samePath && Object.is(leafAt(prior.prev, path), leafAt(row, path))) {
+        // The batch's net effect at this leaf is zero (e.g. a flip A→B→A, or
+        // set-then-delete of a field the row never owned). Same-path merges
+        // structurally share every other field with prev, so a leaf-equal
+        // merge means the whole row is content-identical. (Clause 10 corner:
+        // an explicit-undefined leaf deleted in the same batch that set it
+        // nets to zero too — at the deep-write layer leaf-absent ≡
+        // leaf-undefined, the documented value-domain equivalence.) The
+        // update stays pending with the row before the batch as its prev and
+        // this path, so a later change of the row merges with it; settle
+        // drops it if it still nets to zero (see merged).
+        back = true
+        // Unless a write on the way made a parent: the row, or an object
+        // along the path, was missing or not a plain object or array in the
+        // row before (5, a text, null, bytes), and pathCopy made a new one.
+        // The row changed though the leaf did not, so it is a whole-row
+        // update (path []: at the path the leaf reads the same), and settle
+        // keeps it (keptAlong) unless a later write above the path puts the
+        // row before's own value back.
+        if (!keptAlong(prior.prev, path)) whole = true
       }
       // Merged shape: same path keeps the path (and the LAST op's deletion
       // marker — set-then-delete stays a delete, delete-then-set a write);
       // diverged paths collapse to a whole-row update, where the flag is
       // meaningless (the full row already carries the truth).
-      this.pending.set(
-        key,
-        samePath && deleted === true
+      const u                 =
+        !whole && deleted === true
           ? { op: 'update', key, row, prev: prior.prev, path, deleted: true }
-          : { op: 'update', key, row, prev: prior.prev, path: samePath ? path : [] },
-      )
+          : { op: 'update', key, row, prev: prior.prev, path: whole ? [] : path }
+      this.pending.set(key, u)
+      // Keep the paths written for settle's net-zero check: extend the list
+      // that belongs to the prior update, or start one from its path.
+      const m = this.merged === null ? undefined : this.merged.get(key)
+      if (m !== undefined && m.u === prior) {
+        m.u = u
+        addPath(m.paths, path)
+      } else if (back) {
+        const paths = [prior.path]
+        addPath(paths, path)
+        ;(this.merged ??= new Map()).set(key, { u, paths })
+      }
+    }
+  }
+
+  // Settle's net-zero check (clause 8 over a merged update): drop each
+  // pending update kept in `merged` whose every written leaf reads as in its
+  // prev, with every container along the way kept (see keptAlong). A list
+  // that belongs to an update since replaced (a remove, a remove and an add,
+  // a whole-row write of the prev) is stale and skipped.
+          dropNetZero(merged                        )       {
+    for (const [key, m] of merged) {
+      const u = m.u
+      if (this.pending.get(key) !== u) continue
+      let zero = true
+      for (const p of m.paths) {
+        if (!keptAlong(u.prev, p) || !Object.is(leafAt(u.prev, p), leafAt(u.row, p))) {
+          zero = false
+          break
+        }
+      }
+      if (zero) this.pending.delete(key)
     }
   }
 
@@ -792,7 +831,11 @@ export class SourceNode    extends DataNode    {
   }
 
   settle(seq        , origin             )                        {
-    this.annulled = null
+    const merged = this.merged
+    if (merged !== null) {
+      this.merged = null
+      this.dropNetZero(merged)
+    }
     if (this.pending.size === 0 && this.preBatchOrder === null) return null
     // Fast path for the batch-of-one (single-row commits dominate real ticks).
     let rows               

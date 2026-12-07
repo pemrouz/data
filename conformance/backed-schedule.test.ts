@@ -1,6 +1,8 @@
 // conformance/backed-schedule.test.ts — C3 (BACKING.md section 10): the
 // SCHEDULE clauses 1 to 8 that a read-only source can show hold over a
-// backed source too. The backed source sits over the reference backing
+// backed source too; each has a test below. (Clauses 9 and 10 are about
+// data's own writes, coalesced or deep, which a backed source has none of;
+// clause 11's value domain is C1's and C2's, through the value form.) The backed source sits over the reference backing
 // (conformance/backing-ref.ts), wrapped so a test can run a hook between
 // two notices of a take, while the take is told.
 //
@@ -12,6 +14,10 @@
 //   isolated; their failures come out of end() as one AggregateError, after
 //   the commit is complete, and the source goes on.
 // - Clause 5: a write from an effect, to a plain source, is the next commit.
+// - Clause 6: a backed source has no writer inside data, so a take carries
+//   the runtime's default origin (as a plain write outside withOrigin does):
+//   a sink with an origin of its own gets every take; one whose origin is
+//   that default token gets none, as for plain writes.
 // - Clause 7: an attach inside a batch(), inside a take (between two
 //   notices), or inside one of the take's effects: init is settled state,
 //   then every later commit exactly once (no gap, no overlap).
@@ -219,6 +225,32 @@ test('C3 clause 5: a write from a take\'s effect to a plain source is the next c
   assert.strictEqual(takeSeq, s0 + 1)
   assert.deepStrictEqual(pSeqs, [s0 + 2])
   assert.strictEqual(runtime().seq, s0 + 2)
+  P.dispose()
+  h.dispose()
+})
+
+test('C3 clause 6: a take carries the runtime\'s default origin, so a sink with an origin of its own gets every take', () => {
+  const { ref, h } = hooked({ a: 1 })
+  const mine = Symbol('mine')
+  const origins: symbol[] = []
+  h.sink({ origin: mine, apply: (b: any) => void origins.push(b.origin) })
+  const P = $({ x: 0 })
+  const plain: symbol[] = []
+  P.sink({ apply: (b: any) => void plain.push(b.origin) })
+  P.set('x', 1) // a plain write outside withOrigin: the runtime's default origin
+  const dflt = plain[0]
+  assert.strictEqual(typeof dflt, 'symbol')
+  // a sink whose origin is that token is suppressed for takes as for plain writes
+  const suppressed: number[] = []
+  h.sink({ origin: dflt, apply: (b: any) => void suppressed.push(b.seq) })
+  for (let i = 2; i <= 4; i++) {
+    ref.set('a', i)
+    ref.take()
+  }
+  assert.strictEqual(origins.length, 3) // every take
+  for (const o of origins) assert.strictEqual(o, dflt)
+  assert.notStrictEqual(origins[0], mine)
+  assert.deepStrictEqual(suppressed, [])
   P.dispose()
   h.dispose()
 })

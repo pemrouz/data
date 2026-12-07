@@ -661,6 +661,28 @@ test('lane(): fero Rec shapes apply verbatim — numeric types, path keys, at-ke
   same(src.snapshot().get('b'), { n: 9 }) // LWW: redelivered add overwrote as update
 })
 
+test('lane() and wireSink: a field flipped twice in one lane call sends nothing (clause 8)', () => {
+  // x goes 1 → 2 → 1 → 2 → 1 in one frame-run: nothing changed, so no sink
+  // and no replica is told anything. A change at the same path after the
+  // flips rides the wire at its path, with the row before the batch's leaf.
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, { k: { x: 1, y: 1 } })
+  conform(src)
+  const batches = captureBatches(src)
+  const wire: any[] = []
+  wireSink(src, (wb) => wire.push(wb), { initial: false })
+  const apply = lane(src)
+  const flip = [2, 1, 2, 1].map((v) => ({ type: HOT.update, key: ['k', 'x'], value: v }))
+  same(apply(flip), { applied: 4, rejected: 0 })
+  same(batches.length, 0)
+  same(wire.length, 0)
+  same(src.snapshot().get('k'), { x: 1, y: 1 })
+  apply([...flip, { type: HOT.update, key: ['k', 'x'], value: 3 }])
+  same(batches.length, 1)
+  same(wire.length, 1)
+  same(wire[0].records, [{ t: 'update', k: 'k', v: 3, prev: 1, path: ['x'] }])
+})
+
 test('lane(): getter-backed lazy records — value read EXACTLY once, installed by reference', () => {
   const rt = new Runtime()
   const src = new SourceNode<any>(rt, {})

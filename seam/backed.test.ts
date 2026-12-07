@@ -3,7 +3,7 @@
 // takes for the broken promises. The seeded check against a plain source
 // (C2) is conformance/backed.test.ts.
 
-import { test } from 'node:test'
+import { test, afterEach } from 'node:test'
 import assert from 'node:assert'
 import { backed, $, value, node, versionOf, batch, ingest, lane, HOT, handleFor, Runtime, runtime } from '../api/index.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
@@ -32,6 +32,23 @@ function record(h: any): { batches: Delta[][]; raw: any[] } {
   })
   return { batches, raw }
 }
+
+// A test that fails, or forgets, between a take's begin and its end leaves
+// that take open on the module's runtime, and every later test in this file
+// would fail on it. Close it after each test (abort), and fail a test that
+// left one open; a test that failed already keeps its own error.
+afterEach(() => {
+  const rt = runtime()
+  const owner = rt.spanOwner as BackedSource | null
+  if (owner === null && !rt.midBatch) return
+  try {
+    if (owner !== null) owner.takeAbort('the test ended with its take open')
+    else rt.closeBatch()
+  } catch {
+    // an attach deferred into the take failed: the batch is closed all the same
+  }
+  throw new Error(`the test left ${owner === null ? 'a batch' : `a take on ${JSON.stringify(owner.opName)}`} open; it was closed`)
+})
 
 // A backing bound to data, listening, with rows already taken.
 function setup(rows: Record<string, unknown> = {}): { b: RefBacking; h: any } {
@@ -720,6 +737,19 @@ test('backed: a broken promise throws, names it, breaks the source, and leaves t
       t.begin(bytes)
       t.begin(bytes)
     }],
+    // -1 says "no bytes" (at) or "not given" (pat) only with length 0
+    [/broke B3.*row is at \[-1, \+3\).*or at -1 with length 0/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(2 | BEFORE | OUT, num.a, 1, -1, 3, at.a[0], at.a[1]) // the record took a out
+    }],
+    [/broke B3.*row is at \[-1, \+3\).*or at -1 with length 0/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(BEFORE | SAME, num.a, 1, -1, 3, at.a[0], at.a[1]) // the record left a as it was
+    }],
+    [/broke B3.*row before is at \[-1, \+3\).*or at -1 with length 0/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], -1, 3)
+    }],
     // a good notice, then a refused one: the take is dropped whole
     [/broke B3/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
@@ -837,6 +867,85 @@ test('backed: two backed sources on one runtime: a begin while the other\'s take
   A.t.notice(0 | BEFORE, A.num.a, 2, A.at.b[0], A.at.b[1], A.at.a[0], A.at.a[1])
   A.t.end()
   assert.deepStrictEqual(seenA.batches[1], [{ op: 'update', key: 'a', row: 2, prev: { v: 1 }, path: [] }])
+})
+
+test('backed: an operator that throws as a take\'s commit settles breaks the source, naming it, and end() throws it (B2)', () => {
+  // The commit does not complete: the views after the one that threw lose
+  // the take for good, so the source cannot be kept right. Before the fix
+  // end() threw the error and the source went on, silently wrong.
+  const { b, h } = setup({ a: { v: 1 }, c: { v: 3 } })
+  const mapErr = new Error('the map threw')
+  h.map((r: any) => {
+    if (r.v === 2) throw mapErr
+    return r.v * 10
+  })
+  const f = h.filter((r: any) => r.v > 0)
+  const seen = record(f)
+  b.write('a', ['v'], 2)
+  b.set('d', { v: 4 })
+  assert.throws(() => b.take(), (e: unknown) => e === mapErr) // thrown as it was: the only error
+  assert.strictEqual(h[node].broken, true)
+  const named = (e: Error): boolean => /is broken, since: the take's commit did not complete.*the map threw/.test(e.message)
+  assert.throws(() => h.a[value], named)
+  assert.throws(() => h.rowCount(), named)
+  assert.throws(() => h.filter(() => true), named)
+  assert.throws(() => h.sink({ apply: () => {} }), named)
+  b.write('d', ['v'], 5)
+  assert.throws(() => b.take(), named) // the next take
+  // a view made before the fault keeps its last state, told nothing more (section 4)
+  assert.deepStrictEqual(seen.batches, [])
+  assert.deepStrictEqual(f[value], { a: { v: 1 }, c: { v: 3 } })
+  // the runtime goes on
+  assert.strictEqual(runtime().spanOwner, null)
+  const p = $({ x: 1 }) as any
+  const plain = record(p)
+  p.set('x', 2)
+  assert.strictEqual(plain.batches.length, 1)
+})
+
+test('backed: end() and abort() throw clause 4\'s AggregateError when an attach asked for during the take fails; the take is closed (B2)', () => {
+  const closed = (): void => {
+    assert.strictEqual(runtime().spanOwner, null)
+    assert.strictEqual(runtime().midBatch, false)
+    const p = $({ x: 1 }) as any
+    const plain = record(p)
+    p.set('x', 2) // commits at once: data's batch is closed
+    assert.strictEqual(plain.batches.length, 1)
+  }
+  const initThrew = (): { init(): void; apply(): void } => ({
+    init: () => {
+      throw new Error('the init threw')
+    },
+    apply: () => {},
+  })
+  // end(), in a take that commits: the commit completes, the source is not broken
+  const one = handTold({ a: { v: 1 } })
+  const seen = record(one.h)
+  one.t.begin(one.bytes)
+  one.t.notice(1 | BEFORE, one.num.a, 1, one.at.a[0], one.at.a[1], 0, 0)
+  one.h.sink(initThrew()) // waits for the take's commit (clause 7)
+  assert.throws(() => one.t.end(), (e: unknown) => e instanceof AggregateError && /the init threw/.test(String((e as AggregateError).errors[0])))
+  assert.deepStrictEqual(seen.batches, [[{ op: 'add', key: 'a', row: { v: 1 } }]])
+  assert.strictEqual(one.h[node].broken, false)
+  closed()
+  // end(), in a take that commits nothing: the attach runs as the batch closes
+  const two = handTold({ a: 1 })
+  two.t.begin(two.bytes)
+  two.h.sink(initThrew())
+  assert.throws(() => two.t.end(), (e: unknown) => e instanceof AggregateError && /attach\(es\) failed when the batch closed/.test((e as Error).message))
+  assert.strictEqual(two.h[node].broken, false)
+  closed()
+  // abort(): the source is broken first, so the attach it closes fails on that
+  const three = handTold({ a: { v: 1 } })
+  three.t.begin(three.bytes)
+  three.t.notice(1 | BEFORE, three.num.a, 1, three.at.a[0], three.at.a[1], 0, 0)
+  three.h.sink({ apply: () => {} })
+  assert.throws(
+    () => three.t.abort('the kernel take failed'),
+    (e: unknown) => e instanceof AggregateError && /is broken, since: the shell aborted a take.*the kernel take failed/.test(String((e as AggregateError).errors[0])),
+  )
+  assert.strictEqual(three.h[node].broken, true)
+  closed()
 })
 
 test('backed: end() may throw clause 4\'s AggregateError after a completed commit; the source is not broken', () => {
