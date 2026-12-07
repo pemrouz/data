@@ -1873,6 +1873,66 @@ test('the cascade cap drops what its dropped writes left: no birth waits for the
   }
 })
 
+test('the cascade cap keeps the errors its flush collected before it: a view stopped and a row left out are thrown with the cap\'s error, in one AggregateError (clauses 4 and 5)', () => {
+  // In one flush that ends at the cap, a sort whose comparator throws is
+  // stopped and a filter that throws on a row leaves it out (clause 4).
+  // Before the fix the cap threw its own error alone: both were lost, and
+  // the sort stopped with nothing to say so.
+  const rt = new Runtime()
+  const c = $({ z: 0 }, { runtime: rt })
+  const s = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
+  let bad = false
+  const cmpErr = new Error('the comparator threw')
+  const predErr = new Error('the predicate threw')
+  const sorted = s.az((x: any, y: any) => {
+    if (bad) throw cmpErr
+    return x.n - y.n
+  })
+  const filt = s.filter((r: any) => {
+    if (bad && r.n === 9) throw predErr
+    return true
+  })
+  let stop = false
+  let i = 0
+  c.sink({
+    apply() {
+      if (stop) return
+      i++
+      if (i === 1) {
+        bad = true
+        s.set('a', { n: 9 }) // queued: the sort is stopped, the filter leaves a out
+      }
+      c.set('z', i) // and so on, past the cap
+    },
+  })
+  assert.throws(
+    () => c.set('z', -1),
+    (e: any) => {
+      assert.ok(e instanceof AggregateError)
+      assert.strictEqual(e.errors.length, 3)
+      assert.strictEqual(e.errors[0].cause, cmpErr)
+      assert.match(e.errors[0].message, /az view threw during a commit and is stopped/)
+      assert.strictEqual(e.errors[1].cause, predErr)
+      assert.match(e.errors[1].message, /filter threw on row "a"/)
+      assert.match(e.errors[2].message, /^data: re-entrant write cascade exceeded 1000 commits and queued writes, counted together — cycle\?$/)
+      assert.match(e.message, /^data: re-entrant write cascade exceeded 1000 commits .* \(with 2 error\(s\) before it in the flush\)$/)
+      return true
+    },
+  )
+  stop = true
+  assert.strictEqual(sorted[node].disposed, true)
+  assert.deepStrictEqual(filt[value], { b: { n: 2 } })
+  // with no error before it, the cap's error is thrown alone, as before
+  let j = 0
+  const c2 = $({ z: 0 }, { runtime: rt })
+  c2.sink({ apply: () => void (j < 2000 && c2.set('z', ++j)) })
+  assert.throws(
+    () => c2.set('z', -1),
+    (e: any) => !(e instanceof AggregateError) && /^data: re-entrant write cascade exceeded 1000 commits/.test(e.message),
+  )
+  assert.strictEqual(c2.z[value], 500) // it counts each commit and each queued write run
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)
