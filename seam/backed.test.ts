@@ -1518,6 +1518,68 @@ test('backed: an operator that throws as a take\'s commit settles breaks the sou
   assert.strictEqual(plain.batches.length, 1)
 })
 
+test('backed: a sink asked for inside a take whose commit is dropped is refused, naming the fault; end() throws both errors (section 4, B2)', () => {
+  // The fault is recorded as the commit is dropped, before the take's
+  // deferred attaches run. Before the fix the sink attached first, its
+  // first state read from a backing that showed the dropped take (z),
+  // which no view was ever given, and the source broke just after.
+  const ref = new RefBacking({ rows: { a: { n: 1 } } })
+  let hook: (() => void) | null = null
+  const wrapped: RowBacking = {
+    bind: (t: Teller) =>
+      ref.bind({
+        begin: (bytes) => t.begin(bytes),
+        notice: (...a) => {
+          t.notice(...a)
+          const f = hook
+          hook = null
+          f?.()
+        },
+        again: (...a) => t.again(...a),
+        end: () => t.end(),
+        abort: (r) => t.abort(r),
+      }),
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  const h = backed(wrapped)
+  const mapErr = new Error('the map threw')
+  h.map((r: any) => {
+    if (r.n === 99) throw mapErr
+    return r.n
+  })
+  switched(ref)
+  const inits: unknown[] = []
+  let applied = 0
+  const recs: unknown[] = []
+  hook = () => {
+    h.sink({ init: (m: Map<string, unknown>) => inits.push([...m]), apply: () => applied++ })
+    h.connect(recs) // waits for the commit too
+  }
+  ref.set('z', { n: 99 })
+  const named = /is broken, since: the take's commit did not complete.*the map threw/
+  assert.throws(
+    () => ref.take(),
+    (e: unknown) => {
+      if (!(e instanceof AggregateError)) return false
+      const [first, ...rest] = e.errors
+      return first === mapErr && rest.length === 2 && rest.every((x) => named.test((x as Error).message))
+    },
+  )
+  assert.strictEqual(hook, null) // the hook ran, inside the take
+  assert.deepStrictEqual(inits, []) // never attached: no first state with z
+  assert.deepStrictEqual(recs, [])
+  assert.strictEqual(applied, 0)
+  assert.strictEqual(h[node].broken, true)
+  assert.throws(() => h.sink({ apply: () => {} }), named) // as one asked for after
+  assert.strictEqual(runtime().spanOwner, null)
+})
+
 test('backed: end() and abort() throw clause 4\'s AggregateError when an attach asked for during the take fails; the take is closed (B2)', () => {
   const closed = (): void => {
     assert.strictEqual(runtime().spanOwner, null)

@@ -195,12 +195,15 @@ export class Runtime {
 
   // A write-free span commits nothing, so the attaches it deferred run here,
   // against the unchanged state. Each runs even if one before it threw; the
-  // errors come back together (clause 4), as from a commit.
-  closeBatch(): void {
+  // errors come back together (clause 4), as from a commit. `onDrop` is
+  // told of each commit of the flush that does not complete (its seq and
+  // error) as it is dropped, before the attaches deferred into it run: a
+  // backed source records its fault there, so they are refused.
+  closeBatch(onDrop: ((seq: number, error: unknown) => void) | null = null): void {
     if (this.batchDepth !== 1) throw new Error('data: closeBatch() without its openBatch(), or with a batch() still open')
     this.batchDepth = 0
     this.span = null
-    if (this.dirty.length > 0) this.flush()
+    if (this.dirty.length > 0) this.flush(onDrop)
     if (this.attaches !== null) {
       const errors: unknown[] = []
       this.drainAttaches(errors)
@@ -228,7 +231,7 @@ export class Runtime {
     return this.drop
   }
 
-  private flush(): void {
+  private flush(onDrop: ((seq: number, error: unknown) => void) | null = null): void {
     this.flushing = true
     this.drop = null
     const errors: unknown[] = []
@@ -263,6 +266,7 @@ export class Runtime {
           this.dropCommit()
           errors.push(e)
           if (drops++ === 0) this.drop = { seq: this.seq, error: e }
+          if (onDrop !== null) onDrop(this.seq, e)
         }
       }
       // A write-free queued batch can leave deferred attaches with nothing

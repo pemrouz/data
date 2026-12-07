@@ -650,22 +650,30 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     }
     take.ending = true
     const rt = this.runtime
-    const seq = rt.seq + 1 // the take's commit, when it makes one
+    this.commitSeq = rt.seq + 1 // the take's commit, when it makes one
     try {
       if (dirty) rt.written(this as any) // the runtime's dirty list takes any node with inDirty + settle
-      rt.closeBatch() // the commit runs here: operators and sinks read the change records
-    } catch (e) {
-      const d = rt.dropped
-      if (dirty && d !== null && d.seq === seq) {
-        const why = d.error instanceof Error ? d.error.message : String(d.error)
-        this.fail(new Error(`data: the take's commit did not complete, an operator threw as it settled (BACKING.md B2): ${why}`, { cause: d.error }))
-      }
-      throw e
+      // the commit runs here: operators and sinks read the change records;
+      // if it is dropped, the fault is recorded at once (commitDropped)
+      rt.closeBatch(dirty ? this.commitDropped : null)
     } finally {
       take.open = false
       this.take = null
       this.changes.clear()
     }
+  }
+
+  // The take's commit did not complete: an operator threw as it settled, so
+  // the views after it lost the take for good. The source breaks as the
+  // runtime drops the commit, before the attaches deferred into the take
+  // run: a sink asked for inside the take is refused, naming this fault,
+  // like one asked for after (section 4). end() then throws the commit's
+  // error (with the refusals, clause 4's AggregateError).
+  private commitSeq = 0
+  private readonly commitDropped = (seq: number, error: unknown): void => {
+    if (seq !== this.commitSeq) return // a later commit of the flush (a queued write)
+    const why = error instanceof Error ? error.message : String(error)
+    this.fail(new Error(`data: the take's commit did not complete, an operator threw as it settled (BACKING.md B2): ${why}`, { cause: error }))
   }
 
   // The shell could not finish the take (B2): drop it, close data's batch,
