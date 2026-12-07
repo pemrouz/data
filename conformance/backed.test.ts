@@ -611,20 +611,32 @@ test('C2 by hand: a change record\'s row read after end() throws; a public sink 
   // read and dead once their take ends. A public sink goes through the
   // node's translator (BACKING.md section 5, item 1), which makes the rows
   // as it passes them out: they stay readable, and frozen, after the take.
-  const b = new RefBacking({ rows: { a: { v: 1 } } })
+  const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 5, w: [1] } } })
   const B = backed(b)
   b.take()
   const inner: any[] = []
   B[node].connect({ wantsOrder: false, origin: null, apply: (bt: any) => inner.push(...bt.rows) })
   const kept: any[] = []
   B.sink({ apply: (bt: any) => kept.push(...bt.rows) })
+  // one take with an update, an add and a remove; nothing reads a row or a
+  // row before while the commit runs but the consumers
   b.write('a', ['v'], 2)
+  b.set('c', { v: 3, w: [2] })
+  b.remove('b')
   b.take()
-  assert.strictEqual(inner.length, 1)
-  assert.throws(() => inner[0].row, /after its take ended/)
-  assert.throws(() => inner[0].prev, /after its take ended/)
-  assert.deepStrictEqual(kept, [{ op: 'update', key: 'a', row: { v: 2 }, prev: { v: 1 }, path: [] }])
-  assert.ok(Object.isFrozen(kept[0].row) && Object.isFrozen(kept[0].prev))
+  assert.strictEqual(inner.length, 3)
+  for (const d of inner) {
+    if (d.op !== 'remove') assert.throws(() => d.row, /after its take ended/)
+    if (d.op !== 'add') assert.throws(() => d.prev, /after its take ended/)
+  }
+  // read after the take: equal to the change, readable, and frozen deep
+  const byKey = Object.fromEntries(kept.map((d) => [d.key, d]))
+  assert.deepStrictEqual(byKey, {
+    a: { op: 'update', key: 'a', row: { v: 2 }, prev: { v: 1 }, path: [] },
+    c: { op: 'add', key: 'c', row: { v: 3, w: [2] } },
+    b: { op: 'remove', key: 'b', prev: { v: 5, w: [1] } },
+  })
+  for (const v of [byKey.a.row, byKey.a.prev, byKey.c.row, byKey.b.prev]) assert.ok(deeplyFrozen(v), JSON.stringify(v))
   B.dispose()
 })
 
