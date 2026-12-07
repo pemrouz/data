@@ -3196,6 +3196,33 @@ test('views cut off below a disposed source keep their last state when the sourc
   same(read(), was)
 })
 
+// A view asked for twice with the same arguments is made once (the dedup
+// cache), and one disposed since is made again. One cut off since (held)
+// was handed back: asked for over a cut view with a reactive argument that
+// moved, it gave the rows of its argument before the cut.
+test('a view asked for again over a cut-off view is made again, not handed back from before the cut: it takes its arguments as they are now', () => {
+  const rt = new Runtime()
+  const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
+  const C = $({ t: 6 }, { runtime: rt })
+  const X = S.filter(() => true)
+  const V = X.filter(() => true)
+  const G1 = V.gt('n', C.get('t'))
+  const Z1 = V.za('n', 1)
+  same(V.gt('n', C.get('t'))[node], G1[node], 'made once while it is live')
+  same(Object.keys(G1[value]), ['c'])
+  X.dispose()
+  same([V[node].held, G1[node].held, Z1[node].held], [true, true, true])
+  C.set('t', 0)
+  const G2 = V.gt('n', C.get('t'))
+  const Z2 = V.za('n', 1)
+  same(G2[node] === G1[node], false, 'a cut-off view is not handed back')
+  same(Z2[node] === Z1[node], false)
+  same(Object.keys(G2[value]), ['a', 'b', 'c'], 'its argument as it is now, over the cut view\'s rows')
+  same(Object.keys(G1[value]), ['c'], 'the one cut off keeps its last state')
+  same(Z2[value], Z1[value])
+  same(G2[node].held, true)
+})
+
 // A view made over a cut-off view after the cut is cut off as it is made. A
 // reactive one linked itself after that, as its constructor returned: it
 // became its hidden param source's child and subscribed to its argument. At
