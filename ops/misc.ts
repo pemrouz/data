@@ -664,20 +664,21 @@ export function tapHasParam(fn: any): boolean {
 //   genuinely parameterless fn → called ONCE per batch, no allocation
 //     (and once at construction, matching v2 TapBareValue's XU0).
 export class TapNode<T> extends DataNode<T> {
-  declare edgeSub: SubscriptionHandle | null // records on a numbered view: its TextKeys edge's
+  declare recSub: SubscriptionHandle | null // records on a numbered view: through its translator
 
   constructor(runtime: Runtime, parent: DataNode<T>, fn: (change?: any) => void) {
     super(runtime, 'operator', 'tap', [parent])
-    this.edgeSub = null
+    this.recSub = null
     if (typeof fn !== 'function') throw new Error('data: tap(fn) requires a function')
     if (tapHasParam(fn)) {
       // V2RecordSink's constructor emits the initial whole-value update
       // record ({type:'update', key:[], value: snapshot}) exactly like v2.
-      // A numbered view's records ride its TextKeys edge (text keys).
+      // A numbered view's records come through its translator (text keys);
+      // either way the sink is on this node, so it runs at its place.
       if (this.domain === null) this.connect(new V2RecordSink<T>(this, (r) => fn(r)))
       else {
         const e = outward<T>(this)
-        this.edgeSub = e.connect(new V2RecordSink<T>(e, (r) => fn(r)))
+        this.recSub = e.connect(new V2RecordSink<T>(e, (r) => fn(r)))
       }
     } else {
       fn() // v2 TapBareValue fired on the construction XU0
@@ -699,7 +700,7 @@ export class TapNode<T> extends DataNode<T> {
 
   dispose(): void {
     super.dispose()
-    if (this.edgeSub !== null) this.edgeSub.dispose()
+    if (this.recSub !== null) this.recSub.dispose()
   }
 }
 

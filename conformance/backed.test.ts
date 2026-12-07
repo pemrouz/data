@@ -608,9 +608,9 @@ test('C2 by hand: a read after a take shows the take; a read between takes does 
 
 test('C2 by hand: a change record\'s row read after end() throws; a public sink keeps the rows made for it', () => {
   // Inside, a node's consumers get the change records themselves, made on
-  // read and dead once their take ends. A public sink attaches to the
-  // TextKeys edge (BACKING.md section 5, item 1), which makes the rows as it
-  // passes them out: they stay readable, and frozen, after the take.
+  // read and dead once their take ends. A public sink goes through the
+  // node's translator (BACKING.md section 5, item 1), which makes the rows
+  // as it passes them out: they stay readable, and frozen, after the take.
   const b = new RefBacking({ rows: { a: { v: 1 } } })
   const B = backed(b)
   b.take()

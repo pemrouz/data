@@ -214,7 +214,7 @@ test('backed: a change record makes its row once, shared by the commit\'s listen
   assert.throws(() => inner[0].rows[0].row, /read for its row after its take ended/)
   assert.throws(() => inner[0].rows[0].prev, /read for its prev after its take ended/)
   // a public consumer never meets a change record (BACKING.md section 4):
-  // the edge made the rows it passed out, with text keys, and they stay
+  // the translator made the rows it passed out, with text keys, and they stay
   assert.strictEqual(d1.key, 'a')
   assert.deepStrictEqual([d1.row, d1.prev], [{ v: 2 }, { v: 1 }])
   assert.ok(deeplyFrozen(d1.row) && deeplyFrozen(d1.prev))

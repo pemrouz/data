@@ -87,7 +87,7 @@ import { DataNode, SourceNode, reheight } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
-import { outward, release } from '../kernel/textkeys.ts'
+import { outward, type Outward } from '../kernel/textkeys.ts'
 // Benign module cycle: builders.ts imports el/text from here — both sides
 // only use the other's exports at CALL time (function declarations, hoisted).
 import { normChildren } from './builders.ts'
@@ -783,7 +783,7 @@ class ListBinding {
   declare ns: string | null // inherited element namespace for row builds
   declare anchor: any // marker before which every row element is placed
   declare view: DataNode<any> // the user's view (domLinks, liveLists)
-  declare src: DataNode<any> // what the list reads: the view, or its TextKeys edge when numbered
+  declare src: Outward<any> // what the list reads: the view, or a numbered view's TextView (text keys)
   declare rowFn: (row: any, key: RowKey) => VNode
   declare recs: Map<RowKey, RowRec>
   declare order: RowKey[] | null // mirror of the view's order channel
@@ -812,7 +812,6 @@ class ListBinding {
       snap = this.src.snapshot()
       ord = this.src.currentOrder()
     } catch (e) {
-      release(this.src)
       this.anchor.remove()
       throw e
     }
@@ -836,7 +835,6 @@ class ListBinding {
       }
       this.recs.clear()
       this.anchor.remove()
-      release(this.src)
       throw e
     }
     const b = this.boundary

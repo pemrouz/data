@@ -30,7 +30,7 @@ import { installReactive } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
-import { outward, release, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut } from '../kernel/textkeys.ts'
+import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, type Outward } from '../kernel/textkeys.ts'
 import type { RowBacking } from '../seam/backing.ts'
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
@@ -206,7 +206,7 @@ function connectPath(
   // batch's commit (clause 7 — no half-applied snapshot, no redelivery).
   return attachSettled(src.runtime, () => {
   if (opts.initial !== false) out({ type: 'update', key: [], value: clone(readAt(state)) })
-  return outward(src).connect({ // a backed source's: its TextKeys edge (text keys, rows made)
+  return outward(src).connect({ // a backed source's: through its translator (text keys, rows made)
     wantsOrder: false,
     origin: opts.origin ?? null,
     apply(batch) {
@@ -386,7 +386,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         // seed reads the snapshot, so a mid-batch attach defers the whole
         // thing to the batch's commit (clause 7 — no overlap, no gap).
         n.assertUsable() // a broken backed source throws now, not at a deferred attach
-        // A numbered view's records ride its TextKeys edge (text keys).
+        // A numbered view's records come through its translator (text keys).
         if (Array.isArray(a) && (b === undefined || (typeof b === 'object' && b !== null))) {
           return attachSettled(n.runtime, () =>
             connectOut(n, (e) => new V2RecordSink(e, (r: ChangeRecordV2) => (a as ChangeRecordV2[]).push(r), (b as V2SinkOpts) ?? {})),
@@ -501,8 +501,8 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         // attachSettled: a mid-batch sink() defers init+connect to the
         // batch's commit (clause 7 — init is the settled state, the batch's
         // own deltas are not redelivered).
-        // A numbered view's sink rides its TextKeys edge: text keys in init
-        // and in every batch, and rows made (never a backing's bytes).
+        // A numbered view's sink comes through its translator: text keys in
+        // init and in every batch, and rows made (never a backing's bytes).
         return attachSettled(n.runtime, () =>
           connectOut(n, (e) => {
             if (s.init) s.init(e.snapshot(), e.currentOrder() ?? undefined)
@@ -521,19 +521,12 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
   throw new Error(`data: makeMethod(${name}) — not a builtin`) // unreachable: gated by BUILTIN
 }
 
-// A subscription on n: on its TextKeys edge when n is numbered (n itself
-// otherwise). make builds the entry from the node it reads (its first state
-// included); if it throws, an edge made for it is dropped again.
-function connectOut<T>(n: DataNode<T>, make: (e: DataNode<T>) => EffectEntry<T>): SubscriptionHandle {
+// A subscription on n: attached to n itself, through its translator when n
+// is numbered (BACKING.md section 5 item 1). make builds the entry from
+// what it reads (its first state included, with text keys).
+function connectOut<T>(n: DataNode<T>, make: (e: Outward<T>) => EffectEntry<T>): SubscriptionHandle {
   const e = outward(n)
-  let entry: EffectEntry<T>
-  try {
-    entry = make(e)
-  } catch (err) {
-    release(e)
-    throw err
-  }
-  return e.connect(entry)
+  return e.connect(make(e))
 }
 
 // ── the proxy ────────────────────────────────────────────────────────────────

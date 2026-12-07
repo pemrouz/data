@@ -147,10 +147,15 @@ test('C3 clause 2: a read made while a take is told shows the take; no effect fi
 
 test('C3 clause 4: the take\'s effects run after its views settle, each isolated; end() throws them as one AggregateError', () => {
   const { ref, h } = hooked({ a: { v: 1 } })
+  // views made before the sinks, as an app builds its graph: a numbered one
+  // (a filter), and ones with keys of their own (a group, a sum)
   const f = h.filter((r: any) => r.v > 1)
   const len = h.length()
+  const gv = h.group((r: any) => (r.v > 1 ? 'hi' : 'lo'))
+  const sum = h.sum('v')
   conform(f[node])
   conformScalar(len[node])
+  conformScalar(sum[node])
   const order: string[] = []
   let throws = 1
   h.sink({
@@ -167,6 +172,8 @@ test('C3 clause 4: the take\'s effects run after its views settle, each isolated
     },
   })
   f.sink({ apply: () => void order.push('view') })
+  gv.sink({ apply: () => void order.push('group') })
+  sum.connect({}, () => void order.push('sum'), { initial: false })
   ref.set('a', { v: 2 })
   ref.set('b', { v: 3 })
   let caught: unknown = null
@@ -178,16 +185,19 @@ test('C3 clause 4: the take\'s effects run after its views settle, each isolated
   assert.ok(caught instanceof AggregateError, 'end() throws one AggregateError')
   assert.strictEqual((caught as AggregateError).errors.length, 1)
   assert.match(String((caught as AggregateError).errors[0]), /the first sink threw/)
-  // every other effect ran, after every view had settled
-  assert.deepStrictEqual(order, ['thrower', 'next', 'view'])
+  // every other effect ran, after every view had settled, in topological
+  // order: the source's sinks first, then its views' in the order made
+  assert.deepStrictEqual(order, ['thrower', 'next', 'view', 'group', 'sum'])
   assert.deepStrictEqual(kept, [{ rows: [['update', 'a'], ['add', 'b']], f: { a: { v: 2 }, b: { v: 3 } }, len: 2 }])
   // the commit is complete and the source goes on
   assert.strictEqual(h[node].broken, false)
   assert.deepStrictEqual(reads(h), { a: { v: 2 }, b: { v: 3 } })
   ref.remove('a')
   ref.take()
-  assert.deepStrictEqual(order.slice(3), ['thrower', 'next', 'view'])
+  assert.deepStrictEqual(order.slice(5), ['thrower', 'next', 'view', 'group', 'sum'])
   assert.deepStrictEqual(reads(f), { b: { v: 3 } })
+  sum.dispose()
+  gv.dispose()
   len.dispose()
   f.dispose()
   h.dispose()

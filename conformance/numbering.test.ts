@@ -20,7 +20,7 @@
 //   last() of an unordered view or where the end row ties, and a fold whose
 //   steps do not commute (on a plain source it folds in arrival order).
 // - Every output runs under conform() (A and B: the view itself, inside, and
-//   its TextKeys edge, outside).
+//   what its subscriptions are given, through its translator, outside).
 //
 // Every key a subscription on A or B gives out is checked to be text.
 // SEEDS runs below; each starts from its own seeded rows and writes.
@@ -482,7 +482,7 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     if (o.kind === 'scalar') conformScalar(o.h[node])
     else {
       conform(o.h[node])
-      if (name !== 'P') conform(outward(o.h[node]))
+      if (name !== 'P') conform(outward(o.h[node]) as any)
     }
     if (o.kind === 'scalar') {
       const recs: any[] = []

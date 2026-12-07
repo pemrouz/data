@@ -6,14 +6,21 @@
 // differs from server to server, so it never leaves data: every key that
 // goes out is the row's text key.
 //
-// - Subscriptions (sink, connect, records, connectPath, wireSink, a DOM list,
-//   tap's records) on a numbered node attach to its TextKeys edge: a node
-//   made for it on first use and dropped with its last consumer. The edge
-//   turns each batch's keys and order into text keys and makes the rows it
-//   passes out (a backed source's change record makes its row from the
-//   take's bytes when read; the edge reads it while the commit runs, so a
-//   consumer that keeps a delta never meets bytes the backing reused). Its
-//   first state (clause 7) is the node's, with text keys.
+// - Subscriptions (sink, connect's record forms, connectRecords,
+//   connectPath, wireSink, a DOM list, tap's records) on a numbered node
+//   attach to the node itself, as any sink on a plain node does: the same
+//   height and the same place among the node's effects, so clause 4's order
+//   of effects is the one a plain source gives (BACKING.md section 5 item
+//   1). Each goes through the node's Translator: made with its first such
+//   subscription and dropped with its last, it turns each commit's batch
+//   into text keys and made rows once, and hands the same translated batch
+//   to every subscription of the node. A backed source's change record
+//   makes its row from the take's bytes when read; the translator reads it
+//   while the commit runs, so a consumer that keeps a delta never meets
+//   bytes the backing reused. The translator is not a node: it adds nothing
+//   to the node's children and nothing to the runtime's registry.
+//   outward(n) is what a subscription reads its first state from (clause 7:
+//   the node's, with text keys) and connects through.
 // - Reads (the helpers below) turn keys into text keys as they read and make
 //   no listener. A text key coming in goes through the domain's numOfText.
 //
@@ -21,59 +28,73 @@
 // and the helpers are the plain reads: one branch per subscription or read,
 // nothing per delta.
 
-import type { CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, type EffectEntry, type RowDomain, type SubscriptionHandle } from './node.ts'
-import { runInScope } from './scope.ts'
+import type { CommitBatch, OrderDelta, RowDelta, RowKey } from '../contract/delta.ts'
+import type { DataNode, EffectEntry, RowDomain, SubscriptionHandle } from './node.ts'
+import type { Runtime } from './runtime.ts'
 
-const edges = new WeakMap<DataNode<any>, TextKeys<any>>()
+// What a subscription reads its first state from and connects through: a
+// node, or a numbered node's TextView. Every DataNode is one.
+export interface Outward<T> {
+  readonly kind: 'source' | 'operator' | 'scalar'
+  readonly opName: string
+  readonly runtime: Runtime
+  each(fn: (key: RowKey, row: T) => void): void
+  snapshot(): Map<RowKey, T>
+  currentOrder(): readonly RowKey[] | null
+  connect(entry: EffectEntry<T>): SubscriptionHandle
+}
 
-export class TextKeys<T> extends DataNode<T> {
-  declare readonly dom: RowDomain
-
-  constructor(parent: DataNode<T>) {
-    super(parent.runtime, 'operator', 'textKeys', [parent])
-    ;(this as { dom: RowDomain }).dom = parent.domain as RowDomain
-    this.domain = null // its keys are text keys
+// A numbered node as its subscriptions see it: its reads with text keys,
+// and connect() through its translator. Keeps nothing of its own.
+class TextView<T> implements Outward<T> {
+  readonly node: DataNode<T>
+  constructor(node: DataNode<T>) {
+    this.node = node
   }
-
-  // ── reads: the parent's, with text keys (midBatch-correct as the parent's) ──
-
+  get kind(): 'source' | 'operator' | 'scalar' {
+    return this.node.kind
+  }
+  get opName(): string {
+    return this.node.opName
+  }
+  get runtime(): Runtime {
+    return this.node.runtime
+  }
   each(fn: (key: RowKey, row: T) => void): void {
-    const dom = this.dom
-    this.parents[0].each((k, row) => fn(dom.textOf(k), row as T))
+    eachOut(this.node, fn)
   }
-
   snapshot(): Map<RowKey, T> {
     const m = new Map<RowKey, T>()
-    this.each((k, row) => m.set(k, row))
+    eachOut(this.node, (k, row) => m.set(k, row))
     return m
   }
-
   currentOrder(): readonly RowKey[] | null {
-    const o = this.parents[0].currentOrder()
-    return o === null ? null : textOrder(this.dom, o)
+    return orderOut(this.node)
+  }
+  connect(entry: EffectEntry<T>): SubscriptionHandle {
+    return connectTranslated(this.node, entry)
+  }
+}
+
+// One per numbered node with subscriptions: the batch of the commit in
+// flight, translated once (keyed by its seq: a node gives one batch a
+// commit) and handed to every subscription of the node.
+const translators = new WeakMap<DataNode<any>, Translator<any>>()
+
+class Translator<T> {
+  readonly node: DataNode<T>
+  readonly dom: RowDomain
+  users = 0
+  private seq = 0 // a commit's seq is 1 or more
+  private out: CommitBatch<T> | null = null
+
+  constructor(node: DataNode<T>) {
+    this.node = node
+    this.dom = node.domain as RowDomain
   }
 
-  rowCount(): number {
-    return this.parents[0].rowCount()
-  }
-
-  hasRow(key: RowKey): boolean {
-    const n = typeof key === 'string' ? this.dom.numOfText(key) : -1
-    return n !== -1 && this.parents[0].hasRow(n)
-  }
-
-  rowAt(key: RowKey): T | undefined {
-    const n = typeof key === 'string' ? this.dom.numOfText(key) : -1
-    return n === -1 ? undefined : (this.parents[0].rowAt(n) as T | undefined)
-  }
-
-  // ── the batch, with text keys and made rows ───────────────────────────────
-
-  settle(seq: number, origin: OriginToken): CommitBatch<T> | null {
-    const input = this.in0
-    if (input === null) return null
-    if (this.effects.length === 0 && this.children.length === 0) return null // idle: nothing reads it
+  translate(input: CommitBatch<T>): CommitBatch<T> {
+    if (input.seq === this.seq && this.out !== null) return this.out
     const dom = this.dom
     const rows = input.rows as readonly RowDelta<T>[]
     const out: RowDelta<T>[] = new Array(rows.length)
@@ -98,55 +119,75 @@ export class TextKeys<T> extends DataNode<T> {
         order[i] = o.from === undefined ? { op: o.op, key, index: o.index } : { op: o.op, key, index: o.index, from: o.from }
       }
     }
-    if (out.length === 0 && order === undefined) return null
-    return { seq, origin, rows: out, order, scalar: undefined }
+    const batch: CommitBatch<T> = { seq: input.seq, origin: input.origin, rows: out, order, scalar: undefined }
+    this.seq = input.seq
+    this.out = batch
+    return batch
   }
 
-  // Dropped with its last consumer: a subscription's dispose (by hand or by
-  // its scope) drops the edge once nothing listens to it.
-  connect(entry: EffectEntry<T>): SubscriptionHandle {
-    const handle = super.connect(entry)
-    const inner = handle.dispose
-    const self = this
-    handle.dispose = function () {
-      inner.call(handle)
-      self.dropIfIdle()
+  leave(): void {
+    if (--this.users > 0) return
+    this.out = null
+    if (translators.get(this.node) === this) translators.delete(this.node)
+  }
+}
+
+// A subscription on numbered node n: the entry is attached to n itself, its
+// batches translated by n's translator. Disposing it (by hand, or by the
+// scope it was made in) leaves the translator; the last to leave drops it.
+function connectTranslated<T>(n: DataNode<T>, entry: EffectEntry<T>): SubscriptionHandle {
+  let made = translators.get(n) as Translator<T> | undefined
+  if (made === undefined) {
+    made = new Translator<T>(n)
+    translators.set(n, made)
+  }
+  const tr = made
+  tr.users++
+  const wrapped: EffectEntry<T> = {
+    wantsOrder: entry.wantsOrder,
+    origin: entry.origin,
+    apply: (b) => entry.apply(tr.translate(b)),
+  }
+  let handle: SubscriptionHandle
+  try {
+    handle = n.connect(wrapped)
+  } catch (e) {
+    tr.leave()
+    throw e
+  }
+  let left = false
+  const inner = handle.dispose
+  handle.dispose = function () {
+    inner.call(handle)
+    if (!left) {
+      left = true
+      tr.leave()
     }
-    if (entry.dead === true) this.dropIfIdle() // made in a scope already ended: disposed at once
-    return handle
   }
+  // made in a scope already ended: the scope disposed it at once
+  if (wrapped.dead === true && !left) {
+    left = true
+    tr.leave()
+  }
+  return handle
+}
 
-  dropIfIdle(): void {
-    if (this.disposed || this.effects.length > 0 || this.children.length > 0) return
-    const p = this.parents[0]
-    if (edges.get(p) === this) edges.delete(p)
-    this.dispose()
-  }
+// What a subscription on n reads and connects through: n itself when its
+// keys are its own, else a TextView of it.
+export function outward<T>(n: DataNode<T>): Outward<T> {
+  return n.domain === null ? n : new TextView<T>(n)
+}
+
+// The translator of a numbered node, while it has subscriptions (for tests:
+// how many it serves).
+export function translatorOf(n: DataNode<any>): { readonly users: number } | undefined {
+  return translators.get(n)
 }
 
 function textOrder(dom: RowDomain, o: readonly RowKey[]): RowKey[] {
   const out = new Array<RowKey>(o.length)
   for (let i = 0; i < o.length; i++) out[i] = dom.textOf(o[i])
   return out
-}
-
-// The node a subscription attaches to: the node itself when its keys are
-// its own, else its TextKeys edge (made on first use, outside any scope:
-// the edge belongs to its consumers, not to the scope that happened to make
-// it). A consumer that made the edge and then failed before connecting
-// calls release().
-export function outward<T>(n: DataNode<T>): DataNode<T> {
-  if (n.domain === null) return n
-  let e = edges.get(n)
-  if (e === undefined || e.disposed) {
-    e = runInScope(null, () => new TextKeys<T>(n))
-    edges.set(n, e)
-  }
-  return e
-}
-
-export function release(n: DataNode<any>): void {
-  if (n instanceof TextKeys) n.dropIfIdle()
 }
 
 // ── reads with text keys ────────────────────────────────────────────────────

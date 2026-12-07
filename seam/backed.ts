@@ -21,9 +21,9 @@
 // by number fills); a notice that brings a row that was not there drops the
 // number's entry first, so a reused place never shows an old key. Keys
 // leave data only as text keys: reads translate as they read, and every
-// subscription attaches to the TextKeys edge (kernel/textkeys.ts). A read by
-// text key is one find(); a text key coming in to a view becomes a number
-// through numOf().
+// subscription goes through the node's translator (kernel/textkeys.ts). A
+// read by text key is one find(); a text key coming in to a view becomes a
+// number through numOf().
 //
 // Step 1 calls listen(true, null) once, at bind, and never again: data
 // always listens, to the whole row. (Step 3 makes listening exact.) So
@@ -48,10 +48,10 @@
 // bit 3 (the record left the row as it was) makes no delta.
 //
 // A change record makes its row and row before from the take's bytes the
-// first time an operator or the edge reads them, then keeps them, so every
+// first time an operator or the translator reads them, then keeps them, so every
 // listener of the commit shares one value. Reading one after the take's
 // end() throws, loudly: the backing may reuse the bytes. No public consumer
-// meets a change record: the TextKeys edge makes the rows it passes out.
+// meets a change record: the translator makes the rows it passes out.
 //
 // A broken promise (B2 to B6), or the shell's abort(), drops the take and
 // breaks the source (BACKING.md section 4): from then on every read, take,
@@ -283,8 +283,9 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
     return decodeValue(r.buf, r.at, r.len) as T
   }
 
-  // The node protocol (operators and the edge): rows by row number. One
-  // read() each, as of the last take (B1); the read fills the key cache.
+  // The node protocol (operators, and the reads a subscription's first
+  // state makes): rows by row number. One read() each, as of the last take
+  // (B1); the read fills the key cache.
   rowAt(num: RowKey): T | undefined {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof num !== 'number') return undefined

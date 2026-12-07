@@ -5,7 +5,10 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, backed, node, value, wireSink } from '../api/index.ts'
+import { installMockDom } from '../render/mock-dom.ts'
+import { $, backed, node, value, wireSink, render, list, el } from '../api/index.ts'
+import { translatorOf } from '../kernel/textkeys.ts'
+import { Scope, runInScope } from '../kernel/scope.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 
 // A backing bound to data, listening, with rows already taken.
@@ -199,51 +202,126 @@ test('numbered: a place given to another key never shows the old key', () => {
   ])
 })
 
-// ── the TextKeys edge ────────────────────────────────────────────────────────
+// ── subscriptions: on the node itself, through its translator ───────────────
 
-const edgesOf = (x: any): any[] => x[node].children.filter((c: any) => c.opName === 'textKeys')
+// Every entry the runtime's registry holds, live or not (a node made is one).
+const registrySize = (rt: any): number => rt.registry.size
 
-test('numbered: subscriptions share one TextKeys edge, made on first use and dropped with the last', () => {
+test('numbered: subscriptions attach to the node itself, through one translator made with the first and dropped with the last', () => {
   const { b, h } = setup({ a: { n: 1 } })
   const f = h.filter(() => true)
-  assert.deepStrictEqual(edgesOf(h), [])
+  const src = h[node]
+  const rt = src.runtime
+  const kids = src.children.length
+  const reg = registrySize(rt)
   // reads make no listener
   void h[value], h.snapshot(), h.first(), h.last(), h.a[value], f[value], f.a[value], f.first()[value]
   h.each(() => {})
-  assert.deepStrictEqual(edgesOf(h), [])
-  assert.deepStrictEqual(edgesOf(f), [])
-  assert.strictEqual(h[node].effects.length, 0)
+  assert.strictEqual(translatorOf(src), undefined)
+  assert.strictEqual(translatorOf(f[node]), undefined)
+  assert.strictEqual(src.effects.length, 0)
   const s1 = h.sink({ apply: () => {} })
   const s2 = h.connect([])
   const s3 = h.connect({}, () => {})
-  assert.strictEqual(edgesOf(h).length, 1)
-  const e = edgesOf(h)[0]
-  assert.strictEqual(e.effects.length, 3)
-  assert.strictEqual(e.domain, null)
+  // the three are the node's own effects, in the order made; no node is made
+  assert.strictEqual(src.effects.length, 3)
+  assert.strictEqual(translatorOf(src)?.users, 3)
+  assert.strictEqual(src.children.length, kids)
+  assert.strictEqual(registrySize(rt), reg)
   s1.dispose()
   s2.dispose()
-  assert.strictEqual(edgesOf(h).length, 1)
+  s1.dispose() // twice: leaves once
+  assert.strictEqual(translatorOf(src)?.users, 1)
   s3.dispose()
-  assert.deepStrictEqual(edgesOf(h), [], 'the last consumer took the edge with it')
-  assert.ok(e.disposed)
-  // a new subscription makes a new edge
+  assert.strictEqual(translatorOf(src), undefined, 'the last subscription took the translator with it')
+  assert.strictEqual(src.effects.length, 0)
+  // a new subscription makes a new translator
   const out: any[] = []
   const s4 = h.sink({ apply: (bt: any) => out.push(bt.rows.map((d: any) => d.key)) })
-  assert.strictEqual(edgesOf(h).length, 1)
+  assert.strictEqual(translatorOf(src)?.users, 1)
   b.write('a', ['n'], 2)
   b.take()
   assert.deepStrictEqual(out, [['a']])
   s4.dispose()
-  assert.deepStrictEqual(edgesOf(h), [])
+  assert.strictEqual(translatorOf(src), undefined)
   // a plain source never has one
   const P = $({ a: 1 }) as any
   const sp = P.sink({ apply: () => {} })
-  assert.deepStrictEqual(edgesOf(P), [])
+  assert.strictEqual(translatorOf(P[node]), undefined)
   assert.strictEqual(P[node].effects.length, 1)
   sp.dispose()
 })
 
-test('numbered: a subscription made inside a batch makes its edge at the commit, with text keys (clause 7)', () => {
+test('numbered: no subscription changes the node\'s children', () => {
+  const { b, h } = setup({ a: { n: 1 }, b: { n: 2 } }, { seed: 9 })
+  const f = h.filter(() => true)
+  const z = h.az('n')
+  const host = installMockDom().document.createElement('ul')
+  for (const v of [h, f, z]) {
+    const n = v[node]
+    const kids = n.children.map((c: any) => c.id)
+    const subs: { dispose(): void }[] = [
+      v.sink({ apply: () => {} }),
+      v.connect([]),
+      v.connect({}, () => {}),
+      v.connect({}, 'x'),
+      wireSink(v, () => {}),
+    ]
+    if (v === h) subs.push(h.a.connect([]))
+    if (v === z) render(host, list(z, (r: any, k: string) => el('li', null, k + r.n)))
+    assert.deepStrictEqual(n.children.map((c: any) => c.id), kids, `${n.opName}: a subscription made a child`)
+    b.write('a', ['n'], (n.id % 5) + 3)
+    b.take()
+    assert.deepStrictEqual(n.children.map((c: any) => c.id), kids, `${n.opName}: a commit made a child`)
+    for (const s of subs) s.dispose()
+    assert.deepStrictEqual(n.children.map((c: any) => c.id), kids)
+  }
+})
+
+test('numbered: 100,000 subscribe and dispose cycles leave the registry and the children as they were (counted)', () => {
+  const { b, h } = setup({ a: { n: 1 } })
+  const f = h.filter(() => true)
+  const rt = h[node].runtime
+  const reg = registrySize(rt)
+  const kids = [h[node].children.length, f[node].children.length]
+  for (let i = 0; i < 100_000; i++) {
+    const v = i % 2 === 0 ? h : f
+    const s = i % 3 === 0 ? v.sink({ apply: () => {} }) : i % 3 === 1 ? v.connect([]) : wireSink(v, () => {})
+    s.dispose()
+  }
+  assert.strictEqual(registrySize(rt), reg, 'the registry grew')
+  assert.deepStrictEqual([h[node].children.length, f[node].children.length], kids)
+  // and the source still goes on
+  const got: string[] = []
+  const s = f.sink({ apply: (bt: any) => got.push(...bt.rows.map((d: any) => d.key)) })
+  b.set('c', { n: 3 })
+  b.take()
+  assert.deepStrictEqual(got, ['c'])
+  s.dispose()
+})
+
+test('numbered: a subscription belongs to its own scope; another\'s end leaves it be', () => {
+  const { b, h } = setup({ a: { n: 1 } }, { seed: 2 })
+  const scope = new Scope(null)
+  const inScope: string[] = []
+  const outside: string[] = []
+  runInScope(scope, () => h.sink({ apply: (bt: any) => inScope.push(...bt.rows.map((d: any) => d.key)) }))
+  h.sink({ apply: (bt: any) => outside.push(...bt.rows.map((d: any) => d.key)) })
+  assert.strictEqual(translatorOf(h[node])?.users, 2)
+  scope.dispose()
+  assert.strictEqual(translatorOf(h[node])?.users, 1)
+  b.write('a', ['n'], 2)
+  b.take()
+  assert.deepStrictEqual([inScope, outside], [[], ['a']])
+  // a subscription made in a scope already ended is disposed at once
+  runInScope(scope, () => h.sink({ apply: () => inScope.push('late') }))
+  assert.strictEqual(translatorOf(h[node])?.users, 1)
+  b.write('a', ['n'], 3)
+  b.take()
+  assert.deepStrictEqual([inScope, outside], [[], ['a', 'a']])
+})
+
+test('numbered: a subscription made inside a batch attaches at the commit, with text keys (clause 7)', () => {
   const { b, h } = setup({ a: { n: 1 } }, { seed: 3 })
   const P = $({ x: 1 }) as any
   const inits: any[] = []
@@ -251,10 +329,11 @@ test('numbered: a subscription made inside a batch makes its edge at the commit,
   P[node].runtime.batch(() => {
     P.set('x', 2)
     h.sink({ init: (snap: Map<string, unknown>) => inits.push([...snap.keys()]), apply: (bt: any) => got.push(bt.rows.map((d: any) => d.key)) })
-    assert.deepStrictEqual(edgesOf(h), [], 'the attach waits for the commit')
+    assert.strictEqual(translatorOf(h[node]), undefined, 'the attach waits for the commit')
+    assert.strictEqual(h[node].effects.length, 0)
   })
   assert.deepStrictEqual(inits, [['a']])
-  assert.strictEqual(edgesOf(h).length, 1)
+  assert.strictEqual(translatorOf(h[node])?.users, 1)
   b.set('b', { n: 2 })
   b.take()
   assert.deepStrictEqual(got, [['b']])

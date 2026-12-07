@@ -36,7 +36,7 @@ import '../ops/quantile.ts'
 
 import { SourceNode, DataNode, attachSettled, leafAt } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
-import { outward, release } from '../kernel/textkeys.ts'
+import { outward } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { currentScope } from '../kernel/scope.ts'
 import { SCHEMA_VERSION, RESERVED } from '../contract/index.ts'
@@ -644,23 +644,18 @@ export function wireSink(
   // connect to the batch's commit (clause 7 — the snapshot batch reflects the
   // settled state and the batch's own deltas are not re-emitted).
   return attachSettled(node.runtime, () => {
-  // a numbered view's wire rides its TextKeys edge: text keys, rows made
+  // a numbered view's wire comes through its translator: text keys, rows made
   const e = outward(node)
   if (opts.initial !== false) {
     const records: WireRecord[] = []
-    try {
-      const order = e.currentOrder()
-      if (order !== null) {
-        const snap = e.snapshot()
-        for (let i = 0; i < order.length; i++) records.push({ t: 'add', k: order[i], v: snap.get(order[i]), at: i })
-      } else {
-        e.each((k, row) => records.push({ t: 'add', k, v: row }))
-      }
-      out({ keyDomain, seq: 0, records })
-    } catch (err) {
-      release(e)
-      throw err
+    const order = e.currentOrder()
+    if (order !== null) {
+      const snap = e.snapshot()
+      for (let i = 0; i < order.length; i++) records.push({ t: 'add', k: order[i], v: snap.get(order[i]), at: i })
+    } else {
+      e.each((k, row) => records.push({ t: 'add', k, v: row }))
     }
+    out({ keyDomain, seq: 0, records })
   }
   return e.connect({
     wantsOrder: true,
