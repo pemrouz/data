@@ -827,7 +827,11 @@ test('versionOf(): reads a source handle or a raw SourceNode; operator views are
   same(versionOf(src, 'a'), 3)
   same(versionOf(src, 'nope'), undefined)
   const view = filter(src, () => true)
-  assert.throws(() => versionOf(view as any, 'a'), /must be a source/)
+  // the message names versionOf(), never another verb
+  assert.throws(() => versionOf(view as any, 'a'), /^Error: data: versionOf\(\) target must be a source/)
+  assert.throws(() => versionOf({} as any, 'a'), /^Error: data: versionOf\(\) target must be a source/)
+  assert.throws(() => lane(view as any), /^Error: data: lane\(\) target must be a source/)
+  assert.throws(() => ingest(view as any, []), /^Error: data: ingest\(\) target must be a source/)
   // Mid-batch it is current, like every source read (clause 2a).
   rt.batch(() => {
     lane(src)([{ type: HOT.update, key: ['a', 'n'], value: 3 }], [4]) // nested batch: applies inline
