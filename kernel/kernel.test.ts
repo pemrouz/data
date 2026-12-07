@@ -1043,6 +1043,62 @@ test('runtime: a settle that throws inside a commit does not break later commits
   same(mapSeen, ['update:a=30', 'update:c=60', 'update:c=70'])
 })
 
+test('runtime: a settle that throws keeps the flush going — an effect error before it is thrown with it (clause 4)', () => {
+  // P's sink writes Q (queued, clause 5) and then throws; Q's commit, the
+  // next in the flush, throws as its map settles. Before the fix the settle
+  // error left the flush at once and the effect error was lost.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { x: 0 })
+  const Q = new SourceNode<number>(rt, { y: 0 })
+  const settleErr = new Error('settle threw')
+  const effectErr = new Error('effect threw')
+  map(Q, (v) => {
+    if (v > 0) throw settleErr
+    return v
+  })
+  P.connect({ wantsOrder: false, origin: null, apply: () => {
+    Q.write('y', [], 1)
+    throw effectErr
+  } })
+  assert.throws(() => P.write('x', [], 1), (e: unknown) => {
+    assert.ok(e instanceof AggregateError, 'clause 4: one AggregateError of every error')
+    same((e as AggregateError).errors, [effectErr, settleErr])
+    assert.match((e as Error).message, /1 commit\(s\) did not complete/)
+    return true
+  })
+  same(rt.dropped?.error, settleErr)
+  // a commit that threw alone is thrown as it was
+  assert.throws(() => Q.write('y', [], 2), (e: unknown) => e === settleErr)
+})
+
+test('runtime: after a settle throws, the write queue drains in order in the same flush (clause 5)', () => {
+  // P's sink queues a write to Q and then one to R. Q's commit throws as its
+  // map settles; R's write still commits next, in this flush, before any
+  // later write. Before the fix R's write waited in the queue until an
+  // unrelated write's own commit had run.
+  const rt = new Runtime()
+  const P = new SourceNode<number>(rt, { x: 0 })
+  const Q = new SourceNode<number>(rt, { y: 0 })
+  const R = new SourceNode<number>(rt, { z: 0 })
+  const S = new SourceNode<number>(rt, { s: 0 })
+  map(Q, (v) => {
+    if (v === 1) throw new Error('settle threw')
+    return v
+  })
+  const order: string[] = []
+  R.connect({ wantsOrder: false, origin: null, apply: (b) => order.push(`R${String((b.rows[0] as any).row)}`) })
+  S.connect({ wantsOrder: false, origin: null, apply: () => order.push('S') })
+  P.connect({ wantsOrder: false, origin: null, apply: () => {
+    Q.write('y', [], 1)
+    R.write('z', [], 1)
+  } })
+  assert.throws(() => P.write('x', [], 1), /settle threw/)
+  same(order, ['R1'])
+  same(R.get('z'), 1)
+  S.write('s', [], 1)
+  same(order, ['R1', 'S'])
+})
+
 // ── consolidation faults that data 5's check C2 found (BACKING.md C2) ────────
 
 test('batch consolidation: a remove then an add of an Object.is-equal row annihilates (no phantom update, clause 8)', () => {

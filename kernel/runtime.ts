@@ -218,9 +218,21 @@ export class Runtime {
     }
   }
 
+  // The first commit of the latest flush that did not complete (a settle or
+  // a node's ingest threw), with its error; null when every commit of that
+  // flush completed. A backed source's end() reads it to learn whether its
+  // take's commit completed (BACKING.md B2).
+  private drop: { readonly seq: number; readonly error: unknown } | null = null
+
+  get dropped(): { readonly seq: number; readonly error: unknown } | null {
+    return this.drop
+  }
+
   private flush(): void {
     this.flushing = true
+    this.drop = null
     const errors: unknown[] = []
+    let drops = 0
     try {
       let rounds = 0
       while (this.dirty.length > 0 || this.queue.length > 0) {
@@ -244,8 +256,13 @@ export class Runtime {
         try {
           this.commitOnce(errors)
         } catch (e) {
+          // The commit did not complete. Clear what it left, keep its error
+          // with the others and go on: errors collected earlier in this
+          // flush are not lost (clause 4), and the write queue still drains
+          // in order, each queued write its own commit (clause 5).
           this.dropCommit()
-          throw e
+          errors.push(e)
+          if (drops++ === 0) this.drop = { seq: this.seq, error: e }
         }
       }
       // A write-free queued batch can leave deferred attaches with nothing
@@ -254,8 +271,17 @@ export class Runtime {
     } finally {
       this.flushing = false
     }
-    if (errors.length > 0)
-      throw new AggregateError(errors, `data: ${errors.length} effect(s) failed during commit`)
+    if (errors.length > 0) {
+      // One commit that did not complete, and nothing else: its error as it
+      // was thrown. Otherwise clause 4's AggregateError, of every error.
+      if (drops === 1 && errors.length === 1) throw errors[0]
+      throw new AggregateError(
+        errors,
+        drops === 0
+          ? `data: ${errors.length} effect(s) failed during commit`
+          : `data: ${errors.length} error(s) during commit: ${drops} commit(s) did not complete (a settle threw), ${errors.length - drops} effect(s) failed`,
+      )
+    }
   }
 
   // Reused per-commit scratch (cleared after each commit; commits never nest).
@@ -268,11 +294,13 @@ export class Runtime {
   // scratch above, the nodes' inputs and the dirty list kept the commit
   // that threw, and every later commit, of any source, met it again and
   // threw too. Clear what the commit left, so the next commit starts clean;
-  // the error still goes to the caller. Nothing is rolled back: the views
-  // of the commit that threw may be left part-settled (a node that settled
-  // before the throw holds the change, one after it does not), and a dirty
-  // source that had not settled yet keeps its pending changes for its next
-  // commit. The write queue and deferred attaches are left as they are.
+  // flush() keeps the error and goes on, and throws it at its end. Nothing
+  // is rolled back: the views of the commit that threw may be left
+  // part-settled (a node that settled before the throw holds the change,
+  // one after it does not; its effects do not run), and a dirty source that
+  // had not settled yet keeps its pending changes for its next commit. The
+  // write queue drains after it as after any commit, and deferred attaches
+  // run at the next commit of this flush, or at its end.
   private dropCommit(): void {
     const dirty = this.dirty
     for (let i = 0; i < dirty.length; i++) dirty[i].inDirty = false
