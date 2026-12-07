@@ -494,6 +494,49 @@ test('C6: a mirror\'s move to the source is a listener\'s coming; its dispose th
   listens(b, [ON(null), OFF, ON(null), OFF])
 })
 
+// A view made over a held node whose rows come from it is cut off as it is
+// made, and is no listener: it tells a backed source among its parents
+// neither its coming nor its leave. (It told both, at once; before views
+// were cut off, it stayed a listener.)
+test('C6: a view cut off as it is made is no listener: no call as it is made or disposed', () => {
+  // a view of a plain source, disposed; a view made over it with the backed
+  // source as its dependency
+  {
+    const rt = new Runtime()
+    const b = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
+    const X = backed(b, { runtime: rt })
+    const S = $({ a: { n: 1 } }, { runtime: rt })
+    const P = S.filter(() => true)
+    P.dispose()
+    const V = P.filter(() => true, X)
+    assert.strictEqual(V[node].held, true)
+    listens(b, [], 'made')
+    V.dispose()
+    listens(b, [], 'disposed')
+    const live = X.max('qty')
+    const V2 = P.filter(() => true, X)
+    listens(b, [ON(['qty'])], 'made beside a live listener')
+    V2.dispose()
+    live.dispose()
+    listens(b, [ON(['qty']), OFF])
+  }
+  // a union of the backed source and a disposed view of it
+  {
+    const b = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
+    const h = backed(b)
+    const f = h.filter(() => true)
+    const live = h.max('qty')
+    f.dispose()
+    listens(b, [ON(null), ON(['qty'])])
+    const U = f.union(h)
+    assert.strictEqual(U[node].held, true)
+    listens(b, [ON(null), ON(['qty'])], 'made')
+    U.dispose()
+    live.dispose()
+    listens(b, [ON(null), ON(['qty']), OFF])
+  }
+})
+
 test('C6: the source disposed while it listens says listen(false, null); a broken source calls nothing more', () => {
   const b = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
   const h = backed(b)

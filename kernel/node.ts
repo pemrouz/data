@@ -489,24 +489,27 @@ export abstract class DataNode<Out> {
     this.scope = currentScope()
     this.scope?.add(this)
     runtime.register(this)
+    // a view made over a node that is held (disposed, or cut off below a
+    // disposed node), whose rows come from it (cutWith), is cut off as it is
+    // made: its first state is that node's last state, and it is told
+    // nothing more (cutBelow). A mirror is not: it can be moved. Decided
+    // before a backed source hears of it: such a view never listens.
+    let cut = false
+    if (!this.disposed && !this.moves())
+      for (let i = 0; i < parents.length; i++)
+        if (parents[i].held && this.cutWith(parents[i])) {
+          cut = true
+          break
+        }
+    if (cut) holdOff(this)
     // data 5: a backed source listens while it has a child or an effect
     // (BACKING.md section 6). A node made in a scope that had ended was
-    // disposed just above, and never came.
-    if (!this.disposed)
+    // disposed just above, and never came; nor did one cut off as it is made.
+    else if (!this.disposed)
       for (let i = 0; i < parents.length; i++) {
         const b = backedOf(parents[i])
         if (b !== null) b.nodeCame(this, reads)
       }
-    // a view made over a node that is held (disposed, or cut off below a
-    // disposed node), whose rows come from it (cutWith), is cut off as it is
-    // made: its first state is that node's last state, and it is told
-    // nothing more (cutBelow). A mirror is not: it can be moved.
-    if (!this.disposed && !this.moves())
-      for (let i = 0; i < parents.length; i++)
-        if (parents[i].held && this.cutWith(parents[i])) {
-          holdOff(this, true)
-          break
-        }
     // data 4 (K3): made inside an open batch after a write above it: what
     // its parents give now, kept for the batch's commit (rebirth)
     if (runtime.midBatch && !this.held && parents.length > 0 && writtenAbove(parents)) {
@@ -1018,16 +1021,15 @@ export function parentOrderThen(n: DataNode<any>, i: number): readonly RowKey[] 
 }
 
 // Cut n off as it is made over a held node (DataNode's constructor): held,
-// out of each parent's children, told nothing. Its constructor keeps its
+// out of each parent's children, told nothing. No backed source was told it
+// came (the constructor decides this first), so none is told it left. Its
+// constructor keeps its
 // parents' rows once it has made its first state (keepMade).
-function holdOff(n: DataNode<any>, making: boolean): void {
-  hold(n, making)
+function holdOff(n: DataNode<any>): void {
+  hold(n, true)
   for (const p of n.parents) {
     const i = p.children.indexOf(n)
-    if (i >= 0) {
-      p.children.splice(i, 1)
-      backedOf(p)?.nodeLeft(n) // data 5: a backed source's listener left
-    }
+    if (i >= 0) p.children.splice(i, 1) // no backed source heard of it: no nodeLeft
   }
 }
 
