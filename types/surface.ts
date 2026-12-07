@@ -382,12 +382,21 @@ export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
 // this to the static import.
 const API: string = '../api/index.ts'
 const { $: runtime$, backed: runtimeBacked } = (await import(API)) as {
-  $: (v: unknown) => unknown
+  $: (v: unknown, opts?: SourceOpts) => unknown
   backed: (backing: RowBacking, opts?: BackedOpts) => unknown
 }
 
-export function typedDollar<T extends object>(v: T): Data<T> {
-  return runtime$(v) as Data<T>
+// The twin of public.d.ts's SourceOpts: $(value, { runtime, name }), a plain
+// source on the Runtime passed (the kernel's class, SurfaceRuntime), with
+// that name in the graph. batch() and runtime() stay on the module's default
+// runtime.
+export interface SourceOpts {
+  readonly name?: string
+  readonly runtime?: SurfaceRuntime
+}
+
+export function typedDollar<T extends object>(v: T, opts?: SourceOpts): Data<T> {
+  return runtime$(v, opts) as Data<T>
 }
 
 // ── backed (data 5): a source whose rows live in a backing ───────────────────

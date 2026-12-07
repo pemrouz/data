@@ -23,7 +23,7 @@ import type {
   Element, VNodeLike, BindLike, CountBucket,
   AsyncSourceHandle, ContractManifest,
   IngestReport, IngestReject, HotLane, MountHandle,
-  RowBacking, RowRead, RowNumber, Teller, BackedOpts,
+  RowBacking, RowRead, RowNumber, Teller, BackedOpts, SourceOpts,
 } from 'data'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -289,8 +289,27 @@ backed(myBacking, { name: 'x', origin: Symbol('o') })
 // @ts-expect-error — BackedOpts' runtime is a Runtime, not any object
 backed(myBacking, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
 
+// data 5: $(value, { runtime, name }) — a plain source on a runtime of its
+// own (BACKING.md section 7); batch() and runtime() stay on the module's
+const serverRt = new Runtime()
+const onServer: Data<Rows> = $(rows, { runtime: serverRt, name: 'server-1' }) // expect: a plain source, writes and all
+const namedOnly: Data<Rows> = $(rows, { name: 'orders' }) // expect: the module's runtime, named
+const sopts: SourceOpts = { runtime: runtime() }
+const viaOpts: Data<number[]> = $([1, 2], sopts) // expect: array-born too
+serverRt.batch(() => onServer.set('a', rows.a)) // expect: a batch on its own runtime is that runtime's batch()
+lane(onServer)([{ type: HOT.update, key: ['a', 'val'], value: 11 }]) // expect: lane() over it
+ingest(onServer, [{ t: 'add', k: 'c', v: rows.a }]) // expect: ingest() over it
+// @ts-expect-error — SourceOpts' runtime is a Runtime, not any object
+$(rows, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
+// @ts-expect-error — nor a name
+$(rows, { runtime: 'server-1' })
+// @ts-expect-error — SourceOpts has a name and a runtime, and nothing else
+$(rows, { name: 'x', origin: Symbol('o') })
+// @ts-expect-error — the name is text
+$(rows, { name: 1 })
+
 void bkRow; void bkDeep; void bkNorth; void bkTotal; void bkCount; void bkVer; void bkFirst; void bkRead
-void onItsOwn; void onDefault
+void onItsOwn; void onDefault; void namedOnly; void viaOpts
 void ver; void verNum
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived

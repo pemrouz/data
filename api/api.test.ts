@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, value, node, batch, lane, HOT, versionOf } from './index.ts'
+import { $, value, node, batch, lane, ingest, HOT, versionOf, runtime, Runtime } from './index.ts'
 import { conform } from '../conformance/harness.ts'
 
 const same = assert.deepStrictEqual
@@ -434,4 +434,80 @@ test('data 5: versions through the public entry — lane(handle)(records, versio
   // Handle writes name no version: a change clears it, as on the kernel write.
   d.get('a').set('val', 12)
   same(versionOf(d, 'a'), undefined)
+})
+
+test('data 5: $(value, { runtime, name }) commits only on that runtime; lane() and ingest() on it too; batch() stays on the default', () => {
+  const rt = new Runtime()
+  const d = $({ a: { val: 1 }, b: { val: 2 } }, { runtime: rt, name: 'client-1' })
+  const plain = $({ a: { val: 1 } })
+  assert.strictEqual(d[node].runtime, rt)
+  assert.strictEqual(d[node].opName, 'client-1')
+  assert.notStrictEqual(rt, runtime())
+  assert.strictEqual(plain[node].runtime, runtime())
+  assert.strictEqual($({}, { name: 'named' })[node].runtime, runtime()) // a name alone: the default runtime
+  assert.strictEqual($({}, {})[node].opName, 'source')
+  // each commit lands on the source's own runtime, and only there
+  const seen: string[] = []
+  rt.onCommit(() => seen.push('rt'))
+  const off = runtime().onCommit(() => seen.push('default'))
+  const sum = d.sum('val')
+  assert.strictEqual(sum[node].runtime, rt) // a view commits on its parent's runtime
+  const rows: unknown[] = []
+  d.sink({ apply: (b: any) => rows.push(...b.rows.map((x: any) => x.key)) })
+  const seq = rt.seq
+  const seqDefault = runtime().seq
+  d.get('a').set('val', 5)
+  assert.deepStrictEqual(seen, ['rt'])
+  assert.strictEqual(rt.seq, seq + 1)
+  assert.strictEqual(runtime().seq, seqDefault)
+  assert.strictEqual(sum[value], 7)
+  // lane() and ingest() on it: one commit each, on its runtime
+  lane(d)([{ type: HOT.update, key: ['b', 'val'], value: 10 }])
+  ingest(d, [{ t: 'add', k: 'c', v: { val: 100 } }])
+  assert.deepStrictEqual(seen, ['rt', 'rt', 'rt'])
+  assert.strictEqual(rt.seq, seq + 3)
+  assert.strictEqual(runtime().seq, seqDefault)
+  assert.strictEqual(sum[value], 115)
+  assert.deepStrictEqual(rows, ['a', 'b', 'c'])
+  // batch() is the default runtime's: a write to d inside it commits at
+  // once, on rt; a write to a default-runtime source waits for the batch's
+  // end. rt.batch() is d's own: one commit at its end.
+  batch(() => {
+    d.get('a').set('val', 6)
+    assert.deepStrictEqual(seen, ['rt', 'rt', 'rt', 'rt'])
+    assert.strictEqual(rt.seq, seq + 4)
+    plain.get('a').set('val', 2)
+    assert.strictEqual(runtime().seq, seqDefault) // held to the batch's end
+  })
+  assert.deepStrictEqual(seen, ['rt', 'rt', 'rt', 'rt', 'default'])
+  assert.strictEqual(runtime().seq, seqDefault + 1)
+  assert.strictEqual(sum[value], 116)
+  rt.batch(() => {
+    d.get('a').set('val', 7)
+    d.get('b').set('val', 11)
+    assert.strictEqual(rt.seq, seq + 4) // held to rt's batch's end
+  })
+  assert.strictEqual(rt.seq, seq + 5)
+  assert.strictEqual(sum[value], 118)
+  assert.deepStrictEqual(seen, ['rt', 'rt', 'rt', 'rt', 'default', 'rt'])
+  off.dispose()
+})
+
+test('data 5: $(value, { runtime }) refuses anything but a Runtime; a view over sources on two runtimes throws when made', () => {
+  for (const bad of ['default', 1, { seq: 0, batch: (fn: () => unknown) => fn() }, null])
+    assert.throws(() => $({}, { runtime: bad as never }), /\$\(value, \{ runtime \}\) takes a Runtime/, String(bad))
+  const d = $({ a: { val: 1 } }, { runtime: new Runtime() })
+  const plain = $({ b: { val: 2 } })
+  const other = $({ c: { val: 3 } }, { runtime: new Runtime() })
+  for (const [x, y] of [[plain, d], [d, plain], [d, other]] as const) {
+    assert.throws(() => x.union(y), /a union view over parents on two runtimes/)
+    assert.throws(() => x.except(y), /a except view over parents on two runtimes/)
+    assert.throws(() => x.intersect(y), /a intersect view over parents on two runtimes/)
+    assert.throws(() => x.filter((r: any) => r.val > 0, y), /view over parents on two runtimes/) // a dependency
+  }
+  // on one runtime: fine
+  const rt = new Runtime()
+  const e = $({ a: { val: 1 } }, { runtime: rt })
+  const f = $({ b: { val: 2 } }, { runtime: rt })
+  assert.deepStrictEqual(e.union(f)[value], { a: { val: 1 }, b: { val: 2 } })
 })

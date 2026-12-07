@@ -411,13 +411,25 @@ export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
 
 // ── $ / batch / runtime ──────────────────────────────────────────────────────
 
-export declare function $<T extends object>(v: T): Data<T>
+// $(value, { runtime, name }): a plain source that commits on the Runtime
+// passed (default: the module's, runtime()), with that name in the graph
+// (default 'source'). lane() and ingest() on it commit on its runtime; a view
+// over sources on two runtimes throws when it is made.
+export interface SourceOpts {
+  readonly name?: string
+  readonly runtime?: Runtime
+}
+
+export declare function $<T extends object>(v: T, opts?: SourceOpts): Data<T>
 
 // One consolidated commit: every write inside fn settles as a single batch.
+// Always on the module's default runtime (runtime()), whatever runtime a
+// source was given: a batch on another runtime is that runtime's batch(fn).
 export declare function batch<R>(fn: () => R): R
 
-// The default Runtime instance (the devtools seam's entry into the graph;
-// also what fromAsync / InMemoryBacking take).
+// The module's default Runtime instance (the devtools seam's entry into the
+// graph; also what fromAsync / InMemoryBacking take). A source made with
+// { runtime } commits on that one instead.
 export declare function runtime(): Runtime
 
 // ── the render AST (structural stand-ins, per jsx/intrinsics.ts) ─────────────

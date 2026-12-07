@@ -7,7 +7,7 @@
 // (types/check.negative.ts) carried over to v3.
 
 import { typedDollar as $, typedBacked as backed, value } from './surface.ts'
-import type { RowBacking, RowNumber } from './surface.ts'
+import type { RowBacking, RowNumber, SourceOpts } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
 const d = $({
@@ -146,4 +146,12 @@ backed<Row>(null as unknown as RowBacking, { runtime: 'default' })
 // @ts-expect-error — nor a plain object with a seq and a batch(): the Runtime class itself
 backed<Row>(null as unknown as RowBacking, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
 
-void north; void prices; void rn
+// ── $(value, { runtime, name }) (data 5) ────────────────────────────────────
+// @ts-expect-error — SourceOpts' runtime is the Runtime class itself, not a plain object
+$({ a: 1 }, { runtime: { seq: 0, batch: <R>(fn: () => R): R => fn() } })
+// @ts-expect-error — SourceOpts has a name and a runtime, and nothing else
+$({ a: 1 }, { name: 'x', origin: Symbol('o') })
+// @ts-expect-error — the name is text
+const badOpts: SourceOpts = { name: 1 }
+
+void north; void prices; void rn; void badOpts

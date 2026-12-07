@@ -28,6 +28,7 @@ import type {
   RowRead,
   Teller,
   SurfaceRuntime,
+  SourceOpts,
 } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -177,7 +178,13 @@ const bkSum: number = bk.sum('val')[value] // expect: aggregates key-check again
 const ownRuntime: SurfaceRuntime = new Runtime() // expect: the kernel's Runtime class
 const bkOn = backed<Row>(noRows, { name: 'orders', runtime: ownRuntime }) // expect: a runtime of its own
 
-void bkRow; void bkVal; void bkBig; void bkSum; void bkOn
+// ── $(value, { runtime, name }) (data 5): a plain source on its own runtime ──
+const onOwn: Data<Rows> = $(rows, { runtime: ownRuntime, name: 'server-1' }) // expect: a plain source, writes and all
+const sopts: SourceOpts = { name: 'orders' }
+const namedOnly: Data<Rows> = $(rows, sopts)
+onOwn.set('a', rows.a)
+
+void bkRow; void bkVal; void bkBig; void bkSum; void bkOn; void namedOnly
 void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
 void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter
