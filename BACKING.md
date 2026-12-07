@@ -107,6 +107,12 @@ interface Teller {           // data gives it to the backing through bind()
 }
 ```
 
+*(Added 2026-12-07, after step 3's review.)* Every key the backing gives
+`data` is text: `keyOf`'s answer, and the key a `read` or a `pass` fills
+in a `RowRead` (a read-again item's `read` among them); `find` gives none,
+it leaves the key it is given. `data` checks each where it takes it, and a
+key that is not text breaks the source (B6): it would leave `data` as a key.
+
 What the backing promises (fero's shell must hold each one; `data`'s
 reference backing, section 10, holds them all):
 
@@ -164,6 +170,26 @@ reference backing, section 10, holds them all):
   nothing (neither). The take that turns listening on may also come as
   notices, from a backing whose window was still empty when `listen`
   came: no part of it was made while nothing listened.
+  *(Changed 2026-12-07, after step 3's review.)* Not only the take that
+  turns listening on: any take whose window was open while `data` did not
+  listen, at any moment since the take before, comes as read-again items
+  for the rows that window changed. Listening that goes off and back on
+  between two takes (the last view disposed and a new one made, as a
+  re-render does) is such a window, though `data` listens at both takes;
+  so is listening that goes off and on inside a take, since a call made
+  inside a take counts from the take after it, whose window it falls in.
+  A backing that reads call 7 as one flag as it applies each record
+  (fero's ROWSTORE part 2) would tell the records applied while the flag
+  was off as lean notices, and in a take that began while `data` listened
+  those break B4 and the source. Section 13 asks fero for this; it widens
+  the earlier ask.
+  *(Added 2026-12-07, after step 3's review.)* A read-again row whose
+  records left it as it was gives an update whose row equals its row
+  before, as section 4 says of whole-row updates (nothing only when the
+  two are one primitive). Read-again items may come in any take, beside
+  notices for other rows (ROWSTORE part 5's overflow), but never for a row
+  that also has a notice in that take, and never twice for one row: `data`
+  refuses either, and the source breaks (B5).
 - **B6. A number keeps its key** while `data` may hold it. In fero's slice
   1 a place never goes to another key. Once places are freed (fero's slice
   3), a place goes to another key only after the take that told `data` of
@@ -173,6 +199,16 @@ reference backing, section 10, holds them all):
   backing says so is open (section 12). *(Corrected 2026-12-07: the first
   text said "in one take, in order", after NOTES 41; ROWSTORE part 6 is
   the stricter rule, and `data`'s batch keyed by number needs it.)*
+  *(Added 2026-12-07, after step 3's review.)* The converse holds too: a
+  key keeps its place within a take. A key removed and added again in one
+  take comes back at the same row number (the reference backing keeps a
+  removed row's number for its key until a later take gives the place to
+  another key). Two numbers for one key in one take would put two deltas
+  for one text key in one batch, which `contract/delta.ts` forbids, and a
+  consumer told the add first would end without the row. `data` checks it
+  when it reads a take's keys, among the rows the take makes a delta for,
+  before the commit: a key at two numbers there breaks the source (B6).
+  Section 13 asks fero for this.
 - **B7. While nothing listens** the backing need not tell `data` anything
   per row (lean notices). It may still call `begin` and `end`.
   *(Added 2026-12-07, before step 3's code.)* Until `data` first calls
@@ -185,12 +221,32 @@ reference backing, section 10, holds them all):
   row, so a place freed in it may go to another key before `data` hears
   of the remove. So, for B6, a lean take has told `data` of every remove
   in its window, named or not.
+  *(Changed 2026-12-07, after step 3's review.)* While nothing listens the
+  backing may call `begin` and `end` with lean notices, or with no notice,
+  or call nothing at all (the reference backing has all three, section
+  10). `data` reads nothing for such a take, its read-again items included:
+  it holds no view to give them to. It drops its key cache both at the end
+  of every take made while nothing listened and whenever listening turns
+  on, since a place may have gone to another key unseen: a window told by
+  no take, or by one that names no row, leaves no trace in `data`, and the
+  drop when listening turns on covers it. So, for B6, a window made while
+  nothing listened, told or not, counts as having told `data` of every
+  remove in it. The first text dropped the cache only at the end of a lean
+  take, which a backing that tells none never reaches.
 
 `data` calls the reads and `listen` whenever it needs them, inside a take
 too: a view that settles inside a take reads rows, B5's read-again reads
 each row, and a sink attached inside a take may start the listening, which
 takes effect at the next take. `data` never calls `bind` again, and never
 starts a take.
+
+*(Added 2026-12-07, after step 3's review.)* A `listen` that throws breaks
+the source, naming its error, as a broken promise does: from then on every
+read, take, view and sink on it throws, naming the fault, and `data` calls
+the backing no more. `data` does not throw it from the call that made it
+(a view made, an effect connected or disposed, a scope's end, the source
+disposed), so that call is not left half done; a view whose first state
+then reads the source throws there, naming the fault.
 
 ## 4. Rows from bytes (`data-backing.1`, `.6`)
 
@@ -251,6 +307,21 @@ starts a take.
   step 2's review: the first text said reads of such views do not throw,
   which an ordered view's rows did not hold even at step 1, and step 2's
   reads by text key did not either)*.
+  *(Changed 2026-12-07, after step 3's review.)* Such reads give their
+  last state outside an open batch; inside a batch or a take on that
+  runtime they throw, naming the fault, as every read of the view does
+  there (inside a batch a view recomputes from its source, SCHEDULE clause
+  2). A view over a broken source is told nothing more from any parent: a
+  write to a plain source that feeds it (a reactive argument, a `filter`'s
+  dependency) commits as if the view were not there, and the view keeps
+  its last state (the first code threw the fault from that write and
+  dropped its commit for every node). A sink or `connect` asked for inside
+  a take whose commit is dropped is refused, naming the fault, like one
+  asked for after: the fault is recorded as the commit is dropped, before
+  the take's deferred attaches run, and `end` throws clause 4's
+  `AggregateError` with the operator's error and the refusal (B2). The
+  first code attached it before the fault was recorded, with the dropped
+  take's rows in its first state.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
@@ -315,7 +386,12 @@ node behind a reactive argument (a threshold, a window size, a column,
    throws, saying so: its row numbers would be turned into text through
    the live key cache, and a place given to another key since then would
    show the old row under the new key *(changed 2026-12-07, after step
-   2's review)*.
+   2's review)*. *(Added 2026-12-07, after step 3's review.)* Operator
+   dedup shares one view between two scopes that ask for the same
+   operator over the same input; when the scope that made it ends, the
+   view is disposed for both, as in `data` 4: over a plain source the
+   second scope's handle goes stale, over a backed source its reads throw,
+   by the rule above.
 3. **App code.** Every function of the user's that an operator calls with a
    key (`map`, `filter`, `group`, `length(fn)`, `reduce`, a DOM `list`'s
    row function) gets the text key.
@@ -396,7 +472,14 @@ node behind a reactive argument (a threshold, a window size, a column,
    text order: still the same on every server. A DOM `list` over an
    unordered view with no arrival order is refused when it is made, with
    a message to order the view first (`az` or `za`): it would show its
-   rows in the order they came. The order is made where it is given out: a
+   rows in the order they came. *(Changed 2026-12-07, after step 3's
+   review.)* The message says to order the view last (`az` or `za` after
+   any `filter`): a `filter` of an ordered view has no order of its own, so
+   `az('n').filter(f)` is refused too, and "first" sent the user the wrong
+   way. A mirror moved, under a DOM list, to an unordered view with no
+   arrival order throws, as the list would have been refused there (the
+   first code let it move, and the list then showed each commit's rows as
+   they came). The order is made where it is given out: a
    read sorts its rows (n log n for n rows), and each commit's rows are
    sorted once for all of the node's subscriptions, by item 1's
    translator, which a view with no arrival order has too. `data` 4's
@@ -431,6 +514,15 @@ lean notice brings no row before, so the entry would not drop). The next
 listener's first state, when it comes from a `pass`, fills the cache
 again; any key it does not fill is read from the backing (`keyOf`, or the
 `read` of a read-again item) when a take makes a delta for its row.
+*(Changed 2026-12-07, after step 3's review.)* `data` also drops the
+whole cache whenever listening turns on: a backing may tell a window made
+while nothing listened by `begin` and `end` alone, or not at all (B7), so
+the end of a lean take is not always seen. When listening turns on no view
+is keyed by row numbers, and every key after it comes from a pass, a read
+or `keyOf`. A read-again item's key is the one its `read` fills, never the
+cache's. "B6 is checked whenever a key is read" now holds of every key the
+backing gives (section 3: each is text), and at a take's end no text key
+may come at two numbers (B6's converse).
 
 **Types.** `RowNumber` is a branded number in the shipped types. It appears
 only in `RowBacking`, `RowRead` and `Teller`. No other public type of
@@ -455,6 +547,11 @@ only in `RowBacking`, `RowRead` and `Teller`. No other public type of
   its direct listeners'; one whole-row listener makes it the whole row.
   *(reasoned: a view that holds rows it was given must hold whole rows, or a
   listener that comes later would read rows made with fewer fields.)*
+  *(Changed 2026-12-07, after step 3's review.)* `length()` with no
+  function reads no field: it is in the list above only because it
+  declares one, the empty list, and so makes no row whole. `keys()` reads
+  no field either, but it declares the whole row today, as every other
+  operator does: a saving left open (section 12).
 - **Rows with only those fields.** While the source's fields are a list,
   each change record's `row` and `prev` hold only those fields, made by
   `data` from the whole bytes (the kernel's own cut of the bytes, flag bit
@@ -480,6 +577,15 @@ counts.)*
   When the source itself is disposed while it listens, `data` tells
   `listen(false, null)`. A broken source (section 4) makes no call to the
   backing at all after its fault, `listen` included.
+  *(Added 2026-12-07, after step 3's review.)* A view whose making throws
+  after it is linked (its first state runs the user's function, which
+  throws) leaves nothing behind: the nodes made since the call began are
+  disposed, so the source hears each leave (`listen(false, null)` when the
+  view was its only listener, or the list as it was) and keeps no child
+  that no handle can dispose. A plain source kept such a child in `data` 4
+  too; over a backed source it kept the backing listening to whole rows
+  for good. A reactive argument on another runtime is refused before its
+  node is made, and `set()` on a disposed mirror throws.
 - **Which forms declare a field.** The field is given as text:
   `sum('price')`, `max('price')`, `some('active')`, `median('price')`,
   `percentile('price', 90)`. A field given as a handle (a reactive column
@@ -525,6 +631,13 @@ counts.)*
   `batch()` and `runtime()` stay on the module's default runtime; a batch
   on another runtime is that runtime's own `batch(fn)`. With no second
   argument, `$()` is `data` 4's, path and cost.
+- **The options are checked** *(added 2026-12-07, after step 3's
+  review)*. `$(value, opts)` and `backed(backing, opts)` refuse, with a
+  message: `opts` that is null or not a plain object; a `Runtime` passed in
+  place of `opts` (the message says to pass `{ runtime }`); and a `name`
+  that is not text. The shipped types refused all three already; a caller
+  that is not type-checked got a source on the default runtime, a bare
+  `TypeError`, or a name that is a number.
 
 ## 8. Writes
 
@@ -712,6 +825,57 @@ planted in a scratch copy (a reviewer shows it).
   takes, then a path subscription on a new key, then a take that takes
   that row out: the subscription must be told of it).
 
+*Changed 2026-12-07, after step 3's review, each change stricter.*
+
+- **The reference backing** gains two options. `lean: 'told' | 'unnamed'
+  | 'silent'` is how a take made while nothing listens is told: with its
+  lean notices (the default), with `begin` and `end` only, or not at all
+  (B7). `overflow: n` tells every n-th take with rows some of its rows as
+  read-again items, beside notices for the others (ROWSTORE part 5), in a
+  lean take too; which rows is fixed by their text keys and the take's
+  count, so two numberings given the same takes choose the same rows. And
+  it switches to read-again for any take whose window was open while
+  `data` did not listen at any moment since the take before (B5), not only
+  for the take that turns listening on.
+- **C2** also runs its seeded shapes with overflow on. Its first shape
+  makes its empty take after the first listener, so that its takes are
+  told in full from the first, as it was written for (with nothing
+  listening at bind, step 3 had turned its first real take into a
+  read-again one, so the shape ran what the second shape runs). Each take's
+  batch is checked against the reads around it for exactly the keys its
+  changing notices and its read-again items touched, in a mixed take too;
+  an update of equal content passes, as before, only on a key two or more
+  changing notices touched or a read-again item named. By hand: a read-again item's key comes from its read; a mixed take; a
+  row told both as a notice and as a read-again item, and a row told twice
+  as a read-again item, are refused (B5); a take made while nothing
+  listens reads nothing, its read-again items included. Plants: a
+  read-again item's key not taken from its read; a row told both ways
+  taken; read-again items refused outside the take that turns listening
+  on; a lean take that reads its read-again items.
+- **C4** runs one seed in four with overflow on, so its operators meet
+  read-again takes across two numberings.
+- **C6**'s counted calls also cover the DOM's text and attribute bindings,
+  `connectRecords` and `tap`, and a scope whose end disposes only nodes,
+  with a node the last of them. Its seeded run sometimes holds two
+  listeners of one kind (a dedup hit for a view), and runs under each lean
+  mode and with overflow. Its key-cache hand tests run under each lean
+  mode. "A take makes no row" counts the rows made around `data`'s work
+  only (a take, a read): the reference backing decodes rows for its own
+  writes. Plants: the key cache dropped only for the rows a lean take
+  names (under the unnamed and silent modes an old key goes out); a
+  scope's end that tells no node's leave.
+- **By hand** (`seam/backed.test.ts`): listening that goes off and on
+  between two takes, and inside one, gives the right outputs and does not
+  break the source; a `listen` that throws breaks it, naming the error; a
+  key at two numbers in one take breaks it; a key that is not text, from
+  `keyOf`, `read`, `pass` or a read-again item's read, breaks it; a sink
+  asked for inside a take whose commit is dropped is refused, naming the
+  fault. The tests that step 3 turned into read-again or lean takes by
+  accident (the clause-7 and clause-8 hand tests, C2's field write on a
+  primitive row and its read after a take, and four more) make their empty
+  take after the first listener again, and so catch again the mistakes they
+  were written for.
+
 ## 11. The pins
 
 - **Judged, as before:** `npm run perf` (m1 to m4) passes with no ceiling
@@ -743,6 +907,9 @@ planted in a scratch copy (a reviewer shows it).
 - **A view's first state reads whole rows**, even for a `sum('price')`
   that needs one field. A `pass` with fields would make it cheaper.
 - **Operators that keep whole rows** (`data-views.7`, fero's slice 5).
+- **`keys()` declares the whole row**, though it reads no field: it could
+  declare the empty list, as `length()` does *(added 2026-12-07, after
+  step 3's review)*.
 - `D1` and `D2` (path subscriptions, the handle as the lens) come after.
 
 ## 13. What `data` asks of fero
@@ -753,3 +920,13 @@ read-again; the reads `numOf` and `keyOf` beside SHAPES 10.1 call 6; the
 `Teller` sequence of B2 as the shell's way to tell `data` a take, closed by
 `end` or `abort` on every path; and B6's rule that a place goes to another
 key only after the take that told its remove.
+
+*(Added 2026-12-07, after step 3's review.)* B5 widened: any take whose
+window was open while `data` did not listen, at any moment since the take
+before (listening off and on again between two takes, as a re-render
+makes it, or inside one), comes as read-again items for the rows its
+window changed, not only the take that turns listening on; with call 7 as
+one flag read per record, the records applied while it was off would
+otherwise come as lean notices in a take `data` listens to. And B6's
+converse: a key keeps its place within a take, so a key removed and added
+again in one take comes back at the same row number.
