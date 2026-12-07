@@ -434,12 +434,17 @@ export function lane(target: IngestTarget, opts: IngestOpts = {}): HotLane {
 // backed row give two objects; equal versions say they are of the same row
 // state.
 export function versionOf(target: IngestTarget, key: RowKey): number | undefined {
+  // a plain source first, with one read of the handle's node: this is the
+  // guard's hot path (data 4's cost); a backed source after it
+  if (target instanceof SourceNode) return target.versionOf(key)
   const n =
     target !== null && (typeof target === 'object' || typeof target === 'function')
-      ? (target as any)[NODE] ?? target
-      : target
+      ? (target as any)[NODE]
+      : undefined
+  if (n instanceof SourceNode) return n.versionOf(key)
   if (n instanceof BackedSource) return n.versionOf(key)
-  return resolveSource(target, 'versionOf').versionOf(key)
+  if (target instanceof BackedSource) return target.versionOf(key)
+  return resolveSource(target, 'versionOf').versionOf(key) // throws, naming what target is
 }
 
 // ── fromAsync: async / streaming sources ─────────────────────────────────────
