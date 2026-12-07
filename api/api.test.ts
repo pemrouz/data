@@ -929,14 +929,12 @@ test('a view made inside an open batch applies that batch once: its first state 
 })
 
 // data 4 (K3): a view made in a batch whose parent is disposed later in
-// that batch. Its parent no longer takes its own parents' batches, so what
-// it gives at the commit is stale: rebirth skips it, as it skips a parent
-// the view no longer reads (a mirror moved), and the view keeps the state
-// it was made with (reads below a disposed parent promise nothing). Before,
-// rebirth read the disposed parent: for a set operator, an ordered view or
-// a between it gave rows that were gone (undefined), the view's function
-// threw, and the whole commit was dropped, views that have nothing to do
-// with it included.
+// that batch. Its rows come from the disposed parent, so it is cut off
+// (cutBelow): it keeps the state it was made with and is not settled.
+// Before, its commit read the disposed parent: for a set operator, an
+// ordered view or a between it gave rows that were gone (undefined), the
+// view's function threw, and the whole commit was dropped, views that have
+// nothing to do with it included.
 test('a view made in a batch over a parent disposed later in that batch: the commit completes, and a view that has nothing to do with it is told', () => {
   type P = (s: any) => any
   const kinds: [string, P][] = [
@@ -978,12 +976,103 @@ test('a view made in a batch over a parent disposed later in that batch: the com
   assert.deepStrictEqual(bad, [])
 })
 
+// A view made in a batch below a mirror, after a write, whose target is
+// disposed later in the batch. The mirror is not cut off (it can be moved):
+// it keeps the rows of its last commit, without the write. The view took
+// the mirror's rows with the write as it was made, and its commit skipped
+// the mirror's change since then (its state came through a disposed node),
+// so it held a row the mirror did not: an order read it as null, a filter
+// was told to add a row it held when the mirror moved, and later batches
+// were illegal. Now it takes that change, and ends as a view made after
+// the batch over the mirror.
+test('a view made in a batch below a mirror whose target is disposed later in that batch ends as one made after the batch (an order, a between, a filter, one over a view below the mirror; checked by replay and against a twin runtime, through writes and the mirror moving on)', () => {
+  const byN = (x: any, y: any) => x.n - y.n
+  const shapes: [string, (m: any, below: any) => any][] = [
+    ['az', (m) => m.az(byN)],
+    ['between', (m) => m.between('n', [0, 100])],
+    ['filter', (m) => m.filter(() => true)],
+    ['filter then za', (m) => m.filter((r: any) => r.n > 0).za(byN)],
+    ['az over a filter below the mirror made before the batch', (_m, below) => below.az(byN)],
+    ['union with the mirror', (m, below) => below.union(m)],
+  ]
+  const fails: string[] = []
+  for (const [name, make] of shapes)
+    for (const write of [true, false]) {
+      const run = (inBatch: boolean) => {
+        const rt = new Runtime()
+        const S = $({ a: { id: 'a', n: 1 }, b: { id: 'b', n: 2 } }, { runtime: rt })
+        const P = S.filter((r: any) => r.n < 50)
+        const M = P.mirror()
+        const below = M.filter((r: any) => r.n > 0)
+        let V: any
+        let check: () => void = () => {}
+        rt.batch(() => {
+          if (write) S.set('c', { id: 'c', n: 3 }) // a write above: the view keeps a birth
+          if (inBatch) {
+            V = make(M, below)
+            check = conform(V[node])
+          }
+          if (!write) S.set('c', { id: 'c', n: 3 })
+          P.dispose()
+        })
+        if (!inBatch) {
+          V = make(M, below)
+          check = conform(V[node])
+        }
+        return { S, M, V, check }
+      }
+      const born = run(true)
+      const twin = run(false)
+      const read = (x: any) => JSON.stringify([x.V[value], x.V[node].currentOrder()])
+      const step = (when: string, act: (x: ReturnType<typeof run>) => void) => {
+        act(born)
+        act(twin)
+        born.check()
+        if (read(born) !== read(twin)) throw new Error(`${when}: ${read(born)}, not ${read(twin)}`)
+      }
+      try {
+        step('after the batch', () => {})
+        step('after a write', (x) => x.S.set('d', { id: 'd', n: 4 }))
+        step('after the mirror moves', (x) => x.M.set(x.S.filter((r: any) => r.n >= 2)))
+        step('after a write', (x) => x.S.set('e', { id: 'e', n: 5 }))
+        step('after a remove', (x) => x.S.get('c').remove())
+      } catch (e: any) {
+        fails.push(`${name}${write ? '' : ' (the write after the making)'}: ${(e.errors?.[0] ?? e).message.split('\n')[0]}`)
+      }
+    }
+  // the same for a parent disposed in the batch that only makes the view
+  // run again: a filter's dependency, which keeps its last commit's state
+  const dep = (inBatch: boolean) => {
+    const rt = new Runtime()
+    const S = $({ a: { n: 1 }, b: { n: 2 }, c: { n: 3 } }, { runtime: rt })
+    const C = $({ t: { v: 2 } }, { runtime: rt })
+    const D = C.filter(() => true)
+    const make = () => S.filter((r: any) => r.n > D[value].t.v, D)
+    let F: any
+    rt.batch(() => {
+      C.set('t', { v: 0 }) // a write above: the filter keeps a birth, all its rows pass
+      if (inBatch) F = make()
+      D.dispose()
+    })
+    if (!inBatch) F = make()
+    return { S, F }
+  }
+  const born = dep(true)
+  const twin = dep(false)
+  same(Object.keys(born.F[value]), Object.keys(twin.F[value]), 'a filter whose dependency is disposed later in the batch')
+  same(Object.keys(born.F[value]), ['c'])
+  born.S.set('d', { n: 4 })
+  twin.S.set('d', { n: 4 })
+  same(Object.keys(born.F[value]), Object.keys(twin.F[value]))
+  same(fails, [])
+})
+
 // The same one level up: the view is made over p, and a, a parent of p, is
-// disposed later in the batch while p stays. p's state comes through a,
-// which takes no batch of its own parents, so p names rows that are gone:
-// rebirth skips a parent with a disposed node at it or anywhere above it,
-// and the view keeps the state it was made with. Before, it read p, its
-// function threw on a row that was gone, and the whole commit was dropped.
+// disposed later in the batch while p stays. p's rows come from a (every
+// operand of a set operator counts), so p and the view are cut off
+// (cutBelow), and keep their state. Before, the view read p as it named
+// rows that were gone, its function threw, and the whole commit was
+// dropped.
 test('a view made in a batch over a parent whose own parent is disposed later in that batch: the commit completes, and a view that has nothing to do with it is told', () => {
   type A = (s: any) => any
   type P = (a: any, s: any) => any

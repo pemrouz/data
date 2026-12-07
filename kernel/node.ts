@@ -372,28 +372,6 @@ function writtenAbove(parents: readonly DataNode<any>[]): boolean {
   return false
 }
 
-// data 4 (K3): whether p, or any node above it through parents, is
-// disposed. A disposed node takes no batch of its own parents, so the state
-// of every node below it is stale. Each node visited once; walked only at
-// the commit of a node made inside an open batch (rebirth).
-function disposedAbove(p: DataNode<any>): boolean {
-  if (p.disposed) return true
-  const seen = new Set<DataNode<any>>([p])
-  const stack: DataNode<any>[] = [p]
-  while (stack.length > 0) {
-    const x = stack.pop() as DataNode<any>
-    for (let i = 0; i < x.parents.length; i++) {
-      const q = x.parents[i]
-      if (q.disposed) return true
-      if (!seen.has(q)) {
-        seen.add(q)
-        stack.push(q)
-      }
-    }
-  }
-  return false
-}
-
 export abstract class DataNode<Out> {
   readonly id: number
   readonly kind: 'source' | 'operator' | 'scalar'
@@ -547,17 +525,22 @@ export abstract class DataNode<Out> {
     const birth = this.birth as Birth[]
     this.birth = null
     this.clearInputs()
+    // cut off since it was made (cutBelow): it keeps what it was made with,
+    // and is told nothing (it has no birth left then, so it is not settled)
+    if (this.held) return false
     let changed = false
     for (let i = 0; i < birth.length; i++) {
       const b = birth[i]
-      // a mirror that moved since: its control source's change moves it. A
-      // parent disposed since takes no batch of its own parents, so what it
-      // gives now is stale, and so is a parent whose state comes through a
-      // node disposed above it: this node keeps what it was made with. (A
-      // node whose rows come from a disposed node is cut off, cutBelow, and
-      // has no birth left; this skip is for a parent that only makes it run
-      // again, a filter's dependency or a reactive argument's source.)
-      if (!this.parents.includes(b.node) || disposedAbove(b.node)) continue
+      // a mirror that moved since: its control source's change moves it.
+      // Every other parent gives its change from the birth to its state
+      // now, a parent disposed since, or one whose state comes through a
+      // node disposed since (a mirror pointed at it, a view below such a
+      // mirror, an except whose excluded view went), too: such a parent
+      // keeps the state of its last commit (its own rows, or its copy,
+      // kept), as it gives it to a view made now, so this node ends as one
+      // made after the batch over it. (A node whose rows come from a
+      // disposed node is cut off, and has no birth left.)
+      if (!this.parents.includes(b.node)) continue
       const d = sinceBirth(b, seq, origin)
       if (d !== null) {
         this.ingest(b.node, d)
