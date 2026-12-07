@@ -881,6 +881,51 @@ test('backed: an operator that throws as a take\'s commit settles breaks the sou
   assert.strictEqual(plain.batches.length, 1)
 })
 
+test('backed: end() and abort() throw clause 4\'s AggregateError when an attach asked for during the take fails; the take is closed (B2)', () => {
+  const closed = (): void => {
+    assert.strictEqual(runtime().spanOwner, null)
+    assert.strictEqual(runtime().midBatch, false)
+    const p = $({ x: 1 }) as any
+    const plain = record(p)
+    p.set('x', 2) // commits at once: data's batch is closed
+    assert.strictEqual(plain.batches.length, 1)
+  }
+  const initThrew = (): { init(): void; apply(): void } => ({
+    init: () => {
+      throw new Error('the init threw')
+    },
+    apply: () => {},
+  })
+  // end(), in a take that commits: the commit completes, the source is not broken
+  const one = handTold({ a: { v: 1 } })
+  const seen = record(one.h)
+  one.t.begin(one.bytes)
+  one.t.notice(1 | BEFORE, one.num.a, 1, one.at.a[0], one.at.a[1], 0, 0)
+  one.h.sink(initThrew()) // waits for the take's commit (clause 7)
+  assert.throws(() => one.t.end(), (e: unknown) => e instanceof AggregateError && /the init threw/.test(String((e as AggregateError).errors[0])))
+  assert.deepStrictEqual(seen.batches, [[{ op: 'add', key: 'a', row: { v: 1 } }]])
+  assert.strictEqual(one.h[node].broken, false)
+  closed()
+  // end(), in a take that commits nothing: the attach runs as the batch closes
+  const two = handTold({ a: 1 })
+  two.t.begin(two.bytes)
+  two.h.sink(initThrew())
+  assert.throws(() => two.t.end(), (e: unknown) => e instanceof AggregateError && /attach\(es\) failed when the batch closed/.test((e as Error).message))
+  assert.strictEqual(two.h[node].broken, false)
+  closed()
+  // abort(): the source is broken first, so the attach it closes fails on that
+  const three = handTold({ a: { v: 1 } })
+  three.t.begin(three.bytes)
+  three.t.notice(1 | BEFORE, three.num.a, 1, three.at.a[0], three.at.a[1], 0, 0)
+  three.h.sink({ apply: () => {} })
+  assert.throws(
+    () => three.t.abort('the kernel take failed'),
+    (e: unknown) => e instanceof AggregateError && /is broken, since: the shell aborted a take.*the kernel take failed/.test(String((e as AggregateError).errors[0])),
+  )
+  assert.strictEqual(three.h[node].broken, true)
+  closed()
+})
+
 test('backed: end() may throw clause 4\'s AggregateError after a completed commit; the source is not broken', () => {
   const { b, h } = setup({ a: 1 })
   const seen = record(h)
