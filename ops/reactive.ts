@@ -451,7 +451,7 @@ export class SumRNode<T> extends SumNode<T> {
   declare target: () => unknown
 
   constructor(runtime: Runtime, parent: DataNode<T>, paramSrc: SourceNode<unknown>, col0: string | undefined) {
-    super(runtime, parent, 'sum', col0)
+    super(runtime, parent, 'sum', col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)
@@ -511,7 +511,7 @@ export class AvgRNode<T> extends AvgNode<T> {
   declare target: () => unknown
 
   constructor(runtime: Runtime, parent: DataNode<T>, paramSrc: SourceNode<unknown>, col0: string | undefined) {
-    super(runtime, parent, 'avg', col0)
+    super(runtime, parent, 'avg', col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)
@@ -636,7 +636,7 @@ export class MaxRNode<T> extends MaxNode<T> {
   declare target: () => unknown
 
   constructor(runtime: Runtime, parent: DataNode<T>, paramSrc: SourceNode<unknown>, col0: string | undefined) {
-    super(runtime, parent, col0)
+    super(runtime, parent, col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)
@@ -677,7 +677,7 @@ export class MinRNode<T> extends MinNode<T> {
   declare target: () => unknown
 
   constructor(runtime: Runtime, parent: DataNode<T>, paramSrc: SourceNode<unknown>, col0: string | undefined) {
-    super(runtime, parent, col0)
+    super(runtime, parent, col0, null) // a column that can change reads the whole row (BACKING.md section 6)
     this.paramSrc = paramSrc
     this.target = () => paramSrc.get(PKEY)
     adoptParam(this, paramSrc)

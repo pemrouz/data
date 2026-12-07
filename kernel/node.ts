@@ -46,6 +46,20 @@ export interface RowDomain {
   // numbered view's keys or rows is not given after it (BACKING.md section
   // 4, a broken source)
   assertUsable(): void
+  // A listener of the backed source came or went (BACKING.md section 6):
+  // a node made on it (with the fields it reads; null: the whole row), a
+  // node that left it, or an effect connected or disposed on it. The source
+  // tells its backing at once when that changes whether it listens or to
+  // which fields.
+  nodeCame(n: DataNode<any>, reads: readonly string[] | null): void
+  nodeLeft(n: DataNode<any>): void
+  effectsMoved(): void
+}
+
+// The backed source n is, or null: only a backed source is its own domain.
+// One field check, so a data 4 node pays nothing more.
+export function backedOf(n: DataNode<any>): RowDomain | null {
+  return (n.domain as unknown) === n ? n.domain : null
 }
 
 let nextNodeId = 1
@@ -83,7 +97,16 @@ export abstract class DataNode<Out> {
   inMore: { from: DataNode<any>; batch: CommitBatch<any> }[] | null = null
   settledSeq = 0
 
-  constructor(runtime: Runtime, kind: DataNode<Out>['kind'], opName: string, parents: readonly DataNode<any>[]) {
+  // `reads`: the row fields this node reads of its first parent, when it
+  // reads named fields only and gives out no rows (a field aggregate,
+  // BACKING.md section 6); null, the default: the whole row.
+  constructor(
+    runtime: Runtime,
+    kind: DataNode<Out>['kind'],
+    opName: string,
+    parents: readonly DataNode<any>[],
+    reads: readonly string[] | null = null,
+  ) {
     // One runtime a graph: a commit settles only its own runtime's nodes, so
     // a view over parents on two runtimes would miss one parent's commits
     // (BACKING.md section 2). Refused before anything is linked.
@@ -113,6 +136,14 @@ export abstract class DataNode<Out> {
     this.scope = currentScope()
     this.scope?.add(this)
     runtime.register(this)
+    // data 5: a backed source listens while it has a child or an effect
+    // (BACKING.md section 6). A node made in a scope that had ended was
+    // disposed just above, and never came.
+    if (!this.disposed)
+      for (let i = 0; i < parents.length; i++) {
+        const b = backedOf(parents[i])
+        if (b !== null) b.nodeCame(this, reads)
+      }
   }
 
   // Accumulate one parent's batch for this commit (runtime calls this).
@@ -194,10 +225,16 @@ export abstract class DataNode<Out> {
       dispose() {
         entry.dead = true // tombstone: a snapshot iteration mid-phase must skip it
         const i = self.effects.indexOf(entry)
-        if (i >= 0) self.effects.splice(i, 1)
+        if (i >= 0) {
+          self.effects.splice(i, 1)
+          backedOf(self)?.effectsMoved() // data 5: a backed source's listener left
+        }
       },
     }
     currentScope()?.add(handle as unknown as { dispose(): void })
+    // data 5: a backed source's listener came (unless a scope that had
+    // ended disposed it just above)
+    if (entry.dead !== true) backedOf(this)?.effectsMoved()
     return handle
   }
 
@@ -206,7 +243,10 @@ export abstract class DataNode<Out> {
     this.disposed = true
     for (const p of this.parents) {
       const i = p.children.indexOf(this)
-      if (i >= 0) p.children.splice(i, 1)
+      if (i >= 0) {
+        p.children.splice(i, 1)
+        backedOf(p)?.nodeLeft(this) // data 5: a backed source's listener left
+      }
     }
     this.children.length = 0
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations

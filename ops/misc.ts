@@ -21,7 +21,7 @@ import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/del
 import { DataNode, type SubscriptionHandle } from '../kernel/node.ts'
 import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
-import { ScalarNode } from './aggregate.ts'
+import { ScalarNode, fieldOf } from './aggregate.ts'
 import { defineOperator } from './registry.ts'
 import { V2RecordSink, materialize } from '../compat/v2-records.ts'
 
@@ -45,8 +45,9 @@ abstract class TrackedScalarNode<In> extends ScalarNode<In> {
     name: string,
     col?: string,
     read?: (row: any) => unknown,
+    reads: readonly string[] | null = null, // the fields it declares (BACKING.md section 6)
   ) {
-    super(runtime, parent, name)
+    super(runtime, parent, name, reads)
     this.col = col
     const base = read ?? (col === undefined ? (r: any) => r : (r: any) => r?.[col])
     // Projection normalization: undefined and null are both "not in the set".
@@ -118,8 +119,9 @@ export class MaxNode<In> extends TrackedScalarNode<In> {
   declare best: unknown
   declare stale: boolean
 
-  constructor(runtime: Runtime, parent: DataNode<In>, col?: string) {
-    super(runtime, parent, 'max', col)
+  // reads: its column, when given as text; a reactive column passes null
+  constructor(runtime: Runtime, parent: DataNode<In>, col?: string, reads: readonly string[] | null = fieldOf(col)) {
+    super(runtime, parent, 'max', col, undefined, reads)
   }
 
   protected delta(o: unknown, n: unknown): void {
@@ -161,8 +163,9 @@ export class MinNode<In> extends TrackedScalarNode<In> {
   declare best: unknown
   declare stale: boolean
 
-  constructor(runtime: Runtime, parent: DataNode<In>, col?: string) {
-    super(runtime, parent, 'min', col)
+  // reads: its column, when given as text; a reactive column passes null
+  constructor(runtime: Runtime, parent: DataNode<In>, col?: string, reads: readonly string[] | null = fieldOf(col)) {
+    super(runtime, parent, 'min', col, undefined, reads)
   }
 
   protected delta(o: unknown, n: unknown): void {
@@ -211,8 +214,9 @@ export class MinNode<In> extends TrackedScalarNode<In> {
 export class SomeNode<In> extends TrackedScalarNode<In> {
   declare trueCount: number | undefined
 
-  constructor(runtime: Runtime, parent: DataNode<In>, fn: (row: In) => unknown) {
-    super(runtime, parent, 'some', undefined, (r: any) => !!fn(r))
+  // reads: the column of the column form (W12), which reads that field only
+  constructor(runtime: Runtime, parent: DataNode<In>, fn: (row: In) => unknown, reads: readonly string[] | null = null) {
+    super(runtime, parent, 'some', undefined, (r: any) => !!fn(r), reads)
   }
 
   protected delta(o: unknown, n: unknown): void {
@@ -235,8 +239,9 @@ export class SomeNode<In> extends TrackedScalarNode<In> {
 export class EveryNode<In> extends TrackedScalarNode<In> {
   declare trueCount: number | undefined
 
-  constructor(runtime: Runtime, parent: DataNode<In>, fn: (row: In) => unknown) {
-    super(runtime, parent, 'every', undefined, (r: any) => !!fn(r))
+  // reads: the column of the column form (W12), which reads that field only
+  constructor(runtime: Runtime, parent: DataNode<In>, fn: (row: In) => unknown, reads: readonly string[] | null = null) {
+    super(runtime, parent, 'every', undefined, (r: any) => !!fn(r), reads)
   }
 
   protected delta(o: unknown, n: unknown): void {
@@ -914,10 +919,10 @@ function colPred<T>(fnOrCol: ((row: T) => unknown) | string): (row: T) => unknow
   return fnOrCol
 }
 export function some<T>(src: DataNode<T>, fn: ((row: T) => unknown) | string): SomeNode<T> {
-  return new SomeNode(src.runtime, src, colPred(fn))
+  return new SomeNode(src.runtime, src, colPred(fn), fieldOf(fn))
 }
 export function every<T>(src: DataNode<T>, fn: ((row: T) => unknown) | string): EveryNode<T> {
-  return new EveryNode(src.runtime, src, colPred(fn))
+  return new EveryNode(src.runtime, src, colPred(fn), fieldOf(fn))
 }
 // Dispatch mirrors v2: a function-valued second arg selects the 3-arg
 // incremental form (add, remove, init); otherwise (fn, init) general fold.

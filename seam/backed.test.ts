@@ -50,20 +50,33 @@ afterEach(() => {
   throw new Error(`the test left ${owner === null ? 'a batch' : `a take on ${JSON.stringify(owner.opName)}`} open; it was closed`)
 })
 
-// A backing bound to data, listening, with rows already taken.
+// A backing bound to data, with rows already taken. Nothing listens yet:
+// the first take after a listener comes is the read-again take (B5), unless
+// an empty take comes between (switch(), below).
 function setup(rows: Record<string, unknown> = {}): { b: RefBacking; h: any } {
   const b = new RefBacking({ rows })
   const h = backed(b)
-  b.take() // the take that turns listening on (B5); its window is empty
+  b.take() // nothing in its window: tells nothing
   return { b, h }
 }
 
-test('backed: backed() binds the backing once and listens to the whole row', () => {
+// After the first listener: an empty take turns listening on (B5), so the
+// takes after it are told in full.
+function switched(b: RefBacking): void {
+  assert.strictEqual(b.take().kind, 'none')
+  assert.strictEqual(b.listening.lastTake, true)
+}
+
+test('backed: backed() binds the backing once and does not listen until a listener comes', () => {
   const { b, h } = setup({ a: 1 })
   assert.strictEqual(b.calls.bind, 1)
-  assert.deepStrictEqual(b.listens, [{ on: true, fields: null }])
+  assert.deepStrictEqual(b.listens, []) // nothing listens at bind (BACKING.md B7)
   assert.ok(h[node] instanceof BackedSource)
   assert.strictEqual(h[node].kind, 'source')
+  const s = h.sink({ apply: () => {} })
+  assert.deepStrictEqual(b.listens, [{ on: true, fields: null }]) // a sink reads the whole row
+  s.dispose()
+  assert.deepStrictEqual(b.listens, [{ on: true, fields: null }, { on: false, fields: null }])
 })
 
 test('backed: a read by key is one backing read and one new frozen value', () => {
@@ -153,6 +166,7 @@ test('backed: versionOf reads the version from the backing; none is undefined', 
 test('backed: a take is one commit, merged by data\'s rules; whole-row updates; bit 3 makes no delta', () => {
   const { b, h } = setup({ u: { v: 1 }, r: { v: 2 }, ur: { v: 3 }, s: 5, same: { q: 1 } })
   const { batches } = record(h)
+  switched(b) // a take told in full: notices, each with its flags
   b.write('u', ['v'], 10) // update
   b.remove('r') // remove
   b.set('n', { v: 0 }) // add
@@ -441,8 +455,8 @@ test('backed: a sink attached while a take that commits nothing is told attaches
     listen: (on, f) => ref.listen(on, f),
   }
   const h = backed(wrapped)
-  ref.take() // the switch take; its window is empty
   const seen = record(h)
+  ref.take() // the switch take, after the first listener; its window is empty
   const inits: unknown[] = []
   const applied: unknown[] = []
   ref.set('a', 1) // the same value: bit 3
@@ -501,13 +515,13 @@ test('backed: backed(backing, { runtime }) commits on that runtime; two servers 
   assert.strictEqual(A[node].runtime, rtA)
   assert.strictEqual(B[node].runtime, rtB)
   assert.notStrictEqual(A[node].runtime, runtime())
-  refA.take()
-  refB.take()
   const sumA = A.sum()
   const sumB = B.sum()
   assert.strictEqual(sumA[node].runtime, rtA) // a view commits on its parent's runtime
   const seenA = record(A)
   const seenB = record(B)
+  refA.take() // the switch takes, after the first listeners: the takes below are told in full
+  refB.take()
   const seqA = rtA.seq
   const seqB = rtB.seq
   const seqDefault = runtime().seq
@@ -629,8 +643,8 @@ test('backed: a key is read only for a row the take makes a delta for; a number 
     }
   })({ rows: { a: 1 } })
   const L = backed(liar)
-  liar.take()
   const lseen = record(L)
+  liar.take() // the switch take: the next is told in full, and its new row's key is asked
   liar.set('d', 2)
   assert.throws(() => liar.take(), /broke B6.*has no key/)
   assert.deepStrictEqual(lseen.batches, [])

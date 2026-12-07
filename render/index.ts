@@ -83,7 +83,7 @@
 import type {
   CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey,
 } from '../contract/delta.ts'
-import { DataNode, SourceNode, reheight } from '../kernel/node.ts'
+import { DataNode, SourceNode, backedOf, reheight } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
@@ -1136,6 +1136,10 @@ export class MirrorNode<T> extends DataNode<T> {
     if (i >= 0) cur.children.splice(i, 1)
     ;(this.parents as DataNode<any>[])[0] = nextNode
     nextNode.children.push(this)
+    // data 5: a backed source's listeners are its children (BACKING.md
+    // section 6): the mirror leaves the one and comes to the other, whole-row
+    if (i >= 0) backedOf(cur)?.nodeLeft(this)
+    backedOf(nextNode)?.nodeCame(this, null)
     // Keep topological legality for future commits: height only ever grows,
     // and the growth PROPAGATES to descendants (reheight). Pre-fix, nodes
     // created downstream BEFORE a repoint kept their construction-time height
