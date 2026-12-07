@@ -2873,6 +2873,56 @@ test('a mirror over a mirror, or over a tap of one, reads what a mirror made now
   same(cases, 40)
 })
 
+// A mirror that moves between an ordered view and an unordered one, both
+// with no rows, gives no batch: every mirror below it whose order is its
+// own turns with it at once, through taps and mirrors, however deep.
+test('a mirror three or four levels below a mirror that moves between an ordered view and an unordered one, both with no rows, turns with it (through taps and mirrors, in a batch and not)', () => {
+  const fails: string[] = []
+  let cases = 0
+  for (const shape of ['m-m-m', 'm-t-m-m', 'm-m-t-m', 'm-t-m-t-m'])
+    for (const [from, to] of [['ordEmpty', 'unEmpty'], ['unEmpty', 'ordEmpty']])
+      for (const inBatch of [false, true]) {
+        const rt = new Runtime()
+        const S: any = $({ a: { n: 3 }, b: { n: 1 } }, { runtime: rt })
+        const views: Record<string, any> = {
+          ordEmpty: S.filter((r: any) => r.n > 100).az('n'),
+          unEmpty: S.filter((r: any) => r.n > 100),
+        }
+        const inner = views[from].mirror()
+        const chain = [inner]
+        for (const step of shape.split('-').slice(1)) {
+          const h = chain[chain.length - 1]
+          chain.push(step === 't' ? h.tap(() => {}) : h.mirror())
+        }
+        const last = chain[chain.length - 1]
+        const above = chain[chain.length - 2]
+        conform(last[node]) // connected before the move: every batch legal, replayed onto its state
+        const check = (when: string) => {
+          const fresh = above.mirror()
+          const got = [JSON.stringify(last[value]), JSON.stringify(last[node].currentOrder())] // the keys in order too
+          const want = [JSON.stringify(fresh[value]), JSON.stringify(fresh[node].currentOrder())]
+          fresh.dispose()
+          if (got[0] !== want[0] || got[1] !== want[1]) throw new Error(`${when}: ${got.join(' ')}, not ${want.join(' ')}`)
+        }
+        try {
+          if (inBatch) rt.batch(() => inner.set(views[to]))
+          else inner.set(views[to])
+          check('after the move')
+          S.set('d', { n: 200 }) // a row every view holds now
+          check('after an add')
+          S.set('e', { n: 300 })
+          check('after a second add')
+          S.get('d').remove()
+          check('after a remove')
+        } catch (e: any) {
+          fails.push(`${shape}, ${from} to ${to}${inBatch ? ', in a batch' : ''}: ${(e.errors?.[0] ?? e).message}`)
+        }
+        cases++
+      }
+  same(fails, [])
+  same(cases, 16)
+})
+
 // A mirror made inside a batch takes, at its commit, its parent's change
 // since it was made (its birth). Its parent, a mirror that moved on in the
 // batch between an ordered view and an unordered one that both hold no
