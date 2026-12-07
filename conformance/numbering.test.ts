@@ -29,8 +29,12 @@
 //   inside an open batch on the same runtime that writes a plain control
 //   source (the reads a server's own writes meet: every view recomputes
 //   from its parents, SCHEDULE clause 2b), and from inside each take, after
-//   its first notice (as C3's clause 2 test reads). A against B each time;
+//   its first item (as C3's clause 2 test reads). A against B each time;
 //   the batch's reads against P too, as above.
+// - One seed in four runs with overflow on (BACKING.md B5): every take with
+//   rows, or every second, tells some of its rows as read-again items beside
+//   notices for the others, the same rows on A and B, so every operator
+//   meets read-again takes across two numberings.
 //
 // The outputs include views over bucket views (group and distinct: limit,
 // reverse, ties, both reduce forms) and a union of a plain group view and a
@@ -299,7 +303,8 @@ interface Side {
   subs: Sub[] // every subscription, in the order made
   run(step: Step, after: () => void): void // the step's actions, after() past each one
   inBatch(t: number, read: () => void): void // read() inside an open batch that writes ctl's t
-  inTake: Shown | null // A and B: what show() read from inside the last take (after its first notice)
+  inTake: Shown | null // A and B: what show() read from inside the last take (after its first item)
+  told: { again: number; mixed: number } // A and B: read-again items told, and takes that mixed them with notices
 }
 
 // ── canonical forms ──────────────────────────────────────────────────────────
@@ -565,19 +570,26 @@ function pathSub(X: any, k: string): Sub {
 const OTHER = { o1: { g: 'x' }, o2: { g: 'w' }, o3: { g: 'v' }, o4: { g: 'x' } }
 
 // A reference backing as data meets it, with `hook` run (once) after the
-// next notice data is told: a read from inside a take.
+// next item data is told, a notice or a read-again item: a read from inside
+// a take.
 function hooked(ref: RefBacking, hook: { after: (() => void) | null }): RowBacking {
+  const after = (): void => {
+    const f = hook.after
+    hook.after = null
+    f?.()
+  }
   return {
     bind: (t: Teller) =>
       ref.bind({
         begin: (bytes) => t.begin(bytes),
         notice: (...a) => {
           t.notice(...a)
-          const f = hook.after
-          hook.after = null
-          f?.()
+          after()
         },
-        again: (...a) => t.again(...a),
+        again: (...a) => {
+          t.again(...a)
+          after()
+        },
         end: () => t.end(),
         abort: (r) => t.abort(r),
       }),
@@ -609,7 +621,9 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     })
   } else {
     // A and B: two numberings of the same rows; half the runs give freed
-    // places to new keys (B6), half hand out Node Buffers
+    // places to new keys (B6), half hand out Node Buffers, and one in four
+    // tells some rows of its takes as read-again items beside notices for
+    // the others (B5's overflow)
     backing = new RefBacking({
       rows: structuredClone(init),
       numbering: name === 'A' ? { seed: seed * 2 + 1 } : seed % 3 === 0 ? 'arrival' : { seed: seed * 2 + 2 },
@@ -618,6 +632,7 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
       // B's takes tell their rows in number order, A's in the order they
       // changed: the rows of one commit come in two orders
       tell: name === 'B' ? 'number' : 'change',
+      overflow: seed % 4 === 3 ? 1 + ((seed >> 2) & 1) : 0, // 3: every take, 7: every second
     })
     const rt = new Runtime()
     X = backed(hooked(backing, hook), { runtime: rt })
@@ -699,6 +714,7 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     backing,
     inBatch,
     inTake: null,
+    told: { again: 0, mixed: 0 },
     run(step, after) {
       if (step.ctl !== null) {
         ctl.set(step.ctl[0], structuredClone(step.ctl[1]))
@@ -710,8 +726,10 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
         hook.after = () => {
           side.inTake = show(side)
         }
-        backing.take()
+        const r = backing.take()
         hook.after = null
+        side.told.again += r.again
+        if (r.again > 0 && r.again < r.items) side.told.mixed++
       } else batch(() => step.writes.forEach(apply))
       after()
       if (step.repoint) {
@@ -810,7 +828,8 @@ function textKeysOnly(side: Side, where: string): void {
 
 test(`C4: two numberings give the same outputs, and agree with a plain source (${SEEDS} seeded runs of ${TAKES} takes)`, () => {
   const covered = new Set<string>()
-  let inTakes = 0 // takes read from inside, after their first notice
+  let inTakes = 0 // takes read from inside, after their first item
+  let agains = 0 // read-again items told on A in overflow's seeds
   for (let seed = 1; seed <= SEEDS; seed++) {
     const { init, steps } = plan(seed)
     const sides = (['A', 'B', 'P'] as const).map((n) => build(n, init, seed))
@@ -846,7 +865,7 @@ test(`C4: two numberings give the same outputs, and agree with a plain source ($
     let differ = false
     steps.forEach((step, i) => {
       for (const s of sides) s.run(step, () => s.subs.forEach((x) => x.cut()))
-      // from inside the take, after its first notice: A and B alike
+      // from inside the take, after its first item: A and B alike
       assert.strictEqual(A.inTake === null, B.inTake === null, `seed ${seed}, take ${i + 1}: one side read inside its take, the other did not`)
       if (A.inTake !== null) {
         compare(A.inTake.reads, (B.inTake as Shown).reads, `seed ${seed}, take ${i + 1}, inside the take`, 'A', 'B')
@@ -856,7 +875,15 @@ test(`C4: two numberings give the same outputs, and agree with a plain source ($
       if (J(nums(A)) !== J(nums(B))) differ = true
     })
     assert.ok(differ, `seed ${seed}: A and B numbered the rows alike`)
+    // overflow's seeds: read-again items came, beside notices in one take
+    // (the same on A and B: the same rows are picked by text key)
+    assert.deepStrictEqual(B.told, A.told, `seed ${seed}: A and B were told different read-again items`)
+    if (seed % 4 === 3) {
+      assert.ok(A.told.mixed >= 2, `seed ${seed}: overflow mixed read-again items with notices in only ${A.told.mixed} takes`)
+      agains += A.told.again
+    } else assert.strictEqual(A.told.again, 0, `seed ${seed}: a read-again item came without overflow`)
   }
+  assert.ok(agains >= 20, `only ${agains} read-again items across overflow's seeds`)
   assert.strictEqual(inTakes, SEEDS * TAKES, 'every take was read from inside')
   const missing = [...registry.keys()].filter((n) => !covered.has(n))
   assert.deepStrictEqual(missing, [], 'every registry operator is built')

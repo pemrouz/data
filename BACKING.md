@@ -756,7 +756,7 @@ planted in a scratch copy (a reviewer shows it).
   order. The reads are made after the first state and after each take,
   and also inside an open batch on the same runtime (`batch()` with a
   write to a plain control source, the reads made inside it) and from
-  inside each take (after its first notice, as C3's clause 2 test reads):
+  inside each take (after its first item, as C3's clause 2 test reads):
   A against B, exactly, each time. The subscriptions add `connect(obj,
   prop)` and a DOM text binding; a DOM `list` over an unordered view is
   refused on A and B (item 6), and the test checks that it is. The
