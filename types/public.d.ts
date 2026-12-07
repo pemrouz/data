@@ -275,7 +275,9 @@ export interface CountBucket {
 }
 
 export interface Ops<T> {
-  // row ops (keyed output — no order channel)
+  // row ops (keyed output — no order channel). A row the pred/fn THROWS on is
+  // left out of the view until that row changes; the write that brought it
+  // throws an AggregateError naming the row, after the commit (SCHEDULE 4).
   filter(pred: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<KeyedOf<T>>
   // W10: dep = the explicit re-scope subscription — its commits re-evaluate
   // the predicate over every row (O(moved) deltas, no teardown/rebuild).
@@ -292,6 +294,8 @@ export interface Ops<T> {
 
   // ordered views — ARRAYS in rank order; window sizes are reactive slots
   az(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): OrderedData<T>
+  // za(cmp) is az(cmp) read backwards, so a tiebreak written INSIDE cmp reverses
+  // too; a tie cmp leaves open (returns 0) stays in arrival order, either way.
   za(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): OrderedData<T>
   top(n: Reactive<number>): OrderedData<T>
   limit(n: Reactive<number>): OrderedData<T>
@@ -317,6 +321,8 @@ export interface Ops<T> {
   some<C extends ColOf<T>>(col: C): Scalar<boolean>
   every<C extends ColOf<T>>(col: C): Scalar<boolean>
   // reduce's init is the fold's identity ELEMENT — a plain value, never a view.
+  // An object init is structuredClone'd for every fold, so it must be cloneable
+  // (a function inside it throws), and a class instance comes back as a plain object.
   reduce<A>(fn: (acc: A, row: RowOf<T>, key: RowKey) => A, init: A): Scalar<A>
   reduce<A>(
     add: (acc: A, row: RowOf<T>, key: RowKey) => A,
@@ -332,6 +338,13 @@ export interface Ops<T> {
 
   // buckets
   group(fn: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<Record<string, Record<string, RowOf<T>>>>
+  // distinct buckets a primitive by String(v) (so 1 and '1' share a bucket) and
+  // an object by structure: two objects are one value when their JSON is equal
+  // with the keys sorted (arrays keep their order). Structural equality is for
+  // JSON-safe rows only: an undefined field is ignored, and a value JSON cannot
+  // write (a cycle, a BigInt) falls back to one shared "[object Object]" bucket.
+  // A string equal to an object's JSON text shares that object's bucket, and so
+  // do a Map and a Set (both write as {}).
   distinct(): ReadonlyData<Record<string, RowOf<T>>>
   distinct<U>(fn: (row: RowOf<T>) => U): ReadonlyData<Record<string, U>>
 

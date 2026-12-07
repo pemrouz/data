@@ -130,7 +130,7 @@ function resolveNode(target: unknown): DataNode<any> {
 
 // Reject/flush-error delivery shared by ingest() and lane(). Clause 10d
 // promises rejects are surfaced AFTER the flush — including when an effect
-// SINK throws during that flush (clause 4's AggregateError): the reject
+// SINK or a view throws during that flush (clause 4's AggregateError): the reject
 // report must never be swallowed by a failing subscriber. With onReject the
 // rejects are delivered first and the flush error rethrows; without it, both
 // classes surface as ONE AggregateError (rejects + the effect failure).
@@ -153,7 +153,7 @@ function finishIngest(
     else
       throw new AggregateError(
         [...rejects.map((rj) => rj.error), flushError],
-        `data: ${verb}() rejected ${rejects.length} of ${total} record(s) AND effect sink(s) failed during the commit — the rest committed; pass opts.onReject to consume rejects without throwing`,
+        `data: ${verb}() rejected ${rejects.length} of ${total} record(s) AND view(s) or effect sink(s) failed during the commit — the rest committed; pass opts.onReject to consume rejects without throwing`,
       )
   }
   if (flushError !== NO_FLUSH_ERROR) throw flushError

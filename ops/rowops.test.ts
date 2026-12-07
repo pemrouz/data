@@ -4,6 +4,7 @@
 // fail-fasts: v2's non-predicate filter forms died LATE with a bare "pred is
 // not a function" on the first write — and stayed SILENT over an empty
 // source until a row arrived.
+// Plus what a predicate/fn that THROWS on a row does (clause 4, VERSION 5).
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -86,4 +87,113 @@ test('W10: downstream aggregates ride a rescope consistently; registry routes fi
   same((total as any).value(), 4) // the chain re-scoped without reconstruction
   same(registry.get('filter')!.create(src, (r: any) => r.n > 0, epoch) instanceof RescopeFilterNode, true)
   assert.throws(() => rescopeFilter(src, () => true, {} as any), /explicit re-scope subscription/)
+})
+
+// ── a function that throws on a row (SCHEDULE clause 4, VERSION 5) ───────────
+// filter and map leave the row OUT of their view and carry on; the runtime
+// names the rows once per view per commit in the flush's AggregateError, with
+// the first throw as `cause`. Before, the throw escaped the commit half-way and
+// wedged the whole runtime: the fero site's café demo, one cat with a null
+// mood, stopped every later write in the process.
+
+type Cat = { mood: string } | null
+const hungry = (c: any) => c.mood === 'hungry' // throws on a null row
+const thrown = (f: () => unknown): any => {
+  try {
+    f()
+  } catch (e) {
+    return e
+  }
+  return null
+}
+
+test('filter: a row the predicate throws on is left out; the rest of the batch lands; one error names the rows', () => {
+  const rt = new Runtime()
+  const cats = new SourceNode<Cat>(rt, { luna: { mood: 'hungry' } })
+  const f = filter(cats, hungry)
+  conform(f)
+  const e = thrown(() =>
+    rt.batch(() => {
+      cats.write('mochi', [], null)
+      cats.write('biscuit', [], { mood: 'hungry' }) // a good row in the same batch still lands
+      cats.write('nori', [], null)
+    }),
+  )
+  ok(e instanceof AggregateError)
+  same(e.message, 'data: 1 view(s) failed during commit')
+  same(e.errors.length, 1)
+  same(e.errors[0].message, 'data: filter threw on 2 rows ("mochi", "nori") — left out of that view until they change')
+  ok(e.errors[0].cause instanceof TypeError)
+  same([...f.snapshot().keys()], ['luna', 'biscuit'])
+  same(cats.rowCount(), 4) // every write committed
+
+  // A member whose row starts throwing leaves (a legal remove downstream); a
+  // left-out row that stops throwing joins; removing a left-out row is a no-op.
+  ok(thrown(() => cats.write('luna', [], null)) instanceof AggregateError)
+  ok(!f.hasRow('luna'))
+  cats.write('mochi', [], { mood: 'hungry' })
+  same([...f.snapshot().keys()], ['biscuit', 'mochi'])
+  same(thrown(() => cats.remove('nori')), null)
+  same(thrown(() => cats.remove('luna')), null)
+  same([...f.snapshot().keys()], ['biscuit', 'mochi'])
+})
+
+test('filter(fn, dep): the re-scope sweep leaves a throwing row out and names it', () => {
+  const rt = new Runtime()
+  const cats = new SourceNode<Cat>(rt, { luna: { mood: 'hungry' }, biscuit: { mood: 'sleepy' } })
+  const mood = new SourceNode<string>(rt, { m: 'hungry' }) // the dep
+  const f = rescopeFilter(cats, (c: any) => c.mood === mood.get('m'), mood)
+  conform(f)
+  ok(thrown(() => cats.write('mochi', [], null)) instanceof AggregateError)
+  const e = thrown(() => mood.write('m', [], 'sleepy')) // the dep fires: the sweep asks every row again
+  ok(e instanceof AggregateError)
+  same(e.errors.map((x: Error) => x.message), ['data: filter(rescope) threw on row "mochi" — left out of that view until the row changes'])
+  same([...f.snapshot().keys()], ['biscuit'])
+})
+
+test('map: a row fn throws on is left out — a later update maps it in (add), a throwing update maps it out (remove)', () => {
+  const rt = new Runtime()
+  const cats = new SourceNode<Cat>(rt, { luna: { mood: 'sleepy' } })
+  const m = map(cats, (c: any) => c.mood.toUpperCase())
+  conform(m)
+  const ops: string[] = []
+  m.connect({ wantsOrder: false, origin: null, apply: (b) => ops.push(...b.rows.map((d) => `${d.op}:${String(d.key)}`)) })
+  const e = thrown(() => cats.write('mochi', [], null))
+  ok(e instanceof AggregateError)
+  same(e.errors[0].message, 'data: map threw on row "mochi" — left out of that view until the row changes')
+  same([...m.snapshot().keys()], ['luna'])
+  cats.write('mochi', [], { mood: 'playful' }) // an update of a left-out row is an add
+  same(m.rowAt('mochi'), 'PLAYFUL')
+  ok(thrown(() => cats.write('luna', [], null)) instanceof AggregateError) // a throwing update is a remove
+  ok(!m.hasRow('luna'))
+  cats.remove('luna') // removing a left-out row emits nothing
+  same(ops, ['add:mochi', 'remove:luna'])
+})
+
+test('map: a row that maps to undefined is IN the view — left out is membership, not the value', () => {
+  const rt = new Runtime()
+  const s = new SourceNode<number>(rt, { a: 1 })
+  const m = map(s, () => undefined)
+  conform(m)
+  ok(m.hasRow('a'))
+  s.write('a', [], 2) // undefined → undefined: the equality cut-off, no phantom update
+  s.remove('a') // a legal remove of a live row (conform checks it)
+  ok(!m.hasRow('a'))
+})
+
+test('filter/map: a mid-batch read leaves a throwing row out too; the commit names it', () => {
+  const rt = new Runtime()
+  const cats = new SourceNode<Cat>(rt, { luna: { mood: 'hungry' } })
+  const f = filter(cats, hungry)
+  const m = map(cats, (c: any) => c.mood.toUpperCase())
+  let mid: unknown = null
+  const e = thrown(() =>
+    rt.batch(() => {
+      cats.write('mochi', [], null)
+      mid = { f: [...f.snapshot().keys()], m: [...m.snapshot()] } // the reads do not throw
+    }),
+  )
+  same(mid, { f: ['luna'], m: [['luna', 'HUNGRY']] })
+  ok(e instanceof AggregateError)
+  same(e.message, 'data: 2 view(s) failed during commit')
 })

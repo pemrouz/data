@@ -269,6 +269,24 @@ test('ties break by key insertion order, stable under value churn (re-ranked upd
   same([...v.currentOrder()], ['a', 'b', 'c', 'd'])
 })
 
+test('za(comparator) is the exact mirror of az(comparator): the tiebreak inside the comparator reverses too', () => {
+  const rt = new Runtime()
+  type P = { name: string; score: number }
+  const src = new SourceNode<P>(rt, { r1: { name: 'ann', score: 5 }, r2: { name: 'bob', score: 5 }, r3: { name: 'cy', score: 9 } })
+  // score descending, then name A→Z: the tiebreak is written INTO the comparator
+  const cmp = (a: P, b: P) => b.score - a.score || a.name.localeCompare(b.name)
+  const up = az(src, cmp)
+  const down = za(src, cmp)
+  conform(up)
+  conform(down)
+  same([...up.currentOrder()], ['r3', 'r1', 'r2']) // cy, ann, bob
+  same([...down.currentOrder()], ['r2', 'r1', 'r3']) // bob, ann, cy — names Z→A as well
+  // a comparator that does NOT break the tie leaves it to arrival order, in BOTH
+  const flat = (a: P, b: P) => b.score - a.score
+  same([...az(src, flat).currentOrder()], ['r3', 'r1', 'r2'])
+  same([...za(src, flat).currentOrder()], ['r1', 'r2', 'r3'])
+})
+
 test('undefined / null / NaN sort keys order LAST in BOTH directions (tie: insertion order)', () => {
   const rt = new Runtime()
   const src = new SourceNode<Row>(rt, {

@@ -54,8 +54,8 @@ Inside the repo nothing goes through `dist/`: fero imports
 ## The contract
 
 Everything runs under an **executable timing contract** —
-[contract/SCHEDULE.md](contract/SCHEDULE.md) (`SCHEDULE_VERSION 4`): batch
-commit semantics, read-your-writes, effect isolation, origin-token echo
+[contract/SCHEDULE.md](contract/SCHEDULE.md) (`SCHEDULE_VERSION 5`): batch
+commit semantics, read-your-writes, effect and operator isolation, origin-token echo
 suppression, snapshot-then-deltas subscriptions, emission legality, the
 deep-path law, and the value-domain portability table, each pinned by
 [conformance/schedule.test.ts](conformance/schedule.test.ts).

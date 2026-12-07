@@ -58,9 +58,38 @@ export function assertOracle<T>(
     throw new Error(`${msg}: size actual ${actual.size} != oracle ${expected.size}`)
   for (const [k, v] of expected) {
     if (!actual.has(k)) throw new Error(`${msg}: missing key ${String(k)}`)
-    // structural equality (property-order-insensitive, NaN-aware) — a keyed
-    // record whose property order is history-dependent must still oracle-check
+    // the oracle's equality, by kind (see replay.ts): key order never counts,
+    // so a keyed record whose property order is history-dependent still checks
     if (!deepEq(actual.get(k), v))
       throw new Error(`${msg}: value at ${String(k)}: ${JSON.stringify(actual.get(k))} != ${JSON.stringify(v)}`)
+  }
+}
+
+// The same check for a scalar node: its value() equals a naive recompute.
+// conformScalar hears only the batches a node emits, so it cannot see a node
+// that should have emitted and did not (its value() then keeps the old one).
+// A test calls this after each write to catch that.
+export function assertScalarOracle(
+  node: DataNode<never> & { value(): unknown },
+  oracle: () => unknown,
+  msg = 'scalar oracle mismatch',
+): void {
+  const actual = node.value()
+  const expected = oracle()
+  if (!deepEq(actual, expected)) throw new Error(`${msg}: ${show(actual)} != ${show(expected)}`)
+}
+
+// A value for a message: JSON, with a Map's entries, a Set's members and an
+// array's holes and named keys shown.
+function show(x: unknown): string {
+  try {
+    return JSON.stringify(x, (_k, v) =>
+      v instanceof Map ? { Map: [...v] }
+      : v instanceof Set ? { Set: [...v] }
+      : Array.isArray(v) && Object.keys(v).length !== v.length ? { ...v, length: v.length }
+      : v,
+    )
+  } catch {
+    return String(x)
   }
 }

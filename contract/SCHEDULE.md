@@ -1,4 +1,4 @@
-# SCHEDULE.md — the v4 timing & consistency contract (SCHEDULE_VERSION 4)
+# SCHEDULE.md — the v4 timing & consistency contract (SCHEDULE_VERSION 5)
 
 This document is versioned and contract-tested: the executable suite in
 [../conformance/schedule.test.ts](../conformance/schedule.test.ts) covers every numbered clause
@@ -26,11 +26,21 @@ superset of v2's per-write settle, never a replacement.
    propagate in topological order by node height (height = 1 + max(parent heights)). Each
    node processes each commit exactly once. No node or sink ever observes a half-applied
    graph.
-4. **Effects last, isolated.** Effect sinks (tap fns, connect fns, DOM sinks) run after all
-   operator state is settled, in topological order, each exception-isolated; failures collect
-   into one `AggregateError` thrown after the drain completes.
+4. **Effects last, isolated — and operators isolated too.** Effect sinks (tap fns, connect
+   fns, DOM sinks) run after all operator state is settled, in topological order, each
+   exception-isolated; failures collect into one `AggregateError` thrown after the drain
+   completes. Operators are exception-isolated the same way (SCHEDULE_VERSION 5): a function
+   that throws inside one operator never starves the commit — every other node settles, every
+   effect runs, and the failure joins the same `AggregateError` with the original throw as its
+   `cause`. A row operator (`filter`, `map`, the compare filters) leaves the row its function
+   threw on OUT of its view, exactly as if the row did not match, and asks again when that row
+   next changes; any other operator that throws mid-settle is stopped (disposed, as if its owner
+   had called `dispose()`), because its state can no longer be trusted. However a commit ends,
+   it leaves nothing behind: the next commit, on any source, starts clean.
 5. **Re-entrancy.** A write issued inside an effect queues as the NEXT commit, drained FIFO
-   after the current flush completes. Cascades are bounded by a cycle cap (dev-mode error).
+   after the current flush completes. Cascades are bounded by a cycle cap (dev-mode error). The
+   cap fires between commits and drops the rest of the queued cascade, so every write that ran
+   has committed and a later write, on any source, starts clean (SCHEDULE_VERSION 5).
 6. **Origin tokens.** Every batch carries the `origin` of the commit that produced it. A sink
    declares its origin for suppression — `if (batch.origin === mine) return`, and a declared
    entry origin is suppressed at the kernel — declarative, timing-independent. A re-entrant

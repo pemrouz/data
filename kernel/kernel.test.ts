@@ -1328,3 +1328,49 @@ test('batch consolidation: a field write, then the row before written back whole
   same(batches[0].rows[0].op, 'update')
   same((batches[0].rows[0] as any).path, [])
 })
+
+// Views and effects are exception-isolated (SCHEDULE clause 4, VERSION 5), so only
+// a fault in the runtime's own fan-out can still unwind a commit. Whatever unwinds
+// it, the next commit must start clean: the stale agenda and emit lists used to
+// ride into it — a filter re-processed the failed commit's batch instead of the new
+// one, and the source's sinks got the failed commit delivered late, twice over.
+test('a commit that unwinds mid-way leaves nothing behind for the next one', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, {})
+  const seen: number[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b: CommitBatch<any>) => seen.push(b.seq) })
+  const f = filter(src, () => true)
+  conform(f)
+  class FaultyChild extends DataNode<any> {
+    armed = true
+    ingest(from: DataNode<any>, b: CommitBatch<any>): void {
+      if (this.armed) {
+        this.armed = false
+        throw new Error('fan-out fault')
+      }
+      super.ingest(from, b)
+    }
+    settle() {
+      return null
+    }
+    snapshot() {
+      return new Map()
+    }
+  }
+  new FaultyChild(rt, 'operator', 'faulty', [src])
+  assert.throws(() => src.write('a', [], 1), /fan-out fault/)
+  src.write('b', [], 2)
+  same(seen, [rt.seq]) // this commit, once — the failed one is not redelivered
+  assert.ok(f.hasRow('b'))
+})
+
+test('a commit where a view AND an effect throw names both in the AggregateError', () => {
+  const rt = new Runtime()
+  const src = new SourceNode<any>(rt, {})
+  filter(src, (r: any) => r.x > 0)
+  src.connect({ wantsOrder: false, origin: null, apply() { throw new Error('sink boom') } })
+  assert.throws(
+    () => src.write('a', [], null),
+    (e: any) => e instanceof AggregateError && e.message === 'data: 1 view(s) and 1 effect(s) failed during commit' && e.errors.length === 2,
+  )
+})

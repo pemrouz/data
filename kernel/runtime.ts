@@ -5,7 +5,7 @@
 // independent graphs per page, per-test isolated runtimes, worker-hosted
 // graphs by construction.
 
-import type { CommitBatch, OriginToken } from '../contract/delta.ts'
+import type { CommitBatch, OriginToken, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, SourceNode } from './node.ts'
 
 export interface CommitInfo {
@@ -37,6 +37,12 @@ export class Runtime {
   private defaultOrigin: OriginToken = Symbol('user')
   private hooks = new Set<(c: CommitInfo) => void>()
   private registry = new Set<WeakRef<DataNode<any>>>()
+  // Views that failed during the current flush (clause 4, VERSION 5): the count
+  // that names them in the flush's AggregateError, and this commit's rows a row
+  // operator left out (node → the keys its function threw on + the first error),
+  // reported once per view per commit.
+  private viewFailures = 0
+  private rowFaults: Map<DataNode<any>, { keys: RowKey[]; first: unknown }> | null = null
 
   // True during the apply phase of an open batch() — derived reads must
   // recompute pure (flush-on-read) rather than trust materialized state.
@@ -120,6 +126,29 @@ export class Runtime {
 
   register(node: DataNode<any>): void {
     this.registry.add(new WeakRef(node))
+  }
+
+  // Undo a construction that threw: dispose every node of this runtime built at
+  // or after `mark` (an id watermark, nextNodeIdMark() in node.ts). DataNode's
+  // constructor attaches to the parents BEFORE the subclass seeds, so a view
+  // whose function threw while seeding stayed attached with nobody holding it:
+  // it settled on every later commit and ran that function again.
+  disposeSince(mark: number): void {
+    for (const ref of this.registry) {
+      const n = ref.deref()
+      if (n !== undefined && n.id >= mark && !n.disposed) n.dispose()
+    }
+  }
+
+  // A row operator's function threw on one row during settle (filter/map —
+  // clause 4, VERSION 5). The operator leaves the row out and carries on; the
+  // runtime names it once per view per commit in the flush's AggregateError.
+  // Outside a flush (a mid-batch read, a construction) nothing calls this.
+  rowThrew(node: DataNode<any>, key: RowKey, e: unknown): void {
+    if (!this.flushing) throw e
+    const f = (this.rowFaults ??= new Map()).get(node)
+    if (f === undefined) this.rowFaults.set(node, { keys: [key], first: e })
+    else f.keys.push(key)
   }
 
   graph(): GraphNodeInfo[] {
@@ -267,14 +296,23 @@ export class Runtime {
   private flush(onDrop: ((seq: number, error: unknown) => void) | null = null): void {
     this.flushing = true
     this.drop = null
+    this.viewFailures = 0
     const errors: unknown[] = []
     let drops = 0
     try {
       let rounds = 0
       while (this.dirty.length > 0 || this.queue.length > 0) {
-        if (++rounds > REENTRANCY_CAP)
-          throw new Error(`data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits — cycle?`)
+        ++rounds
         if (this.dirty.length === 0) {
+          // The cycle cap (clause 5) fires only here, between commits: every
+          // write so far has committed, so dropping the rest of the cascade
+          // leaves nothing behind. It used to fire with the source still dirty
+          // and the queue full, and the next write — on ANY source — resumed
+          // the cycle and threw the same error.
+          if (rounds > REENTRANCY_CAP) {
+            this.queue.length = 0
+            throw new Error(`data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits — cycle?`)
+          }
           // Drain ONE queued re-entrant write per commit, FIFO (v2's transact
           // discipline: each queued write runs its own cascade).
           const q = this.queue.shift()!
@@ -318,10 +356,14 @@ export class Runtime {
       // One commit that did not complete, and nothing else: its error as it
       // was thrown. Otherwise clause 4's AggregateError, of every error.
       if (drops === 1 && errors.length === 1) throw errors[0]
+      const views = this.viewFailures
+      const fx = errors.length - views
       throw new AggregateError(
         errors,
         drops === 0
-          ? `data: ${errors.length} effect(s) failed during commit`
+          ? views === 0
+            ? `data: ${fx} effect(s) failed during commit`
+            : `data: ${views} view(s)${fx > 0 ? ` and ${fx} effect(s)` : ''} failed during commit`
           : `data: ${errors.length} error(s) during commit: ${drops} commit(s) did not complete (a settle threw), ${errors.length - drops} effect(s) failed`,
       )
     }
@@ -373,125 +415,153 @@ export class Runtime {
     const emitN = this._emitN
     const emitB = this._emitB
     const agenda = this._agenda
-
-    // Settle sources first (height 0), seeding the agenda with children.
-    // (settledSeq doubles as the enqueued-marker: enqueue sets it to -seq.)
-    const dirty = this.dirty
-    for (let di = 0; di < dirty.length; di++) {
-      const s = dirty[di]
-      s.inDirty = false
-      const t0 = measure ? performance.now() : 0
-      const batch = s.settle(seq, origin)
-      if (batch === null) continue
-      if (stats) stats.push({ id: s.id, deltas: countDeltas(batch), ms: performance.now() - t0 })
-      emitN.push(s)
-      emitB.push(batch)
-      const kids = s.children
-      for (let ki = 0; ki < kids.length; ki++) {
-        const c = kids[ki]
-        c.ingest(s, batch)
-        if (c.settledSeq !== seq && c.settledSeq !== -seq) {
-          c.settledSeq = -seq
-          agenda.push(c)
-        }
-      }
-    }
-    dirty.length = 0
-
-    // data 4 (K3): the nodes made inside the batch after a write above them
-    // settle at its commit, a parent's batch or not (DataNode.rebirth).
-    const born = this.born
-    this.sharedBirths = null
-    if (born !== null) {
-      this.born = null
-      for (let i = 0; i < born.length; i++) {
-        const n = born[i]
-        if (n.birth === null) continue // disposed, or cut off from a broken source
-        if (n.settledSeq !== -seq) {
-          n.settledSeq = -seq
-          agenda.push(n)
-        }
-      }
-    }
-
-    // Propagate in topological order by height (stable for equal heights).
-    agenda.sort(byHeight)
-    for (let i = 0; i < agenda.length; i++) {
-      const n = agenda[i]
-      if (n.settledSeq === seq) continue
-      n.settledSeq = seq
-      // made inside the batch: each parent's change since, or nothing to do
-      if (born !== null && n.birth !== null && !n.rebirth(seq, origin)) continue
-      const t0 = measure ? performance.now() : 0
-      const out = n.settle(seq, origin)
-      n.clearInputs()
-      if (out === null) continue
-      if (stats) stats.push({ id: n.id, deltas: countDeltas(out), ms: performance.now() - t0 })
-      emitN.push(n)
-      emitB.push(out)
-      const kids = n.children
-      for (let ki = 0; ki < kids.length; ki++) {
-        const c = kids[ki]
-        c.ingest(n, out)
-        if (c.settledSeq !== seq && c.settledSeq !== -seq) {
-          c.settledSeq = -seq
-          // Insert maintaining height order beyond the current cursor.
-          let j = agenda.length
-          while (j > i + 1 && agenda[j - 1].height > c.height) j--
-          agenda.splice(j, 0, c)
-        }
-      }
-    }
-
-    this.sharedNow = null // the born nodes have taken their parents' change
-
-    // Mid-batch attaches (clause 7): run after settle, before effects — the
-    // init snapshot is this commit's settled state, connectSeq() stamps
-    // bornSeq = seq so the effect loop below skips this batch for them.
-    // Exception-isolated like effects (clause 4).
-    if (this.attaches !== null) this.drainAttaches(errors)
-
-    // Effect phase: after ALL operator state is settled (clause 4), in
-    // topological order, exception-isolated. Each node's effects run off a
-    // SNAPSHOT (reused scratch): an effect that disposes a sibling
-    // subscription splices the live array, and pre-snapshot that shifted the
-    // cursor so the next sink silently skipped the commit. Tombstoned
-    // (dead) entries are skipped; entries born THIS commit (bornSeq === seq)
-    // are skipped too — their init snapshot already contains it.
     const fx = this._fx
-    for (let i = 0; i < emitN.length; i++) {
-      const effects = emitN[i].effects
-      if (effects.length === 0) continue
-      const batch = emitB[i]
-      fx.length = 0
-      // Filter AT PUSH time (W8/B4): dead, born-this-commit, and
-      // origin-suppressed entries never enter the snapshot — a fully
-      // suppressed fan-out (a replication peer applying its own origin with
-      // N subscribers) costs N identity compares and ZERO pushes, the
-      // clause-6 "one compare per sink" promise made literal. These three
-      // predicates are immutable for the duration of the batch; only `dead`
-      // can change mid-phase (an effect disposing a sibling), so it alone is
-      // re-checked in the run loop below.
-      for (let ei = 0; ei < effects.length; ei++) {
-        const entry = effects[ei]
-        if (entry.dead === true || entry.bornSeq === seq) continue
-        if (entry.origin !== null && entry.origin === batch.origin) continue // echo suppression
-        fx.push(entry)
-      }
-      for (let ei = 0; ei < fx.length; ei++) {
-        const entry = fx[ei]
-        if (entry.dead === true) continue // tombstoned by an earlier effect this phase
-        try {
-          entry.apply(batch)
-        } catch (e) {
-          errors.push(e)
+
+    // A commit leaves nothing behind, however it ends. A throw used to escape
+    // with the scratch below still full — the next commit, on ANY source,
+    // re-settled the stale agenda (re-running the function that threw) and
+    // re-delivered the stale emit lists: one bad filter stopped every later
+    // write in the process. Views and effects are isolated below, so only an
+    // internal fault can still unwind this far; `done` keeps the cleanup off
+    // the hot path.
+    let done = false
+    try {
+      // Settle sources first (height 0), seeding the agenda with children.
+      // (settledSeq doubles as the enqueued-marker: enqueue sets it to -seq.)
+      const dirty = this.dirty
+      for (let di = 0; di < dirty.length; di++) {
+        const s = dirty[di]
+        s.inDirty = false
+        const t0 = measure ? performance.now() : 0
+        const batch = s.settle(seq, origin)
+        if (batch === null) continue
+        if (stats) stats.push({ id: s.id, deltas: countDeltas(batch), ms: performance.now() - t0 })
+        emitN.push(s)
+        emitB.push(batch)
+        const kids = s.children
+        for (let ki = 0; ki < kids.length; ki++) {
+          const c = kids[ki]
+          c.ingest(s, batch)
+          if (c.settledSeq !== seq && c.settledSeq !== -seq) {
+            c.settledSeq = -seq
+            agenda.push(c)
+          }
         }
       }
+      dirty.length = 0
+
+      // data 4 (K3): the nodes made inside the batch after a write above them
+      // settle at its commit, a parent's batch or not (DataNode.rebirth).
+      const born = this.born
+      this.sharedBirths = null
+      if (born !== null) {
+        this.born = null
+        for (let i = 0; i < born.length; i++) {
+          const n = born[i]
+          if (n.birth === null) continue // disposed, or cut off from a broken source
+          if (n.settledSeq !== -seq) {
+            n.settledSeq = -seq
+            agenda.push(n)
+          }
+        }
+      }
+
+      // Propagate in topological order by height (stable for equal heights).
+      agenda.sort(byHeight)
+      for (let i = 0; i < agenda.length; i++) {
+        const n = agenda[i]
+        if (n.settledSeq === seq) continue
+        n.settledSeq = seq
+        // made inside the batch: each parent's change since, or nothing to do
+        if (born !== null && n.birth !== null && !n.rebirth(seq, origin)) continue
+        const t0 = measure ? performance.now() : 0
+        let out: CommitBatch<any> | null
+        try {
+          out = n.settle(seq, origin)
+        } catch (e) {
+          // Operators are exception-isolated like effects (clause 4, VERSION
+          // 5). A view whose settle threw stopped mid-update, so its state
+          // can't be trusted: it stops for good (disposed, as if its owner had
+          // called dispose()). Every other node still settles, every effect
+          // still runs, and the failure joins the flush's AggregateError.
+          n.clearInputs()
+          this.stopView(n, e, errors)
+          continue
+        }
+        n.clearInputs()
+        if (out === null) continue
+        if (stats) stats.push({ id: n.id, deltas: countDeltas(out), ms: performance.now() - t0 })
+        emitN.push(n)
+        emitB.push(out)
+        const kids = n.children
+        for (let ki = 0; ki < kids.length; ki++) {
+          const c = kids[ki]
+          c.ingest(n, out)
+          if (c.settledSeq !== seq && c.settledSeq !== -seq) {
+            c.settledSeq = -seq
+            // Insert maintaining height order beyond the current cursor.
+            let j = agenda.length
+            while (j > i + 1 && agenda[j - 1].height > c.height) j--
+            agenda.splice(j, 0, c)
+          }
+        }
+      }
+
+      this.sharedNow = null // the born nodes have taken their parents' change
+
+      // Rows a filter/map left out this commit: one error per view.
+      if (this.rowFaults !== null) this.reportRows(errors)
+
+      // Mid-batch attaches (clause 7): run after settle, before effects — the
+      // init snapshot is this commit's settled state, connectSeq() stamps
+      // bornSeq = seq so the effect loop below skips this batch for them.
+      // Exception-isolated like effects (clause 4).
+      if (this.attaches !== null) this.drainAttaches(errors)
+
+      // Effect phase: after ALL operator state is settled (clause 4), in
+      // topological order, exception-isolated. Each node's effects run off a
+      // SNAPSHOT (reused scratch): an effect that disposes a sibling
+      // subscription splices the live array, and pre-snapshot that shifted the
+      // cursor so the next sink silently skipped the commit. Tombstoned
+      // (dead) entries are skipped; entries born THIS commit (bornSeq === seq)
+      // are skipped too — their init snapshot already contains it.
+      for (let i = 0; i < emitN.length; i++) {
+        const effects = emitN[i].effects
+        if (effects.length === 0) continue
+        const batch = emitB[i]
+        fx.length = 0
+        // Filter AT PUSH time (W8/B4): dead, born-this-commit, and
+        // origin-suppressed entries never enter the snapshot — a fully
+        // suppressed fan-out (a replication peer applying its own origin with
+        // N subscribers) costs N identity compares and ZERO pushes, the
+        // clause-6 "one compare per sink" promise made literal. These three
+        // predicates are immutable for the duration of the batch; only `dead`
+        // can change mid-phase (an effect disposing a sibling), so it alone is
+        // re-checked in the run loop below.
+        for (let ei = 0; ei < effects.length; ei++) {
+          const entry = effects[ei]
+          if (entry.dead === true || entry.bornSeq === seq) continue
+          if (entry.origin !== null && entry.origin === batch.origin) continue // echo suppression
+          fx.push(entry)
+        }
+        for (let ei = 0; ei < fx.length; ei++) {
+          const entry = fx[ei]
+          if (entry.dead === true) continue // tombstoned by an earlier effect this phase
+          try {
+            entry.apply(batch)
+          } catch (e) {
+            errors.push(e)
+          }
+        }
+      }
+      done = true
+    } finally {
+      if (!done) this.abandon()
+      fx.length = 0
+      emitN.length = 0
+      emitB.length = 0
+      agenda.length = 0
     }
-    fx.length = 0
-    emitN.length = 0
-    emitB.length = 0
-    agenda.length = 0
 
     if (stats) {
       const info: CommitInfo = { seq, origin, nodes: stats }
@@ -503,6 +573,52 @@ export class Runtime {
         }
       }
     }
+  }
+
+  // A view whose settle threw: name it in the flush's errors and stop it.
+  private stopView(n: DataNode<any>, e: unknown, errors: unknown[]): void {
+    this.viewFailures++
+    errors.push(
+      new Error(
+        `data: ${n.opName} view threw during a commit and is stopped (disposed) — the other views and effects still updated`,
+        { cause: e },
+      ),
+    )
+    try {
+      n.dispose()
+    } catch (d) {
+      errors.push(d)
+    }
+  }
+
+  // One error per view whose function threw on rows this commit: which rows,
+  // and that they stay out until they change. `cause` is the first throw.
+  private reportRows(errors: unknown[]): void {
+    for (const [n, f] of this.rowFaults!) {
+      this.viewFailures++
+      const k = f.keys
+      const shown = k.slice(0, 3).map((x) => JSON.stringify(x)).join(', ') + (k.length > 3 ? `, and ${k.length - 3} more` : '')
+      errors.push(
+        new Error(
+          k.length === 1
+            ? `data: ${n.opName} threw on row ${shown} — left out of that view until the row changes`
+            : `data: ${n.opName} threw on ${k.length} rows (${shown}) — left out of that view until they change`,
+          { cause: f.first },
+        ),
+      )
+    }
+    this.rowFaults = null
+  }
+
+  // The cleanup for a commit that unwound mid-way (an internal fault — views
+  // and effects never unwind it). Its sources leave the dirty list (pending
+  // deltas they did not settle ride their next write) and every node still
+  // holding this commit's input lets it go.
+  private abandon(): void {
+    for (const s of this.dirty) s.inDirty = false
+    this.dirty.length = 0
+    for (const n of this._agenda) n.clearInputs()
+    this.rowFaults = null
   }
 }
 

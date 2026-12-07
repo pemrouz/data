@@ -10,7 +10,7 @@ order verbs, one scalar shape, one batch envelope — that is the WHOLE
 protocol), incremental operators, native/wire/record subscriptions, and a DOM
 render layer (builders + classic/automatic JSX + a devtools panel), all under
 the EXECUTABLE timing contract [contract/SCHEDULE.md](contract/SCHEDULE.md)
-(`SCHEDULE_VERSION`, currently 4).
+(`SCHEDULE_VERSION`, currently 5).
 
 **This branch, `data-5`, is data 5** (`5.0.0-pre.0`, a pre-release; `main`
 stays on data 4 for fero v4): data 4 plus row versions on writes and on the
@@ -128,6 +128,18 @@ findings fixed — see the 2026-08 log entries).
   first-touch rows order desyncs replicas on compound array-born batches.
   `keyDomain` = emitted KEY IDENTITY (root mint mode; bucket views re-key to
   'string'), not orderedness.
+- **A throwing operator never wedges the runtime** (clause 4, VERSION 5):
+  `commitOnce` isolates each node's settle like an effect. filter/map leave
+  the row their function throws on out (`FilterNode.keep()`; MapNode keeps
+  membership — removing a left-out row is a no-op, updating one is an add)
+  and the runtime names it once per view per commit (`rowThrew`); any other
+  operator that throws mid-settle is disposed (`stopView`). A commit always
+  empties its scratch (`abandon()` on an internal unwind): pre-fix the stale
+  agenda made every later commit, on ANY source, rethrow. The cycle cap
+  fires only between commits and clears the queue. A view whose function
+  throws while SEEDING fails at the call and `operatorCall` disposes what it
+  built (`disposeSince`) — DataNode attaches to its parents before the
+  subclass seeds.
 - **Reject delivery survives a throwing effect sink** (`finishIngest`):
   ingest/lane deliver `onReject` even when the flush throws clause-4's
   AggregateError; without onReject both classes merge into ONE AggregateError.
