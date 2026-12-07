@@ -809,6 +809,71 @@ test('a view made inside an open batch applies that batch once: its first state 
   assert.deepStrictEqual(bad, [])
 })
 
+// data 4 (K3): a reactive view made before the batch reads its argument's
+// new value inside the batch (clause 2), but takes it only at the commit
+// after, through its hidden param source. A view made over it after a write
+// to the argument's source has that write in its first state, so it must
+// not take the reactive view's change at that later commit a second time.
+test('a view made inside an open batch over a reactive view made before it, after a write to the argument, applies the argument\'s change once', () => {
+  const plain = (v: any) => JSON.parse(JSON.stringify(v[value] ?? null))
+  const nOf = (r: number | KRow) => (typeof r === 'number' ? r : r.n) // a row, or a number under top over a map
+  const kids: [string, (g: any) => any][] = [
+    ['sum', (g) => g.reduce((a: number, r: number | KRow) => a + nOf(r), 0)],
+    ['length', (g) => g.length()],
+    ['filter', (g) => g.filter(() => true)],
+    ['map', (g) => g.map(nOf)],
+    ['az', (g) => g.az((a: number | KRow, b: number | KRow) => nOf(a) - nOf(b))],
+    ['distinct', (g) => g.distinct(nOf)],
+    ['group', (g) => g.group((r: number | KRow) => (nOf(r) % 2 ? 'odd' : 'even'))],
+    ['keys', (g) => g.keys()],
+    ['values', (g) => g.values()],
+    ['mirror', (g) => g.mirror()],
+    ['tap', (g) => g.tap(() => {})],
+    ['to', (g) => g.to((o: object) => Object.keys(o).length)],
+  ]
+  const parents: [string, (s: any, c: any) => any, (c: any) => void][] = [
+    ['gt, a reactive threshold', (s, c) => s.gt('n', c.get('t')), (c) => c.set('t', 3)],
+    ['za, a reactive window', (s, c) => s.za('n', c.get('k')), (c) => c.set('k', 1)],
+    ['top over a map, a reactive window', (s, c) => s.map((r: KRow) => r.n).top(c.get('k')), (c) => c.set('k', 1)],
+    // the argument a view, not a source: the walk goes on up from it
+    ['za, a window that is a view of the argument\'s source', (s, c) => s.za('n', c.length()), (c) => c.set('x', 1)],
+  ]
+  const bad: string[] = []
+  for (const [pn, parent, change] of parents)
+    for (const [kn, kid] of kids) {
+      const s = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 7 }, d: { n: 4 } })
+      const c = $({ t: 0, k: 3 })
+      const g = parent(s, c)
+      let v: any
+      try {
+        batch(() => {
+          change(c)
+          v = kid(g)
+          const n = v[node]
+          if (n.kind === 'scalar') conformScalar(n)
+          else conform(n)
+        })
+        const check = (when: string) => {
+          const w = kid(g)
+          try {
+            assert.deepStrictEqual(plain(v), plain(w))
+          } catch {
+            bad.push(`${pn} > ${kn}${when}: ${JSON.stringify(plain(v))}, not ${JSON.stringify(plain(w))}`)
+          }
+        }
+        check('')
+        s.set('e', { n: 9 })
+        change(c)
+        c.set('t', 6)
+        c.set('k', 2)
+        check(', commits later')
+      } catch (e: any) {
+        bad.push(`${pn} > ${kn}: ${(e.errors?.[0] ?? e).message}`)
+      }
+    }
+  assert.deepStrictEqual(bad, [])
+})
+
 test('data 5: a view made between two notices of a take applies that take once (it reads the backing, which shows the whole take)', () => {
   const b = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
   const X = backed(b)

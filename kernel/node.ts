@@ -196,10 +196,11 @@ function sinceBirth(b: Birth, seq: number, origin: OriginToken): CommitBatch<any
   return { seq, origin, rows, order, scalar: undefined }
 }
 
-// data 4 (K3): whether a source a node reads from, through any parent, was
-// written in the open batch (it waits in the runtime's dirty list), or is a
-// backed source whose take is open. Walked only for a node made inside an
-// open batch.
+// data 4 (K3): whether a source a node reads from, through any parent or
+// any reactive argument of a node above it (DataNode.args), was written in
+// the open batch (it waits in the runtime's dirty list), or is a backed
+// source whose take is open. Walked only for a node made inside an open
+// batch.
 function writtenAbove(parents: readonly DataNode<any>[]): boolean {
   const seen = new Set<DataNode<any>>()
   const stack = parents.slice()
@@ -212,6 +213,8 @@ function writtenAbove(parents: readonly DataNode<any>[]): boolean {
       continue
     }
     for (let i = 0; i < x.parents.length; i++) stack.push(x.parents[i])
+    const a = x.args
+    if (a !== null) for (let i = 0; i < a.length; i++) stack.push(a[i])
   }
   return false
 }
@@ -254,6 +257,14 @@ export abstract class DataNode<Out> {
   // parent's change since then in place of the parent's batch (rebirth).
   // null for every other node, and once that commit has come.
   birth: Birth[] | null = null
+  // data 4 (K3): the nodes this node's reactive arguments are read from
+  // (ops/reactive.ts bindParam). Not parents: a change to one reaches this
+  // node through its hidden param source, written at the next commit. But
+  // inside a batch this node reads the argument's new value at once (clause
+  // 2), so a node made over it after a write to the argument's source has
+  // that write in its first state: writtenAbove walks these as it walks
+  // parents. null for a node with no reactive argument.
+  args: DataNode<any>[] | null = null
 
   // per-commit input slots (runtime-managed): in0/inFrom0 cover the
   // single-parent common case with zero allocation; inMore is the rare
