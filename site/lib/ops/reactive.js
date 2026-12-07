@@ -52,7 +52,7 @@
 // see integration notes); the handle symbols are recovered via Symbol.for.
 
                                                                                       
-import { DataNode, SourceNode } from '../kernel/node.js'
+import { DataNode, SourceNode, setOwn } from '../kernel/node.js'
 import { materializeOut } from '../kernel/textkeys.js'
                                                    
 import { registry } from './registry.js'
@@ -88,7 +88,7 @@ function materializeNode(n               )          {
   const order = n.currentOrder()
   if (order !== null) return order.map((k) => snap.get(k))
   const out                          = {}
-  for (const [k, v] of snap) out[String(k)] = v
+  for (const [k, v] of snap) setOwn(out, String(k), v) // a row keyed __proto__ is a field
   return out
 }
 
@@ -149,6 +149,8 @@ export function bindParam   (owner               , arg         , onChange       
       onChange(current()     )
     },
   })
+  // dropped if the owner is cut off below a disposed node (DataNode.cutBelow)
+  ;(owner.argSubs ??= []).push(handle)
   const ownerDispose = owner.dispose.bind(owner)
   owner.dispose = function () {
     handle.dispose()
@@ -161,7 +163,7 @@ export function bindParam   (owner               , arg         , onChange       
   // (a change then is written as the next commit, as from the effect).
   if (argNode.runtime.midBatch)
     argNode.runtime.attachWhenSettled(() => {
-      if (!owner.disposed) onChange(current()     )
+      if (!owner.held) onChange(current()     )
     })
   return current()     
 }
@@ -298,7 +300,7 @@ export class CompareRNode    extends FilterNode    {
   }
 
   snapshot()                 {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Flush-on-read against the post-write TARGET threshold (clause 2b).
       const saved = this.box.t
       this.box.t = this.target()
@@ -402,7 +404,7 @@ export class OrderedRNode    extends OrderedView    {
   }
 
   currentOrder()                    {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const saved = this.n
       this.n = normN(this.target())
       try {
@@ -415,7 +417,7 @@ export class OrderedRNode    extends OrderedView    {
   }
 
   snapshot()                 {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const saved = this.n
       this.n = normN(this.target())
       try {
@@ -499,7 +501,7 @@ export class SumRNode    extends SumNode    {
   }
 
   value()          {
-    if (!this.runtime.midBatch) return this.cur
+    if (!this.pulls) return this.cur
     const saved = this.col
     this.col = normCol(this.target())
     try {
@@ -561,7 +563,7 @@ export class AvgRNode    extends AvgNode    {
   }
 
   value()          {
-    if (!this.runtime.midBatch) return this.cur
+    if (!this.pulls) return this.cur
     const saved = this.col
     this.col = normCol(this.target())
     try {
@@ -646,7 +648,7 @@ function extremumRebuild(node     )       {
 }
 
 function extremumValue(node     )          {
-  if (!node.runtime.midBatch) return node.cur
+  if (!node.pulls) return node.cur
   const savedCol = node.col
   const savedProj = node.projFn
   reprojected(node, normCol(node.target()))

@@ -14,7 +14,7 @@
 
                                                           
                                                                                       
-import { attachSettled, leafAt } from '../kernel/node.js'
+import { attachSettled, leafAt, setOwn } from '../kernel/node.js'
                                                                      
 import { outward,              } from '../kernel/textkeys.js'
 
@@ -139,7 +139,7 @@ export class V2RecordSink    {
 export function materialize   (snap                , order                          )          {
   if (order) return order.map((k) => snap.get(k))
   const o                          = {}
-  for (const [k, v] of snap) o[String(k)] = v
+  for (const [k, v] of snap) setOwn(o, String(k), v) // a row keyed __proto__ is a field, not the prototype
   return o
 }
 

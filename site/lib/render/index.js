@@ -1088,32 +1088,32 @@ export class MirrorNode    extends DataNode    {
   }
 
   snapshot()                 {
-    if (this.runtime.midBatch) return this.parents[0].snapshot()                  
+    if (this.pulls) return this.parents[0].snapshot()                  
     return new Map(this.view)
   }
 
   hasRow(key        )          {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key        )                {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
   }
 
   each(fn                               )       {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     for (const [k, v] of this.view) fn(k, v)
   }
 
   rowCount()         {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.size
   }
 
   currentOrder()                           {
-    if (this.runtime.midBatch) return this.parents[0].currentOrder()
+    if (this.pulls) return this.parents[0].currentOrder()
     return this.order
   }
 
@@ -1123,6 +1123,12 @@ export class MirrorNode    extends DataNode    {
 
   keepsOrderOf(p               )          {
     return this.parents[0] === p
+  }
+
+  // a dispose above it does not cut it off (DataNode.cutBelow): it reads its
+  // last state until it is moved
+  moves()          {
+    return true
   }
 
   // Re-point at another view. The swap re-parents this node (children/height
@@ -1202,6 +1208,20 @@ export class MirrorNode    extends DataNode    {
     this.ctl.dispose()
   }
 
+  // Made inside the batch (DataNode.rebirth): a parent that holds no rows
+  // and turned ordered or unordered since (a mirror above moved between an
+  // ordered view and an unordered one) gives no change, so this mirror
+  // does not settle: it turns here, with the mirrors whose order is its own.
+  rebirth(seq        , origin             )          {
+    if (super.rebirth(seq, origin)) return true
+    const po = this.parents[0].currentOrder()
+    if ((this.order === null) !== (po === null)) {
+      this.order = po === null ? null : po.slice()
+      orderTurned(this)
+    }
+    return false
+  }
+
   settle(seq        , origin             )                        {
     let dataBatch                        = null
     let repoint = false
@@ -1227,6 +1247,20 @@ export class MirrorNode    extends DataNode    {
     if (dataBatch.order !== undefined) {
       if (this.order === null) this.order = []
       applyOrderDeltas(this.order, dataBatch.order)
+    }
+    // This node's order is its parent's own. A parent whose order is a
+    // mirror's (a mirror, a tap of one) turns ordered or unordered when that
+    // mirror moves between an ordered view and an unordered one, and no
+    // delta says so: the removes of every key leave an empty order, which
+    // would hide every row added later. So the order turns with the
+    // parent's, and the rows take the parent's order of arrival, as a mirror
+    // made now over the parent holds them.
+    const po = this.parents[0].currentOrder()
+    if ((this.order === null) !== (po === null)) {
+      if (po === null) {
+        this.order = null
+        this.view = this.parents[0].snapshot()                  
+      } else this.order = po.slice()
     }
     if (dataBatch.rows.length === 0 && dataBatch.order === undefined) return null
     return { seq, origin, rows: dataBatch.rows, order: dataBatch.order, scalar: undefined }
@@ -1259,10 +1293,35 @@ export class MirrorNode    extends DataNode    {
       order = orderScript(this.order ?? [], postOrder ?? [])
       if (order.length === 0) order = undefined
     }
+    const turned = (this.order === null) !== (postOrder === null)
     this.view = next
     this.order = postOrder
-    if (rows.length === 0 && order === undefined) return null
+    if (rows.length === 0 && order === undefined) {
+      // moved between an ordered view and an unordered one that both hold
+      // no rows: no batch goes out, so the mirrors whose order is this
+      // one's turn here (settle turns them when a batch comes)
+      if (turned) orderTurned(this)
+      return null
+    }
     return { seq, origin, rows, order, scalar: undefined }
+  }
+}
+
+// A mirror with no rows turned ordered or unordered (MirrorNode.settleRepoint):
+// every mirror whose order is its own (a mirror of it, of a tap of it, and so
+// on: DataNode.keepsOrderOf) holds no rows either, and turns with it.
+function orderTurned(n                 )       {
+  const ordered = n.order !== null
+  const seen = new Set               ([n])
+  const stack                  = [n]
+  while (stack.length > 0) {
+    const x = stack.pop()                 
+    for (const c of x.children)
+      if (!seen.has(c) && c.keepsOrderOf(x)) {
+        seen.add(c)
+        if (c instanceof MirrorNode) c.order = ordered ? [] : null
+        stack.push(c)
+      }
   }
 }
 

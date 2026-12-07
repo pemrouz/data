@@ -56,7 +56,7 @@
              
                                                          
                              
-import { DataNode } from '../kernel/node.js'
+import { DataNode, NONE, parentRowThen } from '../kernel/node.js'
 import { keyOrderOf } from '../kernel/textkeys.js'
                                                    
 import { defineOperator } from './registry.js'
@@ -216,6 +216,21 @@ export class OrderedView    extends DataNode    {
     this.overlay = null // construction done — steady-state reads delegate
     this.window = this.index.keys.slice(0, this.winLen(this.index.keys.length))
     this.winSet = new Set(this.window)
+    this.keepMade()
+  }
+
+  // Its rows are its parent's (DataNode.readsThrough): cut off while they
+  // can change, it keeps a copy (DataNode.kept). Its order is its own.
+  readsThrough()          {
+    return true
+  }
+
+  lastKeys()                   {
+    return this.window
+  }
+
+  lastRow(key        )          {
+    return this.winSet.has(key) ? parentRowThen(this, 0, key) : NONE
   }
 
           rowOf(k        )                {
@@ -232,17 +247,18 @@ export class OrderedView    extends DataNode    {
   }
 
   currentOrder()                    {
-    if (this.runtime.midBatch) return this.pureOrder().keys
+    if (this.pulls) return this.pureOrder().keys
     return this.window
   }
 
   snapshot()                 {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const { keys, rows } = this.pureOrder()
       const m = new Map           ()
       for (const k of keys) m.set(k, rows.get(k)     )
       return m
     }
+    if (this.kept !== null) return new Map(this.kept.rows)                  
     const m = new Map           ()
     const p = this.parents[0]               
     for (const k of this.window) m.set(k, p.rowAt(k)     )
@@ -250,23 +266,28 @@ export class OrderedView    extends DataNode    {
   }
 
   each(fn                               )       {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
+    if (this.kept !== null) {
+      for (const [k, row] of this.kept.rows) fn(k, row     )
+      return
+    }
     const p = this.parents[0]               
     for (const k of this.window) fn(k, p.rowAt(k)     )
   }
 
   rowCount()         {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.window.length
   }
 
   hasRow(key        )          {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.winSet.has(key)
   }
 
   rowAt(key        )                {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
+    if (this.kept !== null) return this.kept.rows.get(key)                 
     return this.winSet.has(key) ? (this.parents[0]               ).rowAt(key) : undefined
   }
 

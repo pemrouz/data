@@ -18,7 +18,7 @@
 // stable, membership changes are honest add/remove, order is its own channel.
 
                                                                                       
-import { DataNode,                         } from '../kernel/node.js'
+import { DataNode, parentKeysThen, parentOrderThen, parentRowThen, setOwn,                         } from '../kernel/node.js'
 import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.js'
                                                    
 import { ScalarNode, fieldOf } from './aggregate.js'
@@ -2345,7 +2345,7 @@ export class DistinctNode    extends DataNode          {
   }
 
   snapshot()                       {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Pure recompute: first-seen per distinct key in parent snapshot order —
       // the parent Map's insertion order coincides with our arrival counters
       // (updates keep a key's slot; remove + re-add appends in both).
@@ -2491,13 +2491,34 @@ export class TapNode    extends DataNode    {
       fn() // v2 TapBareValue fired on the construction XU0
       this.connect({ wantsOrder: false, origin: null, apply: () => fn() })
     }
+    this.keepMade()
+  }
+
+  // Its rows and order are its parent's (DataNode.readsThrough): cut off
+  // while they can change, it keeps a copy (DataNode.kept).
+  readsThrough()          {
+    return true
+  }
+
+  lastKeys()                   {
+    return parentKeysThen(this, 0)
+  }
+
+  lastRow(key        )          {
+    return parentRowThen(this, 0, key)
+  }
+
+  lastOrder()                           {
+    return parentOrderThen(this, 0)
   }
 
   snapshot()                 {
+    if (this.kept !== null) return new Map(this.kept.rows)                  
     return this.parents[0].snapshot()
   }
 
   currentOrder()                           {
+    if (this.kept !== null) return this.kept.order
     return this.parents[0].currentOrder()
   }
 
@@ -2562,7 +2583,7 @@ function inTextOrderInPlace(o                         )       {
   names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   const vals = names.map((k) => o[k])
   for (const k of names) delete o[k]
-  for (let i = 0; i < names.length; i++) o[names[i]] = vals[i]
+  for (let i = 0; i < names.length; i++) setOwn(o, names[i], vals[i])
 }
 
 export class ToValueNode     extends ScalarNode     {
@@ -2580,8 +2601,9 @@ export class ToValueNode     extends ScalarNode     {
     const str = (this.str = keyText(parent))
     const text = (this.text = keyOrderOf(parent))
     const m                          = {}
-    if (text === null) parent.each((k, v) => { m[str(k)] = v })
-    else for (const [k, v] of inTextOrder(text, parent.snapshot())) m[str(k)] = v
+    // a row keyed __proto__ is a field of fn's argument, not its prototype
+    if (text === null) parent.each((k, v) => setOwn(m, str(k), v))
+    else for (const [k, v] of inTextOrder(text, parent.snapshot())) setOwn(m, str(k), v)
     this.mirror = m
     const order = parent.currentOrder()
     this.cur = fn(order === null ? m : materialize(parent.snapshot(), order), undefined)
@@ -2589,7 +2611,7 @@ export class ToValueNode     extends ScalarNode     {
 
             applyDelta(d              )       {
     if (d.op === 'remove') delete this.mirror[this.str(d.key)]
-    else this.mirror[this.str(d.key)] = d.row
+    else setOwn(this.mirror, this.str(d.key), d.row)
   }
 
             read()          {
@@ -2624,7 +2646,7 @@ export class KeysNode    extends DataNode         {
   }
 
   snapshot()                      {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       const m = new Map                ()
       for (const k of this.parents[0].snapshot().keys()) m.set(k, this.str(k))
       return m
@@ -2659,9 +2681,30 @@ export class KeysNode    extends DataNode         {
 export class ValuesNode    extends DataNode    {
   constructor(runtime         , parent             ) {
     super(runtime, 'operator', 'values', [parent])
+    this.keepMade()
+  }
+
+  // Its rows are its parent's (DataNode.readsThrough): cut off while they
+  // can change, it keeps a copy (DataNode.kept).
+  readsThrough()          {
+    return true
+  }
+
+  lastKeys()                   {
+    return parentKeysThen(this, 0)
+  }
+
+  lastRow(key        )          {
+    return parentRowThen(this, 0, key)
+  }
+
+  // unordered (the order channel is not forwarded)
+  lastOrder()                           {
+    return null
   }
 
   snapshot()                 {
+    if (this.kept !== null) return new Map(this.kept.rows)                  
     return this.parents[0].snapshot()
   }
 

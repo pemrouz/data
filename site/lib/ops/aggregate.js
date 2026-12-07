@@ -30,7 +30,7 @@ export          class ScalarNode     extends DataNode        {
   }
 
   value()          {
-    if (this.runtime.midBatch) return this.recompute(this.parents[0].snapshot())
+    if (this.pulls) return this.recompute(this.parents[0].snapshot())
     return this.cur
   }
 

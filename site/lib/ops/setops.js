@@ -67,7 +67,7 @@
 // this commit and the leaf genuinely changed; otherwise path = [] (whole-row).
 
                                                                                             
-import { DataNode, leafAt } from '../kernel/node.js'
+import { DataNode, NONE, leafAt, parentKeysThen, parentRowThen } from '../kernel/node.js'
                                                    
 import { defineOperator } from './registry.js'
 import { MembershipView } from './membership.js'
@@ -189,6 +189,28 @@ export class SetOpNode    extends DataNode    {
       })
       this.view.maybeFlip()
     }
+    this.keepMade()
+  }
+
+  // Its rows are its operands' (DataNode.readsThrough): cut off below one
+  // operand while another is not held, it keeps a copy (DataNode.kept).
+  readsThrough()          {
+    return true
+  }
+
+  lastKeys()                   {
+    return this.view.membersThen(() => parentKeysThen(this, 0))
+  }
+
+  // as exposed(), then (DataNode.lastRow)
+  lastRow(key        )          {
+    if (!this.view.hasThen(key, (k) => parentRowThen(this, 0, k) !== NONE)) return NONE
+    if (this.variant !== 'union') return parentRowThen(this, 0, key)
+    for (let i = 0; i < this.parents.length; i++) {
+      const r = parentRowThen(this, i, key)
+      if (r !== NONE) return r
+    }
+    return NONE
   }
 
   // Liveness by direct parent membership queries (hasRow is O(1) on every
@@ -234,29 +256,37 @@ export class SetOpNode    extends DataNode    {
   }
 
   snapshot()                 {
-    if (this.runtime.midBatch) return this.recomputePure()
+    if (this.pulls) return this.recomputePure()
+    if (this.kept !== null) return new Map(this.kept.rows)                  
     const m = new Map           ()
     this.view.eachKey((k) => m.set(k, this.exposed(k)     ))
     return m
   }
 
   hasRow(key        )          {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
+    if (this.kept !== null) return this.kept.rows.has(key)
     return this.view.has(key)
   }
 
   rowAt(key        )                {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
+    if (this.kept !== null) return this.kept.rows.get(key)                 
     return this.view.has(key) ? this.exposed(key) : undefined
   }
 
   each(fn                               )       {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
+    if (this.kept !== null) {
+      for (const [k, row] of this.kept.rows) fn(k, row     )
+      return
+    }
     this.view.eachKey((k) => fn(k, this.exposed(k)     ))
   }
 
   rowCount()         {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
+    if (this.kept !== null) return this.kept.rows.size
     return this.view.memberCount()
   }
 

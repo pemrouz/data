@@ -4,14 +4,16 @@
 // replay sink, and asserted ≡ the node's materialized state — any protocol
 // bug fails on the INTRODUCING commit. Every operator's test suite wraps its
 // nodes with these; an operator that passes its tests has, by construction,
-// also proven its change-stream legal and replayable.
+// also proven its change-stream legal and replayable. Each gives a check to
+// call at any later point: the node's state now is the one its batches told
+// (born.test.ts: a view cut off keeps the state its last batch told).
 
 import { LegalityChecker } from './legality.js'
 import { ReplaySink, deepEq } from './replay.js'
                                                                
                                                  
 
-export function conform   (node             )       {
+export function conform   (node             )             {
   const checker = new LegalityChecker   (node.opName)
   const replay = new ReplaySink   (node.opName)
   const order = node.currentOrder()
@@ -26,10 +28,11 @@ export function conform   (node             )       {
       replay.assertMatches(node.snapshot(), node.currentOrder() ?? undefined, batch.seq)
     },
   })
+  return () => replay.assertMatches(node.snapshot(), node.currentOrder() ?? undefined)
 }
 
 // Scalar nodes: value-shaped replay (node must expose value()).
-export function conformScalar(node                                        )       {
+export function conformScalar(node                                        )             {
   const checker = new LegalityChecker(node.opName)
   const replay = new ReplaySink(node.opName)
   checker.init(new Map())
@@ -43,6 +46,7 @@ export function conformScalar(node                                        )     
       replay.assertScalar(node.value(), batch.seq)
     },
   })
+  return () => replay.assertScalar(node.value())
 }
 
 // Deep-equality oracle check: assert a node's materialized state equals a

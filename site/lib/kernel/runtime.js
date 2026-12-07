@@ -56,11 +56,48 @@ export class Runtime {
           faults = 0
           committing = false
           broke                            = null
+  // While a commit's settle runs (its sources, then its views by height);
+  // and while a copy is made of what nodes gave at their last commit
+  // (lastReads, for a view cut off: kernel/node.ts keptThen), whether a
+  // node that settled in the commit in flight has its batch undone.
+          settling = false
+          lastReading = false
+          undoing = false
 
   // True during the apply phase of an open batch() — derived reads must
   // recompute pure (flush-on-read) rather than trust materialized state.
   get midBatch()          {
-    return this.batchDepth > 0
+    return this.batchDepth > 0 && !this.lastReading
+  }
+
+  // Reads of what nodes gave at their last commit, for the copy a view cut
+  // off keeps (kernel/node.ts keptThen): inside them no node pulls (each
+  // gives the state it holds), and while a commit settles a node that has
+  // settled in it has its batch undone (batchHere), unless the view the
+  // copy is for gave a batch in it too: that batch, given to its effects
+  // in this commit's effect phase, holds that commit's state. (A view data
+  // stops there gave none: SCHEDULE clause 4.) Nothing is written inside
+  // them.
+  lastReads   (view               , fn         )    {
+    const reading = this.lastReading
+    const undoing = this.undoing
+    this.lastReading = true
+    this.undoing = this.settling && this._emitN.indexOf(view) < 0
+    try {
+      return fn()
+    } finally {
+      this.lastReading = reading
+      this.undoing = undoing
+    }
+  }
+
+  // Inside lastReads: the batch n gave in the commit whose settle runs, to
+  // be undone; null when it gave none (or none is to be undone).
+  batchHere(n               )                          {
+    if (!this.undoing) return null
+    const emitN = this._emitN
+    for (let i = 0; i < emitN.length; i++) if (emitN[i] === n) return this._emitB[i]
+    return null
   }
 
   // The seq to stamp on a subscription born NOW (DataNode.connect). During a
@@ -182,6 +219,22 @@ export class Runtime {
       if (n.settledSeq === seq) n.spoiledBy = src                        
       else {
         n.settledSeq = seq // not settled in this commit, if it waits on the agenda
+        n.clearInputs()
+      }
+    }
+  }
+
+  // Views cut off below a node disposed while a commit is in flight (a view
+  // data stopped, clause 4, or one an effect disposed: DataNode.cutBelow):
+  // one waiting on the agenda is not settled in it. One that settled in it
+  // already keeps that commit.
+  cutHere(over                          )       {
+    if (!this.committing || over.length === 0) return
+    const seq = this.seq
+    for (let i = 0; i < over.length; i++) {
+      const n = over[i]
+      if (n.settledSeq !== seq) {
+        n.settledSeq = seq
         n.clearInputs()
       }
     }
@@ -392,9 +445,18 @@ export class Runtime {
             // error is always thrown alone, never inside an AggregateError:
             // a consumer tells a cut write loop by that shape (fero's main
             // does). The errors the flush collected before it are kept
-            // (clause 4) as its `cause`, one AggregateError of them.
+            // (clause 4) as its `cause`, one AggregateError of them. The
+            // attaches asked for by a write-free queued batch that ran (no
+            // commit came after it to run them) run first, each isolated,
+            // against the settled state, their errors with the others; a
+            // write one of them asks for is the cascade's, and is dropped
+            // with the rest. They used to wait for a later commit.
             if (rounds > REENTRANCY_CAP) {
               this.dropQueue()
+              if (this.attaches !== null) {
+                this.drainAttaches(errors)
+                this.dropQueue()
+              }
               const msg = `data: re-entrant write cascade exceeded ${REENTRANCY_CAP} commits and queued writes, counted together — cycle?`
               if (errors.length === 0) throw new Error(msg)
               throw new Error(msg, {
@@ -483,9 +545,8 @@ export class Runtime {
   // dropped write's count on its source (SourceNode.queued, which makes a
   // view made in a batch over it keep a birth), and the births of the views
   // made in a queued batch that ran before a write the cap dropped. No
-  // queued write and no birth waits after the cap. (Left open, as on data
-  // 4: an attach asked for in a write-free queued batch just before the cap
-  // waits for a later commit.)
+  // queued write and no birth waits after the cap, nor an attach (flush runs
+  // those first).
           dropQueue()       {
     const q = this.queue
     this.queue = []
@@ -532,6 +593,7 @@ export class Runtime {
   // run at the next commit of this flush, or at its end.
           dropCommit(errors           )       {
     this.committing = false
+    this.settling = false
     this.broke = null
     const dirty = this.dirty
     let left = 0
@@ -564,6 +626,7 @@ export class Runtime {
     const seq = ++this.seq
     const origin = this.currentOrigin ?? this.defaultOrigin
     this.committing = true
+    this.settling = true
 
     const measure = this.hooks.size > 0
     const stats                                                      = measure ? [] : null
@@ -678,6 +741,7 @@ export class Runtime {
     }
 
     this.sharedNow = null // the born nodes have taken their parents' change
+    this.settling = false
 
     // Rows a filter/map left out this commit: one error per view.
     if (this.rowFaults !== null) this.reportRows(errors)

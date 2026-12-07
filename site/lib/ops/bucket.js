@@ -44,7 +44,7 @@
 //   emits nothing for that bucket.
 
                                                                                       
-import { DataNode } from '../kernel/node.js'
+import { DataNode, setOwn } from '../kernel/node.js'
 import { keyText, textKeyed } from '../kernel/textkeys.js'
                                                    
 import { defineOperator } from './registry.js'
@@ -220,7 +220,7 @@ export class BucketNode       extends DataNode    {
     if (this.counts) return { value: this.count .get(bk) ?? 0 }                
     const sk = this.skOf .get(bk) 
     const o                    = {}
-    for (const s of sk.sorted) o[s] = sk.bySk.get(s)     
+    for (const s of sk.sorted) setOwn(o, s, sk.bySk.get(s)) // a row keyed __proto__ is a member, not the prototype
     return o                
   }
 
@@ -238,7 +238,7 @@ export class BucketNode       extends DataNode    {
     }
     keys.sort(cmpKeys)
     const o                    = {}
-    for (const sk of keys) o[sk] = byKey.get(sk)     
+    for (const sk of keys) setOwn(o, sk, byKey.get(sk))
     return o                
   }
 
@@ -257,7 +257,7 @@ export class BucketNode       extends DataNode    {
   // ── reads ───────────────────────────────────────────────────────────────────
 
   snapshot()                 {
-    if (this.runtime.midBatch) {
+    if (this.pulls) {
       // Flush-on-read: recompute PURE from the parent (SCHEDULE clause 2b).
       const members = new Map                        ()
       for (const [k, row] of this.parents[0].snapshot()                  ) {
@@ -285,22 +285,22 @@ export class BucketNode       extends DataNode    {
   }
 
   hasRow(key        )          {
-    if (this.runtime.midBatch) return super.hasRow(key)
+    if (this.pulls) return super.hasRow(key)
     return this.view.has(key)
   }
 
   rowAt(key        )                {
-    if (this.runtime.midBatch) return super.rowAt(key)
+    if (this.pulls) return super.rowAt(key)
     return this.view.get(key)
   }
 
   each(fn                               )       {
-    if (this.runtime.midBatch) return super.each(fn)
+    if (this.pulls) return super.each(fn)
     for (const [k, v] of this.view) fn(k, v)
   }
 
   rowCount()         {
-    if (this.runtime.midBatch) return super.rowCount()
+    if (this.pulls) return super.rowCount()
     return this.view.size
   }
 
