@@ -256,6 +256,7 @@ const bkAny = backed(myBacking) // expect: the row type defaults to unknown
 const bkFirst: unknown = bkAny.first()[value]
 told?.begin(new Uint8Array(1))
 told?.notice(1 | 4, 0 as RowNumber, 1, 1, 1, 0, 0)
+told?.abort('the kernel take failed') // expect: every begin is closed by end or abort
 myBacking.read(slot.num, slot)
 // @ts-expect-error — no write verb on a backed handle: set()
 bk.set('a', rows.a)
@@ -279,6 +280,8 @@ bk.a.raf()
 myBacking.read(3, slot)
 // @ts-expect-error — a notice's row number is a RowNumber too
 told?.again(3, -1, 0)
+// @ts-expect-error — abort() takes the reason, as text
+told?.abort()
 // @ts-expect-error — a backing implements every call (listen missing)
 backed({ bind: () => {}, size: () => 0, find: () => false, read: () => false, numOf: () => -1, keyOf: () => undefined, pass: () => {} })
 // @ts-expect-error — BackedOpts has a name and a runtime, and nothing else

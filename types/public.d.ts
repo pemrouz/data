@@ -1235,7 +1235,11 @@ export interface RowBacking {
 
 // What the backing tells data, once per take: begin, one notice per record
 // applied (or one again per row changed), end. One take is one commit.
-// Never from inside a data call (a batch() or an effect).
+// Never from inside a data call (a batch() or an effect), and one take at a
+// time on a runtime. Every begin is closed, on every path, by end or by
+// abort. end may throw an AggregateError when a sink threw: the commit has
+// then completed. A broken promise or an abort breaks the source: from then
+// on every read, take, view and sink made on it throws, naming the fault.
 export interface Teller {
   begin(bytes: Uint8Array): void // a take starts; the offsets below are into `bytes`
   notice(
@@ -1249,6 +1253,7 @@ export interface Teller {
   ): void
   again(num: RowNumber, pat: number, plen: number): void // read the row again; plen 0: no row before
   end(): void // the take ends: data commits it
+  abort(reason: string): void // the shell could not finish the take: data drops it; the source is broken
 }
 
 export interface BackedOpts {

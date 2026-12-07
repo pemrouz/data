@@ -187,6 +187,7 @@ function connectPath(
   opts: V2SinkOpts,
 ): SubscriptionHandle {
   const src = state.source!
+  src.assertUsable() // a broken backed source throws now, not at a deferred attach
   const key = state.path[0] as RowKey
   const rest = state.path.slice(1)
   const clone = opts.clone === false ? <V>(v: V) => v : <V>(v: V) => (v === undefined ? v : (structuredClone(v) as V))
@@ -373,6 +374,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         // attachSettled on every root form: the sink constructor / mirror
         // seed reads the snapshot, so a mid-batch attach defers the whole
         // thing to the batch's commit (clause 7 — no overlap, no gap).
+        n.assertUsable() // a broken backed source throws now, not at a deferred attach
         if (Array.isArray(a) && (b === undefined || (typeof b === 'object' && b !== null))) {
           return attachSettled(n.runtime, () =>
             n.connect(new V2RecordSink(n, (r: ChangeRecordV2) => (a as ChangeRecordV2[]).push(r), (b as V2SinkOpts) ?? {})),
@@ -477,6 +479,7 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
         if (typeof s?.apply !== 'function') throw new Error('data: sink() takes { apply(batch), wantsOrder?, origin?, init? }')
         if (n.kind === 'scalar')
           throw new Error('data: sink() attaches to collection views — subscribe a scalar via connect(anchor, fn) records')
+        n.assertUsable() // a broken backed source throws now, not at a deferred attach
         // attachSettled: a mid-batch sink() defers init+connect to the
         // batch's commit (clause 7 — init is the settled state, the batch's
         // own deltas are not redelivered).
@@ -505,6 +508,8 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
 
 function operatorCall(state: HandleState, prop: string, def: any): (...args: any[]) => any {
   return (...rawArgs: unknown[]) => {
+    // A broken backed source makes no view, not even a cached one.
+    state.node.assertUsable()
     // Unwrap ROOT-view handle args to their nodes (set-ops take view
     // operands). CHILD handles pass through intact — a path-addressed
     // reactive param ("cfg.t") must keep its path; reactiveArg reads

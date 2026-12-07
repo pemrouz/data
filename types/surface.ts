@@ -422,6 +422,7 @@ export interface Teller {
   notice(flags: number, num: RowNumber, ver: number, at: number, len: number, pat: number, plen: number): void
   again(num: RowNumber, pat: number, plen: number): void
   end(): void
+  abort(reason: string): void
 }
 
 // A structural stand-in for kernel/runtime.ts's Runtime (this program must

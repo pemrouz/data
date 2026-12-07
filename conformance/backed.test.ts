@@ -150,6 +150,7 @@ class Counting implements RowBacking {
       },
       again: (num, pat, plen) => t.again(num, pat, plen),
       end: () => t.end(),
+      abort: (r) => t.abort(r),
     })
   }
   size(): number { return this.ref.size() }

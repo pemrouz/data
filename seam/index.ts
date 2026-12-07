@@ -635,6 +635,7 @@ export function wireSink(
   opts: WireSinkOpts = {},
 ): SubscriptionHandle {
   const node = resolveNode(target)
+  node.assertUsable() // a broken backed source throws now, not at a deferred attach
   const keyDomain = keyDomainOf(node)
   // attachSettled: a mid-batch wireSink defers the seq-0 snapshot emission +
   // connect to the batch's commit (clause 7 — the snapshot batch reflects the

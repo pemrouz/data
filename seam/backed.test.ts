@@ -291,6 +291,7 @@ test('backed: a sink attached while a take is told waits for its commit (clause 
         },
         again: (...a) => t.again(...a),
         end: () => t.end(),
+        abort: (r) => t.abort(r),
       }),
     size: () => ref.size(),
     find: (k, o) => ref.find(k, o),
@@ -400,6 +401,7 @@ test('backed: a sink attached while a take that commits nothing is told attaches
         },
         again: (...a) => t.again(...a),
         end: () => t.end(),
+        abort: (r) => t.abort(r),
       }),
     size: () => ref.size(),
     find: (k, o) => ref.find(k, o),
@@ -454,6 +456,7 @@ test('backed: backed(backing, { runtime }) commits on that runtime; two servers 
           },
           again: (...a) => t.again(...a),
           end: () => t.end(),
+          abort: (r) => t.abort(r),
         }),
       size: () => refA.size(),
       find: (k, o) => refA.find(k, o),
@@ -545,10 +548,31 @@ function handTold(rows: Record<string, unknown>): { t: Teller; h: any; bytes: Ui
   return { t: teller as unknown as Teller, h, bytes, at, num }
 }
 
-test('backed: a broken promise throws, names it, and leaves the runtime able to commit', () => {
-  const { t, h, bytes, at, num } = handTold({ a: { v: 1 }, b: 2 })
-  const backedSeen: unknown[] = []
-  h.sink({ apply: (bt: any) => backedSeen.push(bt.seq) })
+// After a fault the source is broken: every read, take, view and sink on
+// it throws, naming the first fault; the runtime and other sources go on.
+function assertBroken(h: any, t: Teller, bytes: Uint8Array, first: RegExp): void {
+  const named = (e: Error): boolean => /is broken, since/.test(e.message) && first.test(e.message)
+  assert.throws(() => h.a[value], named, 'a read by key')
+  assert.throws(() => h[value], named, '[value]')
+  assert.throws(() => h.rowCount(), named, 'rowCount')
+  assert.throws(() => versionOf(h, 'a'), named, 'versionOf')
+  assert.throws(() => h.first(), named, 'first')
+  assert.throws(() => h.each(() => {}), named, 'each')
+  assert.throws(() => t.begin(bytes), named, 'a take')
+  assert.throws(() => t.end(), named, 'end')
+  assert.throws(() => h.filter(() => true), named, 'a view')
+  assert.throws(() => h.sum(), named, 'a scalar view')
+  assert.throws(() => h.sink({ apply: () => {} }), named, 'a sink')
+  assert.throws(() => batch(() => h.sink({ apply: () => {} })), named, 'a sink inside batch()')
+  assert.throws(() => h.connect([]), named, 'connect')
+  const p = $({ x: 1 }) as any
+  assert.throws(() => p.union(h), named, 'a view with the broken source as one parent')
+  assert.strictEqual(p[node].children.length, 0) // and nothing was linked to the other parent
+  t.abort('again') // an abort after the fault does nothing more
+  assert.throws(() => h.a[value], named)
+}
+
+test('backed: a broken promise throws, names it, breaks the source, and leaves the runtime able to commit', () => {
   const p = $({ x: 1 }) as any
   const plainCommits: unknown[] = []
   p.sink({ apply: (bt: any) => plainCommits.push(bt.seq) })
@@ -557,101 +581,227 @@ test('backed: a broken promise throws, names it, and leaves the runtime able to 
     const n = plainCommits.length
     p.set('x', Math.random())
     assert.strictEqual(plainCommits.length, n + 1)
+    // and another backed source on the runtime still takes
+    const other = setup({ a: 1 })
+    const seen = record(other.h)
+    other.b.set('a', 2)
+    other.b.take()
+    assert.deepStrictEqual(seen.batches, [[{ op: 'update', key: 'a', row: 2, prev: 1, path: [] }]])
   }
-  const [aAt, aLen] = at.a
-  const cases: [RegExp, () => void][] = [
-    [/broke B2.*outside a take/, () => t.notice(BEFORE, num.a, 1, aAt, aLen, 0, 0)],
-    [/broke B2.*end\(\) came outside a take/, () => t.end()],
-    [/broke B4.*without the row before/, () => {
+  type Case = [RegExp, (c: ReturnType<typeof handTold>) => void]
+  const cases: Case[] = [
+    [/broke B2.*outside a take/, ({ t, at, num }) => t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], 0, 0)],
+    [/broke B2.*end\(\) came outside a take/, ({ t }) => t.end()],
+    [/broke B4.*without the row before/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(0, num.a, 1, aAt, aLen, -1, 0)
+      t.notice(0, num.a, 1, at.a[0], at.a[1], -1, 0)
     }],
-    [/broke B4.*without the row's bytes while data listens/, () => {
+    [/broke B4.*without the row's bytes while data listens/, ({ t, bytes, num }) => {
       t.begin(bytes)
       t.notice(BEFORE, num.a, 1, -1, 0, 0, 0)
     }],
-    [/broke B3.*took the row out, but the row is not there/, () => {
+    [/broke B3.*took the row out, but the row is not there/, ({ t, bytes, num }) => {
       t.begin(bytes)
       t.notice(2 | BEFORE | OUT, num.a, 1, -1, 0, 0, 0)
     }],
-    [/broke B3.*left the row as it was, but the row is not there/, () => {
+    [/broke B3.*left the row as it was, but the row is not there/, ({ t, bytes, num }) => {
       t.begin(bytes)
       t.notice(BEFORE | SAME, num.a, 1, -1, 0, 0, 0)
     }],
-    [/broke B6.*row number 7 has no key/, () => {
+    [/broke B6.*row number 7 has no key/, ({ t, bytes, at }) => {
       t.begin(bytes)
-      t.notice(BEFORE, 7 as RowNumber, 1, aAt, aLen, 0, 0)
+      t.notice(BEFORE, 7 as RowNumber, 1, at.a[0], at.a[1], 0, 0)
     }],
-    [/broke B5.*more than once/, () => {
+    [/broke B5.*more than once/, ({ t, bytes, num }) => {
       t.begin(bytes)
       t.again(num.b, 0, 0)
       t.again(num.b, 0, 0)
     }],
     // B3: flags and lengths, refused at the notice itself
-    [/broke B3.*bits 6 and 7 are 0/, () => {
+    [/broke B3.*bits 6 and 7 are 0/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE | 64, num.a, 1, aAt, aLen, 0, 0)
+      t.notice(BEFORE | 64, num.a, 1, at.a[0], at.a[1], 0, 0)
     }],
-    [/broke B3.*bits 6 and 7 are 0/, () => {
+    [/broke B3.*bits 6 and 7 are 0/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE | 128, num.a, 1, aAt, aLen, 0, 0)
+      t.notice(BEFORE | 128, num.a, 1, at.a[0], at.a[1], 0, 0)
     }],
-    [/broke B3.*flag bit 4.*whole rows/, () => {
+    [/broke B3.*flag bit 4.*whole rows/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE | 16, num.a, 1, aAt, aLen, 0, 0)
+      t.notice(BEFORE | 16, num.a, 1, at.a[0], at.a[1], 0, 0)
     }],
-    [/broke B3.*at least one byte/, () => {
+    [/broke B3.*at least one byte/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, aAt, 0, 0, 0) // a value is never zero bytes
+      t.notice(BEFORE, num.a, 1, at.a[0], 0, 0, 0) // a value is never zero bytes
     }],
-    [/broke B3.*at least one byte/, () => {
+    [/broke B3.*at least one byte/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, -2, aLen, 0, 0)
+      t.notice(BEFORE, num.a, 1, -2, at.a[1], 0, 0)
     }],
-    [/broke B3.*at least one byte/, () => {
+    [/broke B3.*at least one byte/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, aAt, bytes.length, 0, 0) // past the take's bytes
+      t.notice(BEFORE, num.a, 1, at.a[0], bytes.length, 0, 0) // past the take's bytes
     }],
-    [/broke B3.*at least one byte/, () => {
+    [/broke B3.*at least one byte/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, aAt + 0.5, aLen, 0, 0)
+      t.notice(BEFORE, num.a, 1, at.a[0] + 0.5, at.a[1], 0, 0)
     }],
-    [/broke B3.*row before/, () => {
+    [/broke B3.*row before/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, aAt, aLen, -2, 0)
+      t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], -2, 0)
     }],
-    [/broke B3.*row before/, () => {
+    [/broke B3.*row before/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, aAt, aLen, 0, -1)
+      t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], 0, -1)
     }],
-    [/broke B3.*row before/, () => {
+    [/broke B3.*row before/, ({ t, bytes, at, num }) => {
       t.begin(bytes)
-      t.notice(BEFORE, num.a, 1, aAt, aLen, bytes.length - 1, 2)
+      t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], bytes.length - 1, 2)
     }],
-    [/broke B3.*read-again item's row before/, () => {
+    [/broke B3.*read-again item's row before/, ({ t, bytes, num }) => {
       t.begin(bytes)
       t.again(num.b, 0, -1)
     }],
-    [/broke B3.*read-again item's row before/, () => {
+    [/broke B3.*read-again item's row before/, ({ t, bytes, num }) => {
       t.begin(bytes)
       t.again(num.b, -1, 3)
     }],
-    [/broke B2.*inside a data call/, () => batch(() => t.begin(bytes))],
-    [/broke B2.*the take before had not ended/, () => {
+    [/broke B2.*inside a data call/, ({ t, bytes }) => batch(() => t.begin(bytes))],
+    [/broke B2.*the take before had not ended/, ({ t, bytes }) => {
       t.begin(bytes)
       t.begin(bytes)
     }],
+    // a good notice, then a refused one: the take is dropped whole
+    [/broke B3/, ({ t, bytes, at, num }) => {
+      t.begin(bytes)
+      t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], 0, 0)
+      t.notice(BEFORE, num.b, 1, at.b[0], 0, 0, 0)
+    }],
   ]
   for (const [re, fn] of cases) {
-    assert.throws(fn, re)
+    const c = handTold({ a: { v: 1 }, b: 2 })
+    const backedSeen: unknown[] = []
+    c.h.sink({ apply: (bt: any) => backedSeen.push(bt.seq) })
+    assert.throws(() => fn(c), re)
     after()
+    assert.deepStrictEqual(backedSeen, [], String(re)) // nothing of the take committed
+    // the fault named is the first one: the source is broken
+    const first = new RegExp(re.source.replace(/^broke /, ''))
+    assertBroken(c.h, c.t, c.bytes, first)
   }
-  // a good notice, then a refused one: the take is dropped whole
+})
+
+test('backed: abort() drops the take, closes data\'s batch, and breaks the source', () => {
+  const { t, h, bytes, at, num } = handTold({ a: { v: 1 }, b: 2 })
+  const seen = record(h)
+  const p = $({ x: 1 }) as any
+  const plain = record(p)
   t.begin(bytes)
-  t.notice(BEFORE, num.a, 1, aAt, aLen, 0, 0)
-  assert.throws(() => t.notice(BEFORE, num.b, 1, at.b[0], 0, 0, 0), /broke B3/)
-  after()
-  assert.deepStrictEqual(backedSeen, []) // no take of these committed
+  t.notice(BEFORE, num.a, 1, at.a[0], at.a[1], 0, 0)
+  p.set('x', 2) // a write to another source during the take: mid-batch, it waits
+  assert.deepStrictEqual(plain.batches, [])
+  t.abort('the kernel take failed')
+  assert.deepStrictEqual(seen.batches, []) // nothing of the take
+  assert.deepStrictEqual(plain.batches, [[{ op: 'update', key: 'x', row: 2, prev: 1, path: [] }]]) // the batch closed
+  p.set('x', 3)
+  assert.strictEqual(plain.batches.length, 2) // and the runtime commits at once again
+  assertBroken(h, t, bytes, /the shell aborted a take.*the kernel take failed/)
+  // an abort with no take open breaks the source too
+  const two = handTold({ a: 1 })
+  two.t.abort('the shell gave up before begin')
+  assertBroken(two.h, two.t, two.bytes, /the shell aborted a take.*before begin/)
+  // after a broken promise the shell's abort keeps the first fault
+  const three = handTold({ a: 1 })
+  three.t.begin(three.bytes)
+  assert.throws(() => three.t.notice(BEFORE | 64, three.num.a, 1, three.at.a[0], three.at.a[1], 0, 0), /broke B3/)
+  three.t.abort('cleaning up')
+  assertBroken(three.h, three.t, three.bytes, /B3.*bits 6 and 7/)
+})
+
+test('backed: a begin told from inside the take\'s own commit is refused, and the commit in flight completes', () => {
+  // a sink of the take's commit calls begin() (the reviewers' reenter case)
+  const b = new RefBacking({ rows: { a: { v: 1 } } })
+  let teller: Teller | null = null
+  const B = backed({
+    bind: (t: Teller) => {
+      teller = t
+      b.bind(t)
+    },
+    size: () => b.size(),
+    find: (k, o) => b.find(k, o),
+    read: (n, o) => b.read(n, o),
+    numOf: (k) => b.numOf(k),
+    keyOf: (n) => b.keyOf(n),
+    pass: (o, v) => b.pass(o, v),
+    listen: (on, f) => b.listen(on, f),
+  })
+  b.take()
+  const seen: string[] = []
+  B.sink({
+    apply: () => {
+      try {
+        ;(teller as unknown as Teller).begin(new Uint8Array(4))
+        seen.push('begin taken')
+      } catch (e) {
+        seen.push('begin refused: ' + (e as Error).message)
+      }
+    },
+  })
+  B.sink({ apply: (bt: any) => seen.push('second sink: ' + JSON.stringify(bt.rows.map((d: any) => [d.op, d.key, d.row, d.prev]))) })
+  const view = B.map((r: any) => r.v * 10)
+  b.write('a', ['v'], 2)
+  b.take() // end() returns: the sink caught its error, and the commit completed
+  assert.strictEqual(seen.length, 2)
+  assert.match(seen[0], /^begin refused: data: the backing broke B2.*inside a data call.*inside the commit of the take before/)
+  assert.strictEqual(seen[1], 'second sink: [["update","a",{"v":2},{"v":1}]]')
+  assert.deepStrictEqual(view[value], { a: 20 }) // the views settled the whole take
+  // the source is broken after its commit: the shell's take was refused
+  assert.throws(() => B.a[value], /is broken, since: the backing broke B2.*inside the commit of the take before/)
+  b.write('a', ['v'], 3)
+  assert.throws(() => b.take(), /is broken, since/)
+  // a plain source on the runtime goes on
+  const p = $({ x: 1 }) as any
+  const plain = record(p)
+  p.set('x', 2)
+  assert.strictEqual(plain.batches.length, 1)
+})
+
+test('backed: two backed sources on one runtime: a begin while the other\'s take is open is refused, naming B2', () => {
+  const A = handTold({ a: { v: 1 }, b: 2 })
+  const B = handTold({ a: 3 })
+  const seenA = record(A.h)
+  A.t.begin(A.bytes)
+  A.t.notice(1 | BEFORE, A.num.a, 1, A.at.a[0], A.at.a[1], 0, 0)
+  // one take at a time on a runtime: two takes cannot be one commit each
+  // while they overlap. Not "inside a data call": the other take is the
+  // shell's, not data's.
+  assert.throws(
+    () => B.t.begin(B.bytes),
+    (e: Error) => /broke B2.*another backed source's take.*open on this runtime/.test(e.message) && !/inside a data call/.test(e.message),
+  )
+  A.t.end() // A's take is untouched: it commits
+  assert.deepStrictEqual(seenA.batches, [[{ op: 'add', key: 'a', row: { v: 1 } }]])
+  assert.strictEqual(A.h[node].broken, false)
+  assertBroken(B.h, B.t, B.bytes, /B2.*another backed source's take/)
+  // A goes on
+  A.t.begin(A.bytes)
+  A.t.notice(0 | BEFORE, A.num.a, 2, A.at.b[0], A.at.b[1], A.at.a[0], A.at.a[1])
+  A.t.end()
+  assert.deepStrictEqual(seenA.batches[1], [{ op: 'update', key: 'a', row: 2, prev: { v: 1 }, path: [] }])
+})
+
+test('backed: end() may throw clause 4\'s AggregateError after a completed commit; the source is not broken', () => {
+  const { b, h } = setup({ a: 1 })
+  const seen = record(h)
+  h.sink({ apply: () => { throw new Error('a sink threw') } })
+  b.set('a', 2)
+  assert.throws(() => b.take(), (e: unknown) => e instanceof AggregateError && /a sink threw/.test(String((e as AggregateError).errors[0])))
+  assert.deepStrictEqual(seen.batches, [[{ op: 'update', key: 'a', row: 2, prev: 1, path: [] }]])
+  assert.strictEqual(h[node].broken, false)
+  assert.strictEqual(h.a[value], 2)
+  b.set('a', 3)
+  assert.throws(() => b.take(), AggregateError)
+  assert.strictEqual(seen.batches.length, 2)
 })
 
 test('backed: the notice flags are SHAPES 10.6 field 1, by their literal numbers', () => {

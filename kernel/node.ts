@@ -62,11 +62,14 @@ export abstract class DataNode<Out> {
     // One runtime a graph: a commit settles only its own runtime's nodes, so
     // a view over parents on two runtimes would miss one parent's commits
     // (BACKING.md section 2). Refused before anything is linked.
-    for (let i = 0; i < parents.length; i++)
-      if (parents[i].runtime !== runtime)
+    for (let i = 0; i < parents.length; i++) {
+      const p = parents[i]
+      if (p.runtime !== runtime)
         throw new Error(
           `data: a ${opName} view over parents on two runtimes — every node of a view's graph commits on one Runtime`,
         )
+      p.assertUsable()
+    }
     this.id = nextNodeId++
     this.kind = kind
     this.opName = opName
@@ -147,7 +150,14 @@ export abstract class DataNode<Out> {
     return this.snapshot().get(key)
   }
 
+  // A node that can no longer be kept right throws here, so no view (in the
+  // constructor above, for each parent) and no subscription (connect) is
+  // made on it. Only a broken backed source does (data 5, BACKING.md
+  // section 4); every other node can always be built on.
+  assertUsable(): void {}
+
   connect(entry: EffectEntry<Out>): SubscriptionHandle {
+    this.assertUsable()
     entry.bornSeq = this.runtime.connectSeq()
     this.effects.push(entry)
     const self = this

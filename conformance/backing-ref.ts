@@ -9,8 +9,8 @@
 //   last take left them. Writes go into an open window and change only the
 //   LIVE rows; the TAKEN rows, which reads see, change at take().
 // - B2. take() tells the bound Teller: begin(bytes), then one notice per
-//   record of the window (or one again per row it changed), then end().
-//   An empty window tells nothing.
+//   record of the window (or one again per row it changed), then end(), or
+//   abort() if a notice threw. An empty window tells nothing.
 // - B3. A notice's flags are fero's SHAPES 10.6 field 1: bits 0 and 1 the
 //   change type (0 update, 1 insert, 2 remove), bit 2 the row before
 //   follows, bit 3 the record left the row as it was, bit 5 the record took
@@ -286,8 +286,15 @@ export class RefBacking implements RowBacking {
       this.telling = true
       try {
         this.teller.begin(this.takeBuf)
-        for (const tell of items) tell()
-        this.teller.end()
+        // B2: every begin is closed by end or abort, on every path. A notice
+        // that throws has already broken the source; the abort says so too.
+        try {
+          for (const tell of items) tell()
+        } catch (e) {
+          this.teller.abort(`a notice threw: ${(e as Error).message}`)
+          throw e
+        }
+        this.teller.end() // may throw clause 4's AggregateError after a completed commit
       } finally {
         this.telling = false
       }

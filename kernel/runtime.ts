@@ -176,20 +176,36 @@ export class Runtime {
   // batch()'s entry and closeBatch() its exit, split in two. A take is never
   // told from inside a data call, so openBatch() refuses while a batch is
   // open or a commit is flushing. Nothing else calls these: batch() and the
-  // write path are unchanged.
-  openBatch(): void {
+  // write path are unchanged. `owner` (the backed source) is kept while the
+  // batch is open, so a second source can tell why it was refused.
+  private span: object | null = null
+
+  get spanOwner(): object | null {
+    return this.span
+  }
+
+  openBatch(owner: object | null = null): void {
     if (this.batchDepth !== 0 || this.flushing)
       throw new Error(
         'data: a batch that spans two calls opens only between commits — not inside batch(), not from an effect',
       )
     this.batchDepth = 1
+    this.span = owner
   }
 
+  // A write-free span commits nothing, so the attaches it deferred run here,
+  // against the unchanged state. Each runs even if one before it threw; the
+  // errors come back together (clause 4), as from a commit.
   closeBatch(): void {
     if (this.batchDepth !== 1) throw new Error('data: closeBatch() without its openBatch(), or with a batch() still open')
     this.batchDepth = 0
+    this.span = null
     if (this.dirty.length > 0) this.flush()
-    if (this.attaches !== null) this.drainAttaches(null)
+    if (this.attaches !== null) {
+      const errors: unknown[] = []
+      this.drainAttaches(errors)
+      if (errors.length > 0) throw new AggregateError(errors, `data: ${errors.length} attach(es) failed when the batch closed`)
+    }
   }
 
   withOrigin<R>(origin: OriginToken, fn: () => R): R {
