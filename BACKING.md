@@ -291,6 +291,18 @@ node behind a reactive argument (a threshold, a window size, a column,
    `<` does not order (NaN, or numbers and texts mixed) may give different
    results on two servers, as on a plain source they may for the same rows
    arriving in two orders. C4 folds commutatively and sums whole numbers.
+   *(Added 2026-12-07, after C4's first run.)* A view whose keys are its
+   own but whose rows come from a numbered node (`group`, `lengthBuckets`
+   and `distinct` over one, every view over those, and a set operator with
+   such an operand) has no arrival order to give either: the order its
+   keys first came in is the order of that server's row numbers. Where
+   `data` 4 uses arrival on it (the ties of an ordered view, `limit` and
+   `reverse`, `first()` and `last()`, `distinct`'s representative, the
+   two-argument `reduce` and the three-argument one's first state), `data`
+   5 uses its keys' order, compared as text in the same way. A mirror moved
+   between such a view and one that has an arrival order throws, as across
+   domains. C4 found this: `first()` of a `group` view gave two different
+   buckets over the two numberings.
 6. **No order.** An output that has no order (a snapshot of an unordered
    view, the rows of one commit) has no promised order over a backing, as
    over a plain source. The check below compares such outputs as sets.
