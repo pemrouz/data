@@ -997,56 +997,111 @@ test('runtime: openBatch refuses inside batch() and inside an effect; closeBatch
 })
 
 // ── a settle that throws inside a commit ─────────────────────────────────────
+// Since SCHEDULE_VERSION 5 a view whose function throws never unwinds the
+// commit (clause 4): a map leaves the row out, the commit completes, and the
+// error joins the flush's AggregateError. What can still unwind a commit is a
+// fault in the runtime's own work around the views, such as a node's ingest
+// (a fault in data's own code): `faulty` plants one. Each test below checks
+// SCHEDULE 5's rule for the map, then its first rule again for an unwind.
+
+// A child of `parent` whose ingest throws `err` while `armed()` says so.
+function faulty(parent: DataNode<any>, err: Error, armed: (b: CommitBatch<any>) => boolean): DataNode<any> {
+  class Faulty extends DataNode<any> {
+    ingest(from: DataNode<any>, b: CommitBatch<any>): void {
+      if (armed(b)) throw err
+      super.ingest(from, b)
+    }
+    settle() {
+      return null
+    }
+    snapshot() {
+      return new Map()
+    }
+  }
+  return new Faulty(parent.runtime, 'operator', 'faulty', [parent])
+}
 
 test('runtime: a settle that throws inside a commit does not break later commits, of this source or another', () => {
   // A map fn that throws once. Before the fix the commit that threw stayed in
   // the runtime (its agenda, its emitted batches, the map's input), so every
   // later commit of every source met it again and threw the same error.
+  // SCHEDULE 5 (clause 4): the map leaves the row out, the commit completes
+  // and the source's sinks are told; the row maps again when it next changes.
   const rt = new Runtime()
   const src = new SourceNode<{ v: number }>(rt, { a: { v: 1 }, c: { v: 5 } })
   let throwOnce = true
+  const mapErr = new Error('map fn threw')
   const m = map(src, (r) => {
     if (r.v === 2 && throwOnce) {
       throwOnce = false
-      throw new Error('map fn threw')
+      throw mapErr
     }
     return r.v * 10
   })
+  conform(m)
   const mapSeen: string[] = []
-  m.connect({ wantsOrder: false, origin: null, apply: (b) => mapSeen.push(b.rows.map((d) => `${d.op}:${String(d.key)}=${String(d.row)}`).join(',')) })
+  m.connect({ wantsOrder: false, origin: null, apply: (b) => mapSeen.push(b.rows.map((d) => `${d.op}:${String(d.key)}=${String(d.op === 'remove' ? d.prev : d.row)}`).join(',')) })
   const srcSeen: number[] = []
   src.connect({ wantsOrder: false, origin: null, apply: (b) => srcSeen.push(b.rows.length) })
   const other = new SourceNode<number>(rt, { x: 1 })
   const otherSeen: string[] = []
   other.connect({ wantsOrder: false, origin: null, apply: (b) => otherSeen.push(b.rows.map((d) => `${d.op}:${String(d.key)}=${String(d.row)}`).join(',')) })
 
-  assert.throws(() => src.write('a', ['v'], 2), /map fn threw/)
+  assert.throws(
+    () => src.write('a', ['v'], 2),
+    (e: any) => e instanceof AggregateError && e.message === 'data: 1 view(s) failed during commit' && e.errors.length === 1 && e.errors[0].cause === mapErr,
+  )
   assert.strictEqual(rt.midBatch, false)
+  assert.strictEqual(rt.dropped, null) // the commit completed
+  same(mapSeen, ['remove:a=10']) // the row is left out of the map
+  same(srcSeen, [1])
   // another source commits, and only its own batch reaches its sinks
   other.write('x', [], 2)
   same(otherSeen, ['update:x=2'])
-  same(mapSeen, [])
-  same(srcSeen, [])
-  // the same source commits again; the map was left as it was before the throw
-  src.write('a', ['v'], 3)
-  same(mapSeen, ['update:a=30'])
+  same(mapSeen, ['remove:a=10'])
   same(srcSeen, [1])
+  // the same source commits again; the left-out row is mapped again
+  src.write('a', ['v'], 3)
+  same(mapSeen, ['remove:a=10', 'add:a=30'])
+  same(srcSeen, [1, 1])
   same(m.snapshot().get('a'), 30)
   src.write('c', ['v'], 6)
-  same(mapSeen, ['update:a=30', 'update:c=60'])
+  same(mapSeen, ['remove:a=10', 'add:a=30', 'update:c=60'])
   // and a batch() still commits as one
   rt.batch(() => {
     other.write('x', [], 3)
     src.write('c', ['v'], 7)
   })
   same(otherSeen, ['update:x=2', 'update:x=3'])
-  same(mapSeen, ['update:a=30', 'update:c=60', 'update:c=70'])
+  same(mapSeen, ['remove:a=10', 'add:a=30', 'update:c=60', 'update:c=70'])
+
+  // A commit that unwinds (a fault in a node's ingest): the commit is
+  // dropped, and later commits, of this source or another, go on.
+  const fault = new Error('fan-out fault')
+  let arm = true
+  faulty(src, fault, () => {
+    const was = arm
+    arm = false
+    return was
+  })
+  assert.throws(() => src.write('a', ['v'], 4), (e: unknown) => e === fault)
+  assert.strictEqual(rt.midBatch, false)
+  same(rt.dropped?.error, fault)
+  other.write('x', [], 4)
+  same(otherSeen, ['update:x=2', 'update:x=3', 'update:x=4'])
+  same(mapSeen, ['remove:a=10', 'add:a=30', 'update:c=60', 'update:c=70']) // the dropped commit reached no sink
+  same(srcSeen, [1, 1, 1, 1])
+  src.write('a', ['v'], 5)
+  same(mapSeen, ['remove:a=10', 'add:a=30', 'update:c=60', 'update:c=70', 'update:a=50'])
+  same(srcSeen, [1, 1, 1, 1, 1])
 })
 
 test('runtime: a settle that throws keeps the flush going — an effect error before it is thrown with it (clause 4)', () => {
   // P's sink writes Q (queued, clause 5) and then throws; Q's commit, the
   // next in the flush, throws as its map settles. Before the fix the settle
   // error left the flush at once and the effect error was lost.
+  // SCHEDULE 5: the map leaves Q's row out and the commit completes; both
+  // errors come out as one AggregateError, the view's naming the row.
   const rt = new Runtime()
   const P = new SourceNode<number>(rt, { x: 0 })
   const Q = new SourceNode<number>(rt, { y: 0 })
@@ -1062,41 +1117,108 @@ test('runtime: a settle that throws keeps the flush going — an effect error be
   } })
   assert.throws(() => P.write('x', [], 1), (e: unknown) => {
     assert.ok(e instanceof AggregateError, 'clause 4: one AggregateError of every error')
-    same((e as AggregateError).errors, [effectErr, settleErr])
+    const errs = (e as AggregateError).errors
+    same(errs.length, 2)
+    same(errs[0], effectErr)
+    same((errs[1] as Error).cause, settleErr)
+    assert.match((errs[1] as Error).message, /threw on row "y" — left out of that view until the row changes/)
+    same((e as Error).message, 'data: 1 view(s) and 1 effect(s) failed during commit')
+    return true
+  })
+  same(rt.dropped, null)
+  // a row fault alone is one AggregateError too (clause 4, VERSION 5)
+  assert.throws(() => Q.write('y', [], 2), (e: any) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0].cause === settleErr)
+
+  // A commit that unwinds, after an effect error: both are thrown.
+  const P2 = new SourceNode<number>(rt, { x: 0 })
+  const Q2 = new SourceNode<number>(rt, { y: 0 })
+  const fault = new Error('fan-out fault')
+  faulty(Q2, fault, (b) => (b.rows[0] as any).row > 0)
+  P2.connect({ wantsOrder: false, origin: null, apply: () => {
+    Q2.write('y', [], 1)
+    throw effectErr
+  } })
+  assert.throws(() => P2.write('x', [], 1), (e: unknown) => {
+    assert.ok(e instanceof AggregateError, 'clause 4: one AggregateError of every error')
+    same((e as AggregateError).errors, [effectErr, fault])
     assert.match((e as Error).message, /1 commit\(s\) did not complete/)
     return true
   })
-  same(rt.dropped?.error, settleErr)
+  same(rt.dropped?.error, fault)
   // a commit that threw alone is thrown as it was
-  assert.throws(() => Q.write('y', [], 2), (e: unknown) => e === settleErr)
+  assert.throws(() => Q2.write('y', [], 2), (e: unknown) => e === fault)
 })
 
 test('runtime: after a settle throws, the write queue drains in order in the same flush (clause 5)', () => {
   // P's sink queues a write to Q and then one to R. Q's commit throws as its
   // map settles; R's write still commits next, in this flush, before any
   // later write. Before the fix R's write waited in the queue until an
-  // unrelated write's own commit had run.
+  // unrelated write's own commit had run. SCHEDULE 5: the map leaves Q's row
+  // out and its commit completes; then the same with a commit that unwinds.
+  for (const how of ['map', 'unwind'] as const) {
+    const rt = new Runtime()
+    const P = new SourceNode<number>(rt, { x: 0 })
+    const Q = new SourceNode<number>(rt, { y: 0 })
+    const R = new SourceNode<number>(rt, { z: 0 })
+    const S = new SourceNode<number>(rt, { s: 0 })
+    const err = new Error('settle threw')
+    if (how === 'map')
+      map(Q, (v) => {
+        if (v === 1) throw err
+        return v
+      })
+    else faulty(Q, err, (b) => (b.rows[0] as any).row === 1)
+    const order: string[] = []
+    R.connect({ wantsOrder: false, origin: null, apply: (b) => order.push(`R${String((b.rows[0] as any).row)}`) })
+    S.connect({ wantsOrder: false, origin: null, apply: () => order.push('S') })
+    P.connect({ wantsOrder: false, origin: null, apply: () => {
+      Q.write('y', [], 1)
+      R.write('z', [], 1)
+    } })
+    if (how === 'map')
+      assert.throws(() => P.write('x', [], 1), (e: any) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0].cause === err)
+    else assert.throws(() => P.write('x', [], 1), /settle threw/)
+    same(order, ['R1'], how)
+    same(R.get('z'), 1)
+    S.write('s', [], 1)
+    same(order, ['R1', 'S'], how)
+  }
+})
+
+test('runtime: a commit that unwinds after a map left a row out names both, and the next commit starts clean (clauses 4 and 5)', () => {
+  // The map leaves row a out (clause 4, VERSION 5) and emits b's change; a
+  // fault in its child's ingest then unwinds the commit. Nothing is rolled
+  // back, so the row stays out: its error is thrown with the fault's, once.
   const rt = new Runtime()
-  const P = new SourceNode<number>(rt, { x: 0 })
-  const Q = new SourceNode<number>(rt, { y: 0 })
-  const R = new SourceNode<number>(rt, { z: 0 })
-  const S = new SourceNode<number>(rt, { s: 0 })
-  map(Q, (v) => {
-    if (v === 1) throw new Error('settle threw')
+  const src = new SourceNode<number>(rt, { a: 0, b: 0 })
+  const mapErr = new Error('map fn threw')
+  const m = map(src, (v) => {
+    if (v === 1) throw mapErr
     return v
   })
-  const order: string[] = []
-  R.connect({ wantsOrder: false, origin: null, apply: (b) => order.push(`R${String((b.rows[0] as any).row)}`) })
-  S.connect({ wantsOrder: false, origin: null, apply: () => order.push('S') })
-  P.connect({ wantsOrder: false, origin: null, apply: () => {
-    Q.write('y', [], 1)
-    R.write('z', [], 1)
-  } })
-  assert.throws(() => P.write('x', [], 1), /settle threw/)
-  same(order, ['R1'])
-  same(R.get('z'), 1)
-  S.write('s', [], 1)
-  same(order, ['R1', 'S'])
+  const fault = new Error('fan-out fault')
+  let arm = true
+  faulty(m, fault, () => arm)
+  assert.throws(
+    () =>
+      rt.batch(() => {
+        src.write('a', [], 1)
+        src.write('b', [], 2)
+      }),
+    (e: any) => {
+      assert.ok(e instanceof AggregateError)
+      same(e.errors.length, 2)
+      same(e.errors[0].cause, mapErr)
+      assert.match(e.errors[0].message, /threw on row "a"/)
+      same(e.errors[1], fault)
+      same(e.message, 'data: 2 error(s) during commit: 1 commit(s) did not complete, 1 view(s) failed')
+      return true
+    },
+  )
+  same(m.snapshot().has('a'), false) // left out, as the error says
+  arm = false
+  src.write('b', [], 3) // nothing of the dropped commit is named again
+  same(m.snapshot().get('b'), 3)
 })
 
 // ── consolidation faults that data 5's check C2 found (BACKING.md C2) ────────

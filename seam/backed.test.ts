@@ -11,6 +11,8 @@ import { conform, conformScalar } from '../conformance/harness.ts'
 import { deeplyFrozen } from '../conformance/value-kit.ts'
 import { encodeValue, countMade } from './value.ts'
 import { BackedSource } from './backed.ts'
+import { DataNode } from '../kernel/node.ts'
+import type { CommitBatch } from '../contract/delta.ts'
 import type { RowBacking, RowNumber, RowRead, Teller } from './backing.ts'
 import { BEFORE, SAME, OUT, FIELDS, TYPE_MASK } from './backing.ts'
 
@@ -1557,23 +1559,45 @@ test('backed: two backed sources on one runtime: a begin while the other\'s take
   assert.deepStrictEqual(seenA.batches[1], [{ op: 'update', key: 'a', row: 2, prev: { v: 1 }, path: [] }])
 })
 
-test('backed: an operator that throws as a take\'s commit settles breaks the source, naming it, and end() throws it (B2)', () => {
-  // The commit does not complete: the views after the one that threw lose
-  // the take for good, so the source cannot be kept right. Before the fix
-  // end() threw the error and the source went on, silently wrong.
+// A child of a backed source whose ingest throws `err` once `armed()` says
+// so: a fault in data's own commit code, which unwinds the commit. Since
+// SCHEDULE_VERSION 5 a view whose function throws never does (clause 4).
+function faulty(h: any, err: Error, armed: () => boolean): void {
+  class Faulty extends DataNode<any> {
+    ingest(from: DataNode<any>, b: CommitBatch<any>): void {
+      if (armed()) throw err
+      super.ingest(from, b)
+    }
+    settle() {
+      return null
+    }
+    snapshot() {
+      return new Map()
+    }
+  }
+  const n = h[node] as DataNode<any>
+  new Faulty(n.runtime, 'operator', 'faulty', [n])
+}
+
+test('backed: a take\'s commit that unwinds breaks the source, naming it, and end() throws it (B2)', () => {
+  // The commit does not complete: the views after the fault lose the take
+  // for good, so the source cannot be kept right. Before the fix end() threw
+  // the error and the source went on, silently wrong. (Until SCHEDULE 5 an
+  // operator's throw unwound the commit too; now only a fault in data's own
+  // commit code does.)
   const { b, h } = setup({ a: { v: 1 }, c: { v: 3 } })
-  const mapErr = new Error('the map threw')
-  h.map((r: any) => {
-    if (r.v === 2) throw mapErr
-    return r.v * 10
-  })
+  const fault = new Error('the fan-out threw')
+  let arm = false
+  faulty(h, fault, () => arm)
   const f = h.filter((r: any) => r.v > 0)
   const seen = record(f)
   b.write('a', ['v'], 2)
   b.set('d', { v: 4 })
-  assert.throws(() => b.take(), (e: unknown) => e === mapErr) // thrown as it was: the only error
+  arm = true
+  assert.throws(() => b.take(), (e: unknown) => e === fault) // thrown as it was: the only error
+  arm = false
   assert.strictEqual(h[node].broken, true)
-  const named = (e: Error): boolean => /is broken, since: the take's commit did not complete.*the map threw/.test(e.message)
+  const named = (e: Error): boolean => /is broken, since: the take's commit did not complete.*the fan-out threw/.test(e.message)
   assert.throws(() => h.a[value], named)
   assert.throws(() => h.rowCount(), named)
   assert.throws(() => h.filter(() => true), named)
@@ -1622,11 +1646,9 @@ test('backed: a sink asked for inside a take whose commit is dropped is refused,
     listen: (on, f) => ref.listen(on, f),
   }
   const h = backed(wrapped)
-  const mapErr = new Error('the map threw')
-  h.map((r: any) => {
-    if (r.n === 99) throw mapErr
-    return r.n
-  })
+  const fault = new Error('the fan-out threw')
+  let arm = false
+  faulty(h, fault, () => arm)
   switched(ref)
   const inits: unknown[] = []
   let applied = 0
@@ -1636,15 +1658,17 @@ test('backed: a sink asked for inside a take whose commit is dropped is refused,
     h.connect(recs) // waits for the commit too
   }
   ref.set('z', { n: 99 })
-  const named = /is broken, since: the take's commit did not complete.*the map threw/
+  const named = /is broken, since: the take's commit did not complete.*the fan-out threw/
+  arm = true
   assert.throws(
     () => ref.take(),
     (e: unknown) => {
       if (!(e instanceof AggregateError)) return false
       const [first, ...rest] = e.errors
-      return first === mapErr && rest.length === 2 && rest.every((x) => named.test((x as Error).message))
+      return first === fault && rest.length === 2 && rest.every((x) => named.test((x as Error).message))
     },
   )
+  arm = false
   assert.strictEqual(hook, null) // the hook ran, inside the take
   assert.deepStrictEqual(inits, []) // never attached: no first state with z
   assert.deepStrictEqual(recs, [])
