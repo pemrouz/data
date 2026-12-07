@@ -1200,6 +1200,49 @@ test('batch consolidation: a change merged to nothing keeps the row before the b
   same((batches[1].rows[0] as any).path, ['n'])
 })
 
+test('batch consolidation: a leaf flipped twice at one path sends nothing; a later write there keeps its path and the first prev', () => {
+  // A flip A→B→A nets to nothing at its path, though the store now holds a
+  // new object. The rest of the batch merges with that update, which keeps
+  // the row before the batch as its prev and its path (delta.ts): a second
+  // flip nets to nothing again, a write at the same path keeps that path,
+  // and a write at another path is whole-row (the common prefix of two
+  // paths). A batch is nothing when every leaf it wrote reads as before.
+  const rt = new Runtime()
+  const r0 = () => ({ x: 1, y: 1 })
+  const g0 = r0()
+  const h0 = r0()
+  const src = new SourceNode<any>(rt, { k: r0(), f: r0(), g: g0, h: h0, p: { n: 5 } })
+  conform(src) // legality and replay
+  const batches: CommitBatch<any>[] = []
+  src.connect({ wantsOrder: false, origin: null, apply: (b) => batches.push(b) })
+  rt.batch(() => {
+    for (const v of [2, 1, 2, 1]) src.write('k', ['x'], v) // x flipped twice
+    for (const v of [2, 1]) src.write('f', ['x'], v) // x flipped,
+    for (const v of [2, 1]) src.write('f', ['y'], v) // then y flipped
+    for (const v of [2, 1, 3]) src.write('g', ['x'], v) // x flipped, then a change at x
+    for (const v of [2, 1]) src.write('h', ['x'], v) // x flipped,
+    src.write('h', ['y'], 2) // then a change at y
+    src.write('p', ['n', 'y'], 1) // makes n a parent where it was 5,
+    src.write('p', ['n', 'y'], undefined)
+    src.write('p', ['n'], 5) // and n is 5 again
+  })
+  same(batches.length, 1)
+  const byKey = new Map(batches[0].rows.map((d) => [d.key, d as any]))
+  same([...byKey.keys()].sort(), ['g', 'h'])
+  same(byKey.get('g').op, 'update')
+  assert.strictEqual(byKey.get('g').prev, g0)
+  same(byKey.get('g').path, ['x'])
+  same(byKey.get('g').row, { x: 3, y: 1 })
+  assert.strictEqual(byKey.get('h').prev, h0)
+  same(byKey.get('h').path, [])
+  same(byKey.get('h').row, { x: 1, y: 2 })
+  // a batch with no other change sends nothing at all
+  rt.batch(() => {
+    for (const v of [2, 1, 2, 1]) src.write('k', ['x'], v)
+  })
+  same(batches.length, 1)
+})
+
 test('batch consolidation: a field write, then the row before written back whole, sends nothing (clause 8)', () => {
   // The two writes have different paths, so the merge is a whole-row update;
   // but the last write put back the very row the batch began with
