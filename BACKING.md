@@ -55,8 +55,11 @@ shared cloud box are provisional.
 
 ## 2. The shape
 
-`backed(backing)` makes a backed source and gives back its handle, from the
-main entry. The handle reads and builds views like any source handle.
+`backed(backing, { name?, runtime? })` makes a backed source and gives back
+its handle, from the main entry. `runtime` is the `Runtime` the source
+commits on (the module's default when left out), so several servers can run
+in one process, as fero's simulator runs three; a view whose parents are on
+two runtimes throws when it is made *(added 2026-12-07, at step 1's review)*. The handle reads and builds views like any source handle.
 Writes on it throw: a backed source's rows change only in the backing (on a
 server, through fero's kernel). The source keeps no rows: every read goes to
 the backing, and every change comes from a take.
@@ -100,6 +103,7 @@ interface Teller {           // data gives it to the backing through bind()
          pat: number, plen: number): void  // the row before; pat -1: not given
   again(num: RowNumber, pat: number, plen: number): void  // read-again; plen 0: no row before
   end(): void                            // the take ends: data commits it
+  abort(reason: string): void            // the shell could not finish the take
 }
 ```
 
@@ -113,11 +117,18 @@ reference backing, section 10, holds them all):
 - **B2. One take, one commit.** The shell calls `begin`, then one `notice`
   per record applied (or one `again` per row changed), then `end`, once per
   take, and never from inside a `data` call. `data` turns the take into one
-  commit of its own (SCHEDULE clauses 1 and 3).
+  commit of its own (SCHEDULE clauses 1 and 3). Every `begin` is closed, on
+  every path, by `end` or by `abort`: a take the shell cannot finish ends
+  with `abort`, and the source is then broken (section 4). `end` may throw
+  clause 4's `AggregateError` when a sink threw; the commit has then
+  completed, and the shell catches it and goes on *(added 2026-12-07)*.
 - **B3. Flags** are fero's SHAPES 10.6 field 1, as given: bits 0 and 1 the
   change type, bit 2 the row before follows, bit 3 the record left the row
   as it was, bit 4 the bytes hold only the listeners' fields, bit 5 the
-  record took the row out.
+  record took the row out. Bits 6 and 7 are 0. Bit 4 is refused while
+  `data` asked for whole rows. A row's bytes are at least one byte (`len`,
+  and `plen` unless it says "no row"), and every offset is inside the
+  take's bytes *(added 2026-12-07)*.
 - **B4. The row before.** While `data` listens, a row's first notice in a
   take carries the row as `data` was last told it (bit 2, `pat`/`plen`). A
   row that was not there is said by `plen` 0: a value is never zero bytes
@@ -134,9 +145,13 @@ reference backing, section 10, holds them all):
   This is fero's to build; section 13 asks for it.
 - **B6. A number keeps its key** while `data` may hold it. In fero's slice
   1 a place never goes to another key. Once places are freed (fero's slice
-  3), `data` hears of a row's remove before the add that reuses its place,
-  in one take, in order (fero's NOTES 41). A picture installed or a restart
-  numbers rows anew; how the backing says so is open (section 12).
+  3), a place goes to another key only after the take that told `data` of
+  its remove (fero's ROWSTORE part 6), so a remove and the add that reuses
+  its place never fall in one take; the add's notice says there was no row
+  before. A picture installed or a restart numbers rows anew; how the
+  backing says so is open (section 12). *(Corrected 2026-12-07: the first
+  text said "in one take, in order", after NOTES 41; ROWSTORE part 6 is
+  the stricter rule, and `data`'s batch keyed by number needs it.)*
 - **B7. While nothing listens** the backing need not tell `data` anything
   per row (lean notices). It may still call `begin` and `end`.
 
@@ -156,7 +171,9 @@ starts a take.
   backing for the canonical form (the kernel reads every record strictly
   before it is logged), so it does not check shortest varints or repeated
   keys. It never reads past `at + len`, and it refuses an unknown tag, a
-  value past its end and nesting past 60, each loudly.
+  value past its end, a varint longer than 10 bytes, text that is not
+  UTF-8 and nesting past 60, each loudly *(UTF-8 and the varint's length
+  added 2026-12-07)*.
 - **Each read is a new value, frozen.** A read by key or by number, a
   `pass`, and a change record's row and row before each make a new value
   from bytes. Every object and array in it is frozen as it is made. A
@@ -177,7 +194,17 @@ starts a take.
   never meets this: section 5's edge makes the rows as it passes them out.
 - **Whole-row updates.** A notice does not say which field changed, so a
   backed source's updates are whole-row updates (`path: []`). That is a
-  legal delta (SCHEDULE clause 8).
+  legal delta (SCHEDULE clause 8). So where a plain source drops a field's
+  change that comes back to its first value within one batch (same path,
+  same leaf), a backed source cannot see the path, and sends an update
+  whose row equals its row before; a read-again take does the same for a
+  row whose records all left it as it was.
+- **A broken source.** When the backing breaks a promise (B2 to B6) or the
+  shell aborts a take, `data` drops the take and closes its commit. The
+  backing's reads may already show that take, so the source's views could
+  no longer be kept right: from then on every read of the source, every
+  take told to it and every view or sink made on it throws, naming the
+  first fault. Other sources on the runtime go on *(added 2026-12-07)*.
 
 ## 5. Row numbers inside, text keys outward (`data-backing.2`, `.5`)
 
@@ -296,7 +323,10 @@ through the backing.
    decoder and encoder, the reference backing, `BackedSource` with reads by
    key and by number, `pass`, `versionOf`, frozen rows, takes told through
    the `Teller` with change records made on read, writes refused. Until
-   step 2 a backed source's keys are its text keys inside too.
+   step 2 a backed source's keys are its text keys inside too, and its
+   sinks get the change records themselves (made on read, throwing once
+   their take has ended): the edge of section 5 comes with step 2. C3
+   comes with step 1's fixes *(placed 2026-12-07; no step held it)*.
 2. **Step 2, row numbers inside** (`data-backing.2`, `.5`): keys by row
    number, the numbered domain on every node, `TextKeys` and every outward
    place of section 5, ties and orders by text key, the key cache, the type
@@ -317,8 +347,11 @@ planted in a scratch copy (a reviewer shows it).
 - **C1. The decoder.** fero's hand-made value files (`crates/wire/golden/value-*.txt`
   and `bad-value-*.txt`, copied into `conformance/golden/` with where they
   came from) decode to their stated values; every bad file is refused,
-  except those that only break the canonical form (section 4 says why),
-  which the test names. A seeded round trip of 10,000 values through
+  except those that only break the canonical form (a longer varint than
+  needed, a repeated key, a whole number too big for tag 5 that should
+  have been a float; section 4 says why) and the float file (SHAPES 4
+  takes tag 6; fero's `wire` refuses it only until its step B11), which
+  the test names *(the float file named 2026-12-07)*. A seeded round trip of 10,000 values through
   `data`'s encoder and decoder gives back each value, its key order, `-0`,
   NaN, `undefined` fields and bytes included. Plants: a tag read as
   another; a varint that drops its top byte.
@@ -329,7 +362,22 @@ planted in a scratch copy (a reviewer shows it).
   as sets where section 5 item 6 says there is no order. A sink's deltas
   are compared by op, key, row and row before: a backed source's updates
   are whole-row (section 4), where a plain source's keep their path. Every read is a
-  new, deeply frozen value. Plants: a memo that gives the same object twice;
+  new, deeply frozen value.
+  *After its first run (2026-12-07).* The plain source showed two faults
+  of `data` 4's own: a remove then an add of an equal value in one batch
+  sent an update whose row was its row before (a clause 8 phantom), and a
+  field write that made a parent, or wrote into a row that was not an
+  object, then came back to its first leaf, sent nothing though the row
+  had changed. Both are fixed in `SourceNode`, each with its regression
+  test, rather than allowed for. Two differences stay, each named in the
+  test: the update's path, and section 4's update of equal content, which
+  is allowed only for a key that two or more changing records touched in
+  the take, or in a read-again take. Added, so the check is stricter than
+  first written: each take's batch on the backed source must equal the
+  change between the reads before and after that take, key by key, for
+  exactly the keys its changing records touched. The writes include field
+  writes and removes on rows that are not objects, and runs with a
+  read-again take that has rows. Plants: a memo that gives the same object twice;
   a row not frozen; a remove's `prev` dropped when two notices of one row
   merge in one take.
 - **C3. The schedule holds.** The SCHEDULE suite's clauses 1 to 8 that a
@@ -401,5 +449,7 @@ planted in a scratch copy (a reviewer shows it).
 
 For fero's pages (their owners write them): B4's "no row before" as a
 zero-length row before; B5, the take that turns listening on comes as
-read-again; the reads `numOf` and `keyOf` beside SHAPES 10.1 call 6; and the
-`Teller` sequence of B2 as the shell's way to tell `data` a take.
+read-again; the reads `numOf` and `keyOf` beside SHAPES 10.1 call 6; the
+`Teller` sequence of B2 as the shell's way to tell `data` a take, closed by
+`end` or `abort` on every path; and B6's rule that a place goes to another
+key only after the take that told its remove.
