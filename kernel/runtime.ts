@@ -134,12 +134,13 @@ export class Runtime {
   // A row operator's function threw on one row during settle (filter/map —
   // clause 4, VERSION 5). The operator leaves the row out and carries on; the
   // runtime names it once per view per commit in the flush's AggregateError.
-  // Outside a flush (a mid-batch read, a construction) nothing calls this.
-  // A backed source's fault met inside the function (a read of the source
-  // that broke it) is not the function's throw on the row: it goes on, and
-  // unwinds the commit (commitOnce).
+  // Only a view's settle calls this, and only commitOnce() calls settle,
+  // inside a flush (a mid-batch read and a construction call the function
+  // bare). A backed source's fault met inside the function (a read of the
+  // source that broke it) is not the function's throw on the row: it goes
+  // on, and unwinds the commit (commitOnce).
   rowThrew(node: DataNode<any>, key: RowKey, e: unknown): void {
-    if (!this.flushing || isBackingFault(e)) throw e
+    if (isBackingFault(e)) throw e
     const f = (this.rowFaults ??= new Map()).get(node)
     if (f === undefined) this.rowFaults.set(node, { keys: [key], first: e })
     else f.keys.push(key)
@@ -285,9 +286,11 @@ export class Runtime {
   }
 
   // The first commit of the latest flush that did not complete (it unwound:
-  // a source's settle or a node's ingest threw), with its error; null when
-  // every commit of that flush completed. A backed source's end() reads it
-  // to learn whether its take's commit completed (BACKING.md B2).
+  // a source's settle or a node's ingest threw, or a backed source's fault
+  // was met as the commit settled), with its error; null when every commit
+  // of that flush completed. Only the kernel's tests read it: a backed
+  // source learns that its take's commit was dropped from closeBatch()'s
+  // onDrop, told as the commit is dropped (BACKING.md B2).
   private drop: { readonly seq: number; readonly error: unknown } | null = null
 
   get dropped(): { readonly seq: number; readonly error: unknown } | null {
@@ -460,8 +463,10 @@ export class Runtime {
     dirty.length = left
     const agenda = this._agenda
     for (let i = 0; i < agenda.length; i++) {
+      // (A node's settledSeq is left as it is: it holds this commit's seq,
+      // or its negative, and every later commit has a greater seq, so it
+      // never matches one.)
       agenda[i].clearInputs()
-      agenda[i].settledSeq = 0
       if (left === 0) agenda[i].birth = null
     }
     agenda.length = 0
@@ -530,8 +535,11 @@ export class Runtime {
     if (born !== null) {
       this.born = null
       for (let i = 0; i < born.length; i++) {
+        // (One disposed, or cut off from a broken source, since it was made
+        // has no birth now, and no inputs: it is no parent's child, so no
+        // batch reached it. Its settle gives nothing, as every view's does
+        // with no inputs.)
         const n = born[i]
-        if (n.birth === null) continue // disposed, or cut off from a broken source
         if (n.settledSeq !== -seq) {
           n.settledSeq = -seq
           agenda.push(n)
