@@ -3162,6 +3162,40 @@ test('a chain two deep below a disposed node is cut off: the dependency of the l
   same([Q, C, G, total].map((h) => h[node].held), [true, true, true, true])
 })
 
+// A source disposed by its owner still takes writes, as in data 4. The
+// views below it are cut off, and the ones whose rows are the source's
+// (an order, between, tap, values) read them through it: they kept no copy
+// (the source was taken as one that cannot change), so a write after the
+// dispose showed in them, as a row gone (null) in an order.
+test('views cut off below a disposed source keep their last state when the source is written after its dispose (an order, a between, a tap, values, a filter, a length; in a batch too), and the source still takes the writes', () => {
+  const rt = new Runtime()
+  const S = $({ a: { id: 'a', n: 1 }, b: { id: 'b', n: 2 } }, { runtime: rt })
+  const views: Record<string, any> = {
+    az: S.az((x: any, y: any) => x.n - y.n),
+    between: S.between('n', [0, 100]),
+    tap: S.tap(() => {}),
+    values: S.values(),
+    filter: S.filter(() => true),
+    length: S.length(),
+  }
+  views.below = views.az.tap(() => {}) // through a cut view too
+  const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.parse(JSON.stringify(h[value]))]))
+  const was = read()
+  S.dispose()
+  same(Object.values(views).map((h) => h[node].held), Object.values(views).map(() => true))
+  same(read(), was)
+  rt.batch(() => {
+    S.set('a', { id: 'a', n: 50 })
+    S.get('b').remove()
+    S.set('c', { id: 'c', n: 3 })
+    same(read(), was, 'in the batch')
+  })
+  same(read(), was)
+  same(S[value], { a: { id: 'a', n: 50 }, c: { id: 'c', n: 3 } }, 'the disposed source took the writes')
+  S.set('d', { id: 'd', n: 4 })
+  same(read(), was)
+})
+
 // A view made over a cut-off view after the cut is cut off as it is made. A
 // reactive one linked itself after that, as its constructor returned: it
 // became its hidden param source's child and subscribed to its argument. At

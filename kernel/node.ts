@@ -863,13 +863,15 @@ export interface Kept {
 export const NONE: unique symbol = Symbol('data.none')
 
 // Whether a parent n reads its rows from can still change them: one not
-// held, or held while it reads its own rows through one that can.
+// held; a source, disposed or not (a disposed source still takes writes,
+// as in data 4, and gives them to its reads); or one held while it reads
+// its own rows through one that can.
 function rowsLive(n: DataNode<any>): boolean {
   const ps = n.parents
   for (let i = 0; i < ps.length; i++) {
     const p = ps[i]
     if (!n.takesRowsFrom(p)) continue
-    if (!p.held) return true
+    if (!p.held || p.kind === 'source') return true
     if (p.kept === null && p.readsThrough() && rowsLive(p)) return true
   }
   return false
