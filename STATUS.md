@@ -2193,7 +2193,15 @@ back one at a time, turn a test red *(checked, in a scratch copy)*.
   mirror that holds rows, and those below it, to their own settle, which
   always comes in that commit: such a mirror was moved there (its
   control source waits on the commit) or made in the batch with a birth
-  that holds those rows, and either way it gives a batch. Test: the outer
+  that holds those rows, and either way it gives a batch *(corrected
+  2026-12-07, in the recheck below: one case was left out. A mirror moved
+  by `set()` from an effect, after a write queued in that effect, moved
+  at once and wrote its control source in a later queued commit, so its
+  own settle came in that later commit, not in this one. Leaving it to
+  that settle stayed safe (a seeded run of such moves found no fault),
+  but the sentence did not hold. Since 1b8db5e such a move is queued
+  whole, so the mirror moves in the commit that writes its control
+  source, and the sentence holds)*. Test: the outer
   mirror moved onto the inner (and onto a tap of it) in one batch, and
   from inside a take over a backed source, both ways, each batch replayed,
   each sink's order checked against its rows. A seeded probe of mirrors
@@ -2333,7 +2341,11 @@ back one at a time, turn a test red *(checked, in a scratch copy)*.
   model of a dispose still cut off an except or an intersect when its
   other operand went, and compared it against a state it no longer
   keeps. The suite's thirty seeds never met that shape; the seeded run
-  below met it in about one seed in 250, each time a fault of the model.
+  below met it in about one seed in 16, each time a fault of the model
+  *(corrected 2026-12-07, in the recheck below: it said one seed in 250.
+  That run stopped each chunk of seeds at its first failure, so it
+  counted too few; run past each failure, seeds 14001 to 16000 failed in
+  122)*.
   Now one left live over an operand that went is compared against the
   same chain made after it, with the source's rows whose ids that
   operand held at its last state standing in for it, and a dispose most
@@ -2425,6 +2437,253 @@ Left open after this round:
   the handle says so (`held` is internal). A DOM list over one freezes
   with no error, as a single parent's child of a disposed view did in
   `data` 4.
+
+### The recheck of data 4's faults left open, fixed
+
+A recheck of the round above found that a disposed view whose rows are
+its parents' did not keep its last state, as `SCHEDULE_VERSION` 6 says,
+and four edges of the cut-off; each is fixed here (2026-12-07), in its
+own commit. What to do with each, and the bars of the timed numbers,
+were decided before any code and not changed after a run. Each fix's
+test fails on 4c0ed42's code (the round above) *(checked, in a scratch
+copy)*, and each fix, undone in a scratch copy, turns a test red
+(Plants, below). `SCHEDULE_VERSION` stays 6: it has been neither pushed
+nor published, so its sentences are corrected in place (ef5a7c9). No
+public name or type changed.
+
+- **A disposed view whose rows are its parents' keeps its last state**
+  (4c3e2f8). An order, a between, a tap, values and the set operators
+  read their rows through their parents. Disposed with no view below it
+  that stayed, such a view kept no copy, so its reads went through to its
+  live parents: a row written after the dispose read as written, a row
+  removed read as `null` in its order, a sink attached to it got those
+  live rows as its first state, in a batch too, and an except made later
+  over it drifted from one made fresh. Now it copies its rows when it is
+  disposed (by its owner, by its scope's end, or stopped by `data`) while
+  a parent can still change them, with the one-pass copy a view cut off
+  makes; one cut off before made its copy then and makes none at its
+  dispose. Tests: clause 2b and clause 7 in the contract suite, an order
+  and a tap over a source written after the dispose (a row removed,
+  inside a batch too), an attach on each, and an except made over the
+  disposed tap; both fail at 4c0ed42. A scope's end copies too: the cost
+  is under the bars below.
+- **The born run reads each view it disposes** (ef1afc4, a test only). It
+  checked the views cut off below a view it disposed, never the disposed
+  view itself, so it could not see the fault above. Now each one is
+  checked against the state it had then, after each later batch and, now
+  and then, right after a write inside a batch, and a sink is attached to
+  each (its first state is that state; it is told nothing after). Every
+  kind whose rows are its parents' must be met so in the thirty seeds (21
+  kinds), with floors on the views disposed, copied, read and given a
+  sink. It fails at seed 1 on 4c0ed42, and still takes about 2 s.
+- **A view's function that disposes a view after it settled leaves the
+  views below at the last commit** (105a2f2). The views below it were cut
+  off before they settled and keep the last commit's state, but the
+  disposed view held that commit's change: a view below whose rows are
+  its parents' (an order, a tap, values, a union) kept no copy, since a
+  held parent was taken for one that cannot change, and read the new
+  rows under its old order for good (a removed row read as `null`). And a
+  disposed view whose rows are its parents' copied with that change in
+  it. Now a held parent that gave a batch in the commit whose settle runs
+  counts as one that can change (`Runtime.gaveHere`), and the batch a
+  held view gave is undone over its own copy too. Test: a filter, an
+  order, a tap, a union and a between disposed from the function of a
+  view that settles after them and before the views below (an order, a
+  tap, values, a top two, a union, a filter), each replayed: 24 of the 30
+  shapes fail at 4c0ed42. Without the undo over a copy, 20 shapes fail;
+  with the undo but not the check, 20 do too *(the commit's body says 4,
+  "the 4 whose P holds its own rows"; checked again, it is 20: every
+  disposed view with an order, a tap, values or a top two below it)*.
+- **A view disposed while it waits to settle in the commit in flight does
+  not settle in it** (546229c; met while fixing the item above). A view's
+  function may dispose a view higher than it that has not settled yet;
+  the commit still settled it after its dispose. A view holding its own
+  rows (a filter, a map, a compare filter, a group, a sum) took the
+  change and gave it from then on, though no sink was told it, and an
+  order that had copied its rows took it into its order but not its
+  copy. Now the disposed view is kept off the agenda as the views cut
+  off below it are (`Runtime.cutOne`). Test: each of those disposed so,
+  read after the commit and attached to; all but the order fail at
+  4c0ed42, and the order fails too without the new line.
+- **A scope's end cuts off the views below a view it disposes at that
+  dispose** (b057178). To keep a scope's end cheap, the cut skipped the
+  views the same scope disposes later. But a child scope's cleanup runs
+  as that child is disposed, between a view's dispose and theirs, and
+  may write: a filter with a dependency below the disposed view had its
+  function called and told its sink a row went, and a union of it with a
+  live view was told a row came. Now those views are cut off at the
+  first dispose too (held, out of their parents' children in the same
+  one pass, their births and argument links dropped, a copy made then if
+  they keep one, none at their own dispose). The scope's order, and its
+  cleanups' order, do not change. Test: a child scope's cleanup writes
+  between the two disposes; no function is called and no sink told; red
+  at 4c0ed42. The one pass also makes a scope's end over a fan of 10^4
+  filters with a shared dependency take about 2.5 ms, where it took
+  about 100 (below).
+- **Over a backed source, an except or an intersect is cut off when any
+  operand is disposed** (5240015). Over plain sources such a view stays
+  live when its other operand goes, reading that operand's last state as
+  a dependency is read. Over a backed source that state is keyed by row
+  numbers, and a later take may give a gone row's number to another key
+  (BACKING.md section 5 item 2): with the reference backing's `reuse`
+  option an except left the new row out and an intersect told its sink
+  the new row came, while the view's own reads already threw. Now it is
+  cut off with any operand, as a union is. Test: both, with `reuse` on,
+  a row removed and one added that takes its number: cut off, nothing
+  listens, nothing is told, the length below keeps its last state; red at
+  4c0ed42.
+- **`mirror.set()` while a flush runs moves the mirror in its own queued
+  commit** (1b8db5e; `data` 4's own). A write made while a flush runs
+  queues as a next commit (clause 5), but `set()` moved the mirror at once
+  and only its control write queued: a write queued before it committed
+  first with the mirror already below its new parent, so the mirror took
+  the new parent's batch over its old rows and its sink was told an update
+  for a row it never had. Now the whole of `set()` queues, its checks too,
+  in order: the mirror moves in the commit that writes its control source.
+  A read right after the call gives the rows it had, as a source read
+  right after a write queued in an effect gives the value before it; a
+  move refused as it runs joins the flush's errors, as a queued write's
+  throw does. Test: a move from an effect after a queued write, two moves
+  in one effect, a refused move, each replayed; red at 4c0ed42. A seeded
+  run of such moves and writes, 1,000 seeds, failed on its first seeds at
+  4c0ed42.
+- **SCHEDULE 6's sentences say what the code does** (ef5a7c9). Corrected
+  in place, with no new version, since 6 was never pushed or published:
+  clause 2b (over a backed source a read of a disposed or cut-off view's
+  rows or keys throws, while its reads served from its own state give its
+  last state), clause 4 (the cut reaches the views below a disposed
+  source too, and over a backed source any operand of an except or an
+  intersect; a disposed view settles in no later commit nor in the one in
+  flight; a scope's end cuts off at each dispose), clause 5 (a mirror's
+  move issued inside an effect queues whole) and clause 7 (an attach on a
+  disposed view over a backed source throws). Seven new contract tests
+  pin the sentences no test held, each with a gist for the site's proof
+  list; four fail at 4c0ed42, the other three pin what the code already
+  did. The contract suite has 30 tests (21 before).
+- **Two guards no plant could turn red** (593208f, 2248baf). The member
+  check of a between and of a set operator (a key the view did not hold
+  reads as none, though its parent holds it) looked redundant. It is not:
+  a union cut off asks each operand in turn for a key's row, and without
+  the check a between or an except gave its parent's row for a key it
+  never held, where the union had the map's. A test now pins it, and each
+  check says why it stays. rebirth's check for a held node was dead: the
+  runtime calls rebirth only for a node with a birth, and every path that
+  makes a node held drops its birth in the same call, with no commit
+  between; it is removed, with a comment saying why none is needed.
+- **A perf gate for disposal** (b38a3d7), `npm run perf`'s fifth:
+  perf/m5-dispose.ts times a scope's end of 1,000 sorts of 1,000 rows with
+  a filter below each (D1), the same with betweens and a tap below each
+  (D2), a scope's end of 10^4 unions of a filter with its live source
+  (D3), and an owner's dispose of a filter with 10^4 mixed views below it
+  (D4). It counts the copies exactly (1,000, 1,000, 10,000 and 2,500), so
+  a copy made twice fails whatever the clock says: with the dispose's
+  copy made again for a view cut off before, D3 counts 20,000 and the
+  gate fails *(checked)*. The ceilings are 2 times the worst of three
+  medians read at b38a3d7's tree, under the box's perf lock, alternating
+  with 46610e4 (ms): D1 149.49, 149.87 and 143.54, ceiling 299.74; D2
+  99.06, 90.65 and 94.81, ceiling 198.12; D3 135.23, 143.02 and 168.46,
+  ceiling 336.92; D4 34.19, 33.69 and 34.53, ceiling 69.06. A ceiling may
+  only go down.
+- **The bars**, fixed before the code, at 10^4, three runs each, turn
+  about, 46610e4 then the tip, under the box's perf lock, medians of five
+  disposes a run *(measured)*:
+  - A union of a filter, a distinct or keys with a filter of it, the
+    filter disposed (bar: at most 20 ms): 4.8 to 7.0, 6.0 to 6.7 and 6.1
+    to 6.9 ms. Met.
+  - Owner disposes (bar: at most 10 ms): a fan of filters with a shared
+    dependency 1.4 to 1.9 ms, a fan 0.8 to 1.3, a chain 1.8 to 2.0. Met.
+    An owner's dispose of a filter with 10^4 mixed read-through views
+    below it, recorded as it is: 23.8 to 34.8 ms (not met in the round
+    above either).
+  - Scope's ends (bar: within 1.5 times 46610e4, middle runs): a fan with
+    a shared dependency 2.3 ms against 92.9 (0.02 times; met); unions with
+    the live source 92.9 against 89.9 (1.03 times; met); 1,000 sorts of
+    1,000 rows with a filter below each 172.4 against 1.95 (88 times;
+    **not met**); 1,000 betweens with a tap below each 126.7 against 1.26
+    (101 times; **not met**). The two not met are the copy above: at
+    46610e4 a scope's end copied nothing, and now each sort and each
+    between copies its 1,000 rows (10^6 rows each). With that copy
+    switched off in a scratch copy (no copy at a dispose, none for a view
+    the ending scope disposes next) they take 2.42 and 2.71 ms; six more
+    runs of each, turn about: sorts 2.96 against 2.41 (1.23 times),
+    betweens 1.80 against 1.44 (1.25 times), unions 2.94 (the tip 103.6
+    against 92.2, 1.12 times). So the copy is the whole of the cost; the
+    unions keep their cost of the round above, now spent on the copy
+    rather than on the walk.
+- **The seeded runs**, at the tip, 0 failures in each, FAIL lines counted
+  *(checked)*: views made at random points in batches against the same
+  views made after them, mirrors over mirrors moved and views kept below a
+  dispose, 80 steps, seeds 1601 to 2200, four sets (over plain and
+  reactive bases, made inside batches and outside them): about 114,500
+  views and 4.27 to 4.32 million compares in each set. The born run over
+  the widened born.test.ts, seeds 16001 to 18000, run past any failure:
+  177,575 views, 2.95 million compares; 29,760 disposed views read after
+  later writes (415,003 compares, 130,357 reads inside a batch, 24,034
+  sinks attached, 14,167 copies); 7,636 views cut off and 858 excepts and
+  intersects left live over an operand that went. Mirrors three deep moved
+  in batches, seeds 6601 to 9900; over a backed source, moved from inside
+  takes, seeds 2001 to 3000; mirror moves and writes issued from effects,
+  seeds 1001 to 2000, with and without batches; views kept below a dispose
+  made from a view's function, every context; views over a backed source
+  cut off as they are made, seeds 301 to 600.
+- **Tests:** 723 at 4c0ed42, then 725, 725, 726, 727, 728, 729, 730, 737,
+  738, 738 and 738, all passing; the four type programs clean at every
+  commit *(checked)*. born.test.ts alone: 1.82 to 1.91 s.
+- **Plants** *(checked, in a scratch copy)*: 83, each run over the api,
+  born, contract, listening, devtools, reactive, kernel, set operator,
+  between, rowOf, backed contract and DOM tests (and over the whole suite
+  when those stayed green). This round's twelve, each fix undone, are all
+  red: a disposed view that keeps no copy, or copies only when a view
+  below it stays; a copy made again at the dispose of a view cut off
+  before (m5 counts 20,000 copies for D3; the suite does not see it); no
+  `gaveHere` check; the copy read before the undo; no undo over a copy; no
+  `cutOne`; the scope's skip put back; the backed reach narrowed to the
+  first operand; `set()` not queued; each member check removed. The 71 of
+  the two rounds before, brought to the current code: 69 red; the other
+  two plant code that is gone (rebirth's check for a held node, removed in
+  2248baf, and the scope's skip, removed in b057178, whose return is this
+  round's plant above). Three that stayed green before are red now: values
+  reading its parent past its copy (a disposed view is read now), the
+  between's member check (593208f's test), and a held view that keeps its
+  birth (no second guard covers it since 2248baf).
+- **Perf:** the five gates pass every run, no ceiling widened;
+  three runs of each, turn about, 46610e4 then the tip *(measured, under
+  the box's perf lock)*: m1 ratio 1.235 to 1.460 against 1.461 to 1.854,
+  the bare write 0.766 to 0.861 µs against 0.746 to 0.825; m2 brush 0.159
+  to 0.170 ms against 0.157 to 0.163, batch 0.031 to 0.041 against 0.031
+  to 0.035; m3 frame-16 best 0.413 to 0.726 µs against 0.368 to 0.432
+  (the 0.726 one round; four more turn about: 0.335 to 0.457 against
+  0.362 to 0.431); m4 B1 132.8 to 132.9 and 128.6 to 128.8 B a record
+  against 132.8 to 133.1 and 128.5 to 128.9, and B2 to B5 within their
+  gates in every run; m5, at the tip only, D1 146.9 to 164.5 ms, D2 92.3
+  to 98.1, D3 140.2 to 145.1, D4 36.3 to 48.6, each copy count exact.
+- **fero's suite** (fero's main, 3e3fa799, beside b38a3d7, the data tree
+  clean): 1,190 pass, 21 fail, 5 cancelled, as before; `test:contract`
+  30/30, run on its own. The 26 names that fail or are cancelled are the
+  same 26 as at 70bf778 *(checked)*. fero's helpers over views cut off
+  below a stopped one give what they gave in the round above.
+- **Pages.** SCHEDULE.md (above); README's compatibility paragraph says
+  that a disposed view keeps its last state and what the copy costs, the
+  backed reach, the scope's end and the queued mirror move; BACKING.md's
+  sections 5 to 7 say where a backed source parts from clauses 2b, 4 and
+  7, and its reach; CLAUDE.md's kernel row, gotchas and perf rows;
+  contract/index.ts's note on version 6 names clause 5; the site is
+  regenerated in the commit after, the honesty gate's proof count 30
+  (it was 21). Two
+  sentences of the block above are corrected in place: the reason a
+  mirror moved onto a mirror that turns settles in that commit, and the
+  rate at which the born run's old model failed (about one seed in 16,
+  not one in 250).
+
+Left open after this round, beside the four items above (a view `data`
+stops mid-settle, the owner's dispose of thousands of read-through views
+over a live operand, a sink on a mirror that turns, and the missing
+signal):
+
+- **A scope's end over thousands of read-through views over a live
+  source costs their copies**: 88 and 101 times 46610e4 for 1,000 sorts
+  or betweens of 1,000 rows (above; the 1.5 times bar not met), now that
+  a disposed view keeps its last state. m5 watches it.
 
 ### Next
 
@@ -3073,3 +3332,22 @@ million rows read at fero's batch line or over it.
   checks mirrors three and four levels deep. Suite 723/723, the four type
   programs clean, the four perf gates green; fero's suite as at 70bf778
   (the same 26 names fail), `test:contract` 21/21.
+- 2026-12-07 — THE RECHECK OF DATA 4'S FAULTS LEFT OPEN, FIXED (see "data
+  5" above). Each in its own commit: a disposed view whose rows are its
+  parents' keeps a copy of them, so it reads its last state whatever is
+  written after, and an attach on it gets that state; the born run reads
+  each view it disposes; a view's function that disposes a view after
+  it settled leaves the views below at the last commit; a view disposed
+  while it waits to settle in the commit in flight does not settle in
+  it; a scope's end cuts off the views below a view it disposes at that
+  dispose; over a backed source an except or an intersect is cut off
+  with any operand; `mirror.set()` while a flush runs is queued whole
+  (`data` 4's own). SCHEDULE 6's sentences are corrected in place
+  (clauses 2b, 4, 5 and 7, no new version), nine contract tests more.
+  Two guards: the member checks pinned by a test, rebirth's dead check
+  removed. A fifth perf gate, m5, counts the copies and times big
+  disposes. A scope's end over 1,000 sorts or betweens of 1,000 rows
+  costs their copies now (88 and 101 times 46610e4; the 1.5 times bar not
+  met). Suite 738/738, the four type programs clean, the five perf gates
+  green; fero's suite as at 70bf778 (the same 26 names fail),
+  `test:contract` 30/30.

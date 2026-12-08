@@ -472,7 +472,15 @@ node behind a reactive argument (a threshold, a window size, a column,
    operator over the same input; when the scope that made it ends, the
    view is disposed for both, as in `data` 4: over a plain source the
    second scope's handle goes stale, over a backed source its reads throw,
-   by the rule above.
+   by the rule above. *(Added 2026-12-07, after the recheck of data 4's
+   faults left open.)* This is where a backed source parts from SCHEDULE
+   clauses 2b and 7, which say a disposed or cut-off view gives its last
+   state: over a backed source a read of its rows or keys throws instead,
+   inside a batch too, and so does an attach on it (inside a batch, as
+   the batch commits). Its reads served from its own state give its last
+   state, as over a plain source: its row count, and a scalar view below
+   it (a `sum`, a `length`). Such a view keeps no copy of its rows: one
+   would be keyed by row numbers.
 3. **App code.** Every function of the user's that an operator calls with a
    key (`map`, `filter`, `group`, `length(fn)`, `reduce`, a DOM `list`'s
    row function) gets the text key.
@@ -680,6 +688,16 @@ counts.)*
   read (section 5 item 2), where over a plain source they give its last
   state. A view made over such a view is cut off as it is made, and the
   source never hears it come. A mirror is not cut off.
+  *(Added 2026-12-07, after the recheck of data 4's faults left open.)*
+  Over a backed source an intersect or an except is cut off with any
+  operand, as a union is: over plain sources its other operands are read
+  at their last state, as a dependency is, but over a backed source that
+  state is keyed by row numbers, and a later take may give a gone row's
+  number to another key, so it cannot decide which rows the view holds.
+  A scope's end cuts off the views below each view it disposes at that
+  dispose, those it disposes later among them, so each leaves the
+  source's listeners then, once; its own dispose tells the source nothing
+  more.
 - **Which forms declare a field.** The field is given as text:
   `sum('price')`, `max('price')`, `some('active')`, `median('price')`,
   `percentile('price', 90)`. A field given as a handle (a reactive column
@@ -709,13 +727,20 @@ counts.)*
 - The SCHEDULE: no numbered clause changes for the backing.
   `SCHEDULE_VERSION` is 6: 5 from `data` 4's work merged into data 5
   (clauses 4 and 5), and 6 for the cut-off of the views whose rows come
-  from a disposed one (clauses 2b, 4 and 7), neither for the backing
+  from a disposed one (clauses 2b, 4 and 7) and a mirror's move queued
+  whole from an effect (clause 5), neither for the backing
   *(changed 2026-12-07, at the merge: it said the version stays 4; and
-  after the review of data 4's faults left open: it said 5)*.
+  after the review of data 4's faults left open: it said 5; and after its
+  recheck: it named clause 5's sentence)*.
   A backed source keeps clauses 1 to 8 as a source does: one commit a take,
   reads as of the last commit, effects after operators, clause 7's attach,
   clause 8's legal batches (section 10, C3 runs the conformance checks over
-  it).
+  it), with the two parts the clauses themselves carve out for it
+  *(added 2026-12-07, after the recheck of data 4's faults left open)*: a
+  read of a disposed or cut-off view's rows or keys, and an attach on one,
+  throws instead of giving its last state (clauses 2b and 7; section 5
+  item 2), and an intersect or an except is cut off with any operand
+  disposed (clause 4; section 6).
 - The delta algebra (`contract/delta.ts`): a backed source emits the same
   add, update and remove, keyed by text key once outward.
 - **`$()` on a runtime the caller passes** *(added 2026-12-07, at step 3,

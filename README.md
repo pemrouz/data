@@ -88,24 +88,37 @@ source (disposed by hand, by its scope's end, or stopped by clause 4),
 through views too, is cut off: it keeps its last state, is told nothing
 more, and its functions are not called again. A union is cut off when
 any of its operands is; an intersect or an except only when its first
-is, its other operands read at their last state, as a dependency is. A
-mirror is not cut off: it can be moved. The disposed view, with the
-views below it, reads its last state inside a batch too (data 4
-recomputed it there), and a sink attached to one gets that state first.
-Over a backed source a cut view's rows and keys throw when read. A
-cut-off view gives no signal: its sinks go quiet, and nothing on the
-handle says so. These change clauses 2b, 4 and 7: `SCHEDULE_VERSION` 6
-(STATUS.md, "data 4's faults left open, fixed" and "The review of data
-4's faults left open, fixed"). A mirror over a mirror turns ordered or
-unordered with it, and a row or a field keyed `__proto__` is an own
-field of every object data builds.
+is, its other operands read at their last state, as a dependency is
+(over a backed source, when any operand is). A mirror is not cut off: it
+can be moved. A scope's end cuts off the views below each view it
+disposes at that dispose, so a cleanup that writes before their own
+dispose reaches none of them. The disposed view, with the views below
+it, reads its last state whatever is written after, inside a batch too,
+and a sink attached to one gets that state first: in data 4 a disposed
+order, between, tap, values or set operator read its live parents, and
+a view was recomputed in a batch. Such a view copies its rows as it is
+disposed, or cut off, while a parent can still change them, so
+disposing many of them costs more than in data 4 (STATUS.md has the
+numbers; `npm run perf` watches them). Over a backed source a disposed
+or cut view's rows and keys throw when read, and an attach on one
+throws. A cut-off view gives no signal: its sinks go quiet, and nothing
+on the handle says so. These change clauses 2b, 4 and 7:
+`SCHEDULE_VERSION` 6 (STATUS.md, "data 4's faults left open, fixed",
+"The review of data 4's faults left open, fixed" and its recheck). A
+mirror over a mirror turns ordered or unordered with it, and a row or a
+field keyed `__proto__` is an own field of every object data builds.
+`mirror.set()` called while a flush runs (from an effect) is a queued
+write, as clause 5 now says (`SCHEDULE_VERSION` 6): the mirror moves in
+its own commit, after the writes queued before it, and reads its old
+rows until then (data 4 moved it at once, so a write queued before the
+move reached it under its new parent).
 A batch with no write whose attach fails throws an AggregateError (`data:
 1 attach(es) failed when the batch closed`), not the attach's own error;
 and when `batch(fn)`'s function throws and closing the batch throws too,
 both come in one AggregateError, the function's first (STATUS.md, "The
 review of the merge, fixed", and the round after it). Apart from the
-cut-off above (`SCHEDULE_VERSION` 6), data 5's own work changed no
-clause.
+cut-off and the queued move above (`SCHEDULE_VERSION` 6), data 5's own
+work changed no clause.
 On npm, `latest` stays on data 4; a pre-release is installed by its exact
 version (`npm i data@5.0.0-pre.0`) once it is published.
 
@@ -221,7 +234,8 @@ sub.dispose()
 - `npm test` — the full suite (unit + the SCHEDULE conformance suite).
 - `npm run typecheck` — four `tsc` programs, including the shipped
   [types/public.d.ts](types/public.d.ts) consumer gate.
-- `npm run perf` — the m1–m4 budget gates (machine-calibrated absolutes).
+- `npm run perf` — the m1–m5 budget gates (machine-calibrated absolutes;
+  m5 also counts the copies disposed views keep).
 - `npm run bench:backing` — data 5's backed source timed at 10^3, 10^5 and
   10^6 rows (recorded in STATUS.md, never judged).
 - `npm run build` — `dist/` for npm (`npm run pack:check` builds and lists
