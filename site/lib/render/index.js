@@ -1136,6 +1136,21 @@ export class MirrorNode    extends DataNode    {
   // emitted as a REAL commit: it consolidates with data writes in the same
   // batch(), gets a seq, and inherits re-entrancy handling for free.
   set(next     )       {
+    // Called while a flush runs (from an effect, or a view's function), a
+    // write queues as a next commit, in order (SCHEDULE clause 5). So does
+    // the whole of set(), its checks too: the mirror moves in the commit
+    // that writes its control source, after the writes queued before it.
+    // (It used to move at once and write its control source later: a write
+    // queued before it then committed first, and the mirror took its new
+    // parent's batch over its old rows, telling a sink of a row it never
+    // had.) Until then it reads the rows it has, as a source read right
+    // after a write queued in an effect gives the value before the write;
+    // a refusal, as it runs, joins the flush's errors, as a queued write's
+    // throw does.
+    if (!this.runtime.canWriteNow()) {
+      this.runtime.queueWrite(() => this.set(next))
+      return
+    }
     // A disposed mirror reads nothing more: linking it again would make it
     // a child that no one can dispose (and a backed source would listen
     // for it for good).

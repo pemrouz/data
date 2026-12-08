@@ -147,10 +147,14 @@ export class SetOpNode    extends DataNode    {
   // cut off with a disposed operand whose rows it gives (DataNode.cutWith):
   // a union's any operand; an intersect's or an except's first, whose rows
   // are the only ones it gives (its other operands, disposed, are read at
-  // their last state, as a dependency is). It reads opName, not variant:
-  // DataNode's constructor asks it before this constructor sets variant.
+  // their last state, as a dependency is). Over a backed source (data 5),
+  // any operand of each: a disposed operand's last rows are keyed by row
+  // numbers, which a later take may give to other keys (BACKING.md section
+  // 5 item 2), so they cannot decide which rows it holds. It reads opName,
+  // not variant: DataNode's constructor asks it before this constructor
+  // sets variant (and after it sets domain).
   cutWith(p               )          {
-    return this.opName === 'union' ? this.parents.includes(p) : this.parents[0] === p
+    return this.opName === 'union' || this.domain !== null ? this.parents.includes(p) : this.parents[0] === p
   }
 
   constructor(runtime         , variant            , primary             , others                        ) {
@@ -213,7 +217,9 @@ export class SetOpNode    extends DataNode    {
 
   // as exposed(), then (DataNode.lastRow)
   lastRow(key        )          {
-    // a member then (a key its host lacked then reads NONE from it below)
+    // a member then (a key its host lacked then reads NONE from it below);
+    // a key it did not hold reads NONE though its parent holds it: a union
+    // over it asks each operand in turn, and must not copy that parent's row
     if (!this.view.hasSansHost(key)) return NONE
     if (this.variant !== 'union') return parentRowThen(this, 0, key)
     for (let i = 0; i < this.parents.length; i++) {

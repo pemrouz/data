@@ -124,7 +124,9 @@ export class BetweenNode    extends DataNode    {
   }
 
   lastRow(key        )          {
-    // a member then (a key its host lacked then reads NONE from it below)
+    // a member then (a key its host lacked then reads NONE from it below);
+    // a key it did not hold reads NONE though its parent holds it: a union
+    // over it asks each operand in turn, and must not copy that parent's row
     if (!this.view.hasSansHost(key)) return NONE
     return parentRowThen(this, 0, key)
   }

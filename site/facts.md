@@ -63,10 +63,10 @@ Notes: `between(col, [lo, hi])` takes REACTIVE bounds (a value handle works); `z
  9 Coalescing — opt-in `coalesce('microtask' | 'frame')`, sugar not semantics
 10 The deep-path law — replication of nested writes: pathCopy / pathDelete (SCHEDULE_VERSION 2, fero W3)
 11 The value-domain portability table — which JS values cross the wire intact (SCHEDULE_VERSION 3, W15)
-Each clause is pinned by conformance/schedule.test.ts — 21 tests (1 version assert + 20 clause tests) — and the
+Each clause is pinned by conformance/schedule.test.ts — 30 tests (1 version assert + 29 clause tests) — and the
 SAME file runs in fero's CI against data HEAD ("the contract ride"). `conform(node)` = a legality checker + a
 replay sink that re-folds every commit and asserts the fold equals the view. Whole suite: 330+ tests, 4 type
-programs, 4 perf gates. (The suite has been run in a browser through node:test/node:assert shims: 18/18.)
+programs, 5 perf gates. (The suite has been run in a browser through node:test/node:assert shims: 18/18.)
 
 ## Devtools
 `devtools/` ships an inspector panel + DOM overlay (`devtools/index.ts`, `devtools/dom.ts`, `devtools/panel/`):

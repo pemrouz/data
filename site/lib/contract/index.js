@@ -22,10 +22,12 @@ export const SCHEMA_VERSION = 3
 // v5: clause 4 (operators are exception-isolated like effects: a filter/map
 // leaves the row its function throws on out, any other operator that throws
 // is stopped) and clause 5 (the cycle cap leaves nothing behind).
-// v6: clause 4 (a view whose rows come from a disposed or stopped view is
-// cut off with it: it keeps its last state and is told nothing more), with
-// clause 2b (a disposed or cut-off view gives its last state, inside a batch
-// too) and clause 7 (an attach on one gets that state as its first).
+// v6: clause 4 (a view whose rows come from a disposed or stopped view or
+// a disposed source is cut off with it: it keeps its last state and is
+// told nothing more), with clause 2b (a disposed or cut-off view gives its
+// last state, inside a batch too), clause 7 (an attach on one gets that
+// state as its first) and clause 5 (a mirror's move issued inside an
+// effect queues whole, as a write does).
 export const SCHEDULE_VERSION = 6         
 
 // ── Wire profiles ────────────────────────────────────────────────────────────

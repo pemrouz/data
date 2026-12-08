@@ -97,6 +97,14 @@ export class Runtime {
     return this.undoing
   }
 
+  // While a commit's settle runs: whether n gave a batch in it. A view
+  // disposed or cut off since holds that commit's change (kernel/node.ts
+  // rowsLive): a view below it that has not settled in it keeps a copy of
+  // what n gave before it.
+  gaveHere(n               )          {
+    return this.settling && this._emitN.indexOf(n) >= 0
+  }
+
   // Inside lastReads: the batch n gave in the commit whose settle runs, to
   // be undone; null when it gave none (or none is to be undone).
   batchHere(n               )                          {
@@ -230,20 +238,20 @@ export class Runtime {
     }
   }
 
-  // Views cut off below a node disposed while a commit is in flight (a view
-  // data stopped, clause 4, or one an effect disposed: DataNode.cutBelow):
-  // one waiting on the agenda is not settled in it. One that settled in it
+  // A node disposed while a commit is in flight (a view data stopped,
+  // clause 4, or one a view's function or an effect disposed), and the
+  // views cut off below it (DataNode.cutBelow): one waiting on the agenda
+  // is not settled in it, and keeps its last state. One that settled in it
   // already keeps that commit.
   cutHere(over                          )       {
-    if (!this.committing || over.length === 0) return
-    const seq = this.seq
-    for (let i = 0; i < over.length; i++) {
-      const n = over[i]
-      if (n.settledSeq !== seq) {
-        n.settledSeq = seq
-        n.clearInputs()
-      }
-    }
+    if (!this.committing) return
+    for (let i = 0; i < over.length; i++) this.cutOne(over[i])
+  }
+
+  cutOne(n               )       {
+    if (!this.committing || n.settledSeq === this.seq) return
+    n.settledSeq = this.seq
+    n.clearInputs()
   }
 
   // Whether n is a backed source that broke in the commit in flight, or a

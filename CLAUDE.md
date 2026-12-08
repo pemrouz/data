@@ -72,7 +72,7 @@ findings fixed — see the 2026-08 log entries).
 | `npm run build` | `node build.mjs` → `dist/` (see Layout). The only build in the repo; only npm consumes it. |
 | `npm run pack:check` | Build, then `npm pack --dry-run` — the tarball's file list (exactly `files` — `dist`, the three `types/*.d.ts`, `contract/SCHEDULE.md`, README, LICENSE — plus the package.json npm always adds: 44 files, 37 of them `dist` modules, the backed source's `seam/backed.js`, `seam/backing.js`, `seam/value.js` and `kernel/textkeys.js` among them; checked at 5.0.0-pre.0). Run it before a release. |
 | `npm publish` | The release step — the USER runs it, never a session. `prepublishOnly` = build + test + typecheck (a red gate aborts the publish). Bump `version` first. |
-| `node site/strip.mjs && node site/build.mjs` | Builds the landing page's engine (`site/lib`, `site/gen`) and `site/index.html`; `node site/tools/serve.mjs site 4176` serves it, and `node site/tools/audit.mjs http://localhost:4176/ --proofs 21` is the honesty gate (must report 0 problems). Re-run strip after any engine source change. |
+| `node site/strip.mjs && node site/build.mjs` | Builds the landing page's engine (`site/lib`, `site/gen`) and `site/index.html`; `node site/tools/serve.mjs site 4176` serves it, and `node site/tools/audit.mjs http://localhost:4176/ --proofs 30` is the honesty gate (must report 0 problems). Re-run strip after any engine source change. |
 
 ## The contract discipline (the most important convention here)
 

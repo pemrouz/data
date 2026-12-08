@@ -1,5 +1,5 @@
 {
- "builtAt": "2026-12-07T21:50:54.549Z",
+ "builtAt": "2026-12-08T00:10:16.932Z",
  "entries": [
   "api/index.ts",
   "conformance/harness.ts",
@@ -11,10 +11,12 @@
  "modules": [
   "api/index.js",
   "compat/v2-records.js",
+  "conformance/backing-ref.js",
   "conformance/harness.js",
   "conformance/legality.js",
   "conformance/replay.js",
   "conformance/schedule.test.js",
+  "conformance/value-kit.js",
   "contract/delta.js",
   "contract/index.js",
   "devtools/dom.js",
