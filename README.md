@@ -119,8 +119,12 @@ both come in one AggregateError, the function's first (STATUS.md, "The
 review of the merge, fixed", and the round after it). Apart from the
 cut-off and the queued move above (`SCHEDULE_VERSION` 6), data 5's own
 work changed no clause.
-On npm, `latest` stays on data 4; a pre-release is installed by its exact
-version (`npm i data@5.0.0-pre.0`) once it is published.
+On npm, `latest` stays on data 4. A pre-release goes out under the tag
+`next` (package.json's `publishConfig` holds it), so once it is published
+it is installed by that tag or by its exact version: `npm i data@next`, or
+`npm i data@5.0.0-pre.0`. [examples/first-app](https://github.com/pemrouz/data/tree/data-5/examples/first-app) is a
+small browser app to try it with, and its README says how to run it
+before the publish, from a packed tarball.
 
 **A source on a runtime of its own.** `$(value, { runtime, name })` makes a
 plain source that commits on the `Runtime` you pass (the module's own when

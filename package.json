@@ -65,6 +65,9 @@
     "README.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "tag": "next"
+  },
   "scripts": {
     "build": "node build.mjs",
     "test": "node --experimental-strip-types --no-warnings --test api/*.test.ts kernel/*.test.ts ops/*.test.ts seam/*.test.ts conformance/*.test.ts render/*.test.ts jsx/*.test.ts devtools/*.test.ts",

@@ -20,7 +20,9 @@ lane, `$(value, { runtime, name })`, and backed sources (`backed(backing,
 ledger). data 5 carries data 4's SCHEDULE 5 work, merged; its own work
 changed clauses 2b, 4, 5 and 7 only, for the cut-off of the views whose
 rows come from a disposed view and a mirror's move queued whole from an
-effect (SCHEDULE 6). The owner publishes it, and chooses the dist-tag.
+effect (SCHEDULE 6). The owner publishes it, and chooses the dist-tag
+(package.json's `publishConfig` holds `next` until then, so a publish that
+forgets `--tag` cannot take `latest`; it comes out for 5.0.0).
 
 **fero (`../fero-v2`) is the only in-repo consumer.** Its substrate imports
 exactly one entry — `../../data/api/index.ts` — and its CI runs this repo's
@@ -72,7 +74,7 @@ findings fixed — see the 2026-08 log entries).
 | `npm run bench:backing` | data 5, informational (BACKING.md section 11, "recorded, not judged"; never fails on a number): a backed source over the reference backing at 10^3, 10^5 and 10^6 rows of fero's probe shape, each size in a fresh process (about 3 minutes): reads by key and by row number against a plain get, a changed row made whole and with one field, a take of 1,000 notices with `sum` listening, the freeze's share of a read, both `reduce` forms, and `[value]`/`each()` of a filter view (the text-key sort). Run it under the box's perf lock; its numbers go into STATUS.md with the box and the commit. |
 | `npm run build` | `node build.mjs` → `dist/` (see Layout). The only build in the repo; only npm consumes it. |
 | `npm run pack:check` | Build, then `npm pack --dry-run` — the tarball's file list (exactly `files` — `dist`, the three `types/*.d.ts`, `contract/SCHEDULE.md`, README, LICENSE — plus the package.json npm always adds: 44 files, 37 of them `dist` modules, the backed source's `seam/backed.js`, `seam/backing.js`, `seam/value.js` and `kernel/textkeys.js` among them; checked at 5.0.0-pre.0). Run it before a release. |
-| `npm publish` | The release step — the USER runs it, never a session. `prepublishOnly` = build + test + typecheck (a red gate aborts the publish). Bump `version` first. |
+| `npm publish` | The release step — the USER runs it, never a session. `prepublishOnly` = build + test + typecheck (a red gate aborts the publish). Bump `version` first. A pre-release goes out with `--tag next` (npm 10's `--dry-run` notice prints the command line's tag, not `publishConfig`'s, so name it). |
 | `node site/strip.mjs && node site/build.mjs` | Builds the landing page's engine (`site/lib`, `site/gen`) and `site/index.html`; `node site/tools/serve.mjs site 4176` serves it, and `node site/tools/audit.mjs http://localhost:4176/ --proofs 30` is the honesty gate (must report 0 problems). Re-run strip after any engine source change. |
 
 ## The contract discipline (the most important convention here)

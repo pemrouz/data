@@ -2710,6 +2710,30 @@ take). Then fero's shell over its kernel can take the reference backing's
 place under data's checks. For data: section 12's open points, then D1
 and D2 (below).
 
+**2026-12-16: ready to publish, before section 13's asks.** The
+pre-release is made ready now, so that an app can be tried against it.
+The asks above are still not built: fero's server step that reads rows
+through a backing has not started *(checked: fero v5's STATUS and its
+server page's order of work)*. So the backing interface has still met
+only data's reference backing, and a change a shell forces would come as
+`5.0.0-pre.1`; a plain source, its views and the render layer do not
+touch it. What changed for the publish: package.json gains
+`publishConfig.tag: "next"`, so a publish that forgets `--tag` still
+leaves `latest` on data 4 (it comes out for 5.0.0). npm 10's `--dry-run`
+prints the command line's tag in its notice (`latest`), not
+`publishConfig`'s, while the upload takes `publishConfig`'s *(checked: npm
+10.9's publish.js, and libnpmpublish's `defaultTag`)*, so the step names
+it too: `npm publish --tag next`, whose dry run reads `with tag next`.
+[examples/first-app](examples/first-app) is a small browser app to try it
+with: one source of tasks, five views (two filters, a sorted top three,
+a sum and a count) and the render layer, with no bundler. Its check passes
+against the packed tarball, in Node (`ok first-app`) and driven in a
+headless browser (add, tick, untick, remove; no page error). At this
+commit: 738 tests, the four type programs, `npm run pack:check` (44
+files) *(checked)*; no runtime code changed since 8c4b934, whose perf
+gates m1 to m5 passed, so they are not run again. Publishing is the
+owner's.
+
 fero v5's decision V5-42 (2026-11-29) changes what data 5 builds first. On
 fero's servers, Rust now holds a resource's rows as key, version and value
 bytes, and runs the checks that run no app code; data reads those rows
@@ -3351,3 +3375,8 @@ million rows read at fero's batch line or over it.
   met). Suite 738/738, the four type programs clean, the five perf gates
   green; fero's suite as at 70bf778 (the same 26 names fail),
   `test:contract` 30/30.
+- 2026-12-16 — THE PRE-RELEASE MADE READY TO PUBLISH (see "data 5",
+  Next): `publishConfig.tag` is `next`; examples/first-app, a small
+  browser app to try data 5, checked in Node and in a headless browser
+  against the packed tarball. 738 tests, the four type programs, the
+  tarball 44 files. No runtime code changed.
