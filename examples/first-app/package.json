@@ -1,0 +1,13 @@
+{
+  "name": "data-first-app",
+  "private": true,
+  "description": "A first app with data 5: a task list whose views stay up to date as you change it.",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "start": "node serve.mjs"
+  },
+  "dependencies": {
+    "data": "5.0.0-pre.0"
+  }
+}
