@@ -172,6 +172,15 @@ reference backing, section 10, holds them all):
   sink or connect asked for during the take fails as it attaches at the
   take's close (clause 7); the take is closed all the same
   *(added 2026-12-07, after step 1's recheck)*.
+  Several of the kernel's takes may be told as one take: when the shell
+  takes more than once before it hands control back (fero's main thread
+  takes until a take gives nothing), it tells all of them between one
+  `begin` and one `end`, in the order they came. A take is what the
+  shell tells, so B1 holds as of the last kernel take told, and a row
+  noticed in two kernel takes comes as two notices in the one commit,
+  the second's row before being the first's row after *(added
+  2026-12-16, at fero's S6 review: telling the first take alone would
+  leave reads ahead of what `data` was told)*.
 - **B3. Flags** are fero's SHAPES 10.6 field 1, as given: bits 0 and 1 the
   change type, bit 2 the row before follows, bit 3 the record left the row
   as it was, bit 4 the bytes hold only the listeners' fields, bit 5 the
