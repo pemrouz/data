@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A first app with data 5</title>
+<!-- live.html runs the app from the repo itself, with no install: the name
+     'data' points at site/lib, data 5's sources type-stripped for the landing
+     page. index.html is the one to copy: it uses the installed package. -->
+<script type="importmap">{ "imports": { "data": "../../site/lib/api/index.js" } }</script>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

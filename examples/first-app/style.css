@@ -1,0 +1,12 @@
+input, button { font: inherit; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+h2 { font-size: 1rem; margin: 1.5rem 0 0.25rem; color: #555; }
+ul, ol { margin: 0; padding-left: 1.5rem; }
+small { color: #777; }
+.sum { font-weight: 600; }
+form { display: flex; gap: 0.5rem; }
+input[name=title] { flex: 1; min-width: 0; }
+input[name=hours] { width: 4rem; }
+li { margin: 0.4rem 0; }
+input[type=checkbox] { width: 1.2rem; height: 1.2rem; vertical-align: -0.2rem; }
+button[title=Remove] { border: none; background: none; color: #a33; cursor: pointer; font-size: 1.25rem; padding: 0 0.5rem; vertical-align: -0.1rem; }

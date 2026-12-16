@@ -2,10 +2,14 @@
 
 A task list in the browser. One source holds the tasks. Five views are made
 from it once: the open tasks, the done tasks, the three biggest open tasks,
-the hours left and how many tasks are open. From then on data keeps each view up to date as you add,
-tick or remove a task, and does work only for the task that changed. Nothing
-in the app redraws the page by hand: `render()` keeps it in step with the
-views.
+the hours left and how many tasks are open. From then on data keeps each
+view up to date as you add, tick or remove a task, and does work only for
+the task that changed. Nothing in the app redraws the page by hand:
+`render()` keeps it in step with the views.
+
+**See it running:** [the live page](https://raw.githack.com/pemrouz/data/data-5/examples/first-app/live.html),
+served straight from this branch by raw.githack.com, a free service that
+serves GitHub files to a browser. It works on a phone.
 
 - [model.js](model.js) holds the data: the source, the views and the writes.
 - [app.js](app.js) draws the views on the page.
@@ -13,6 +17,10 @@ views.
 - [serve.mjs](serve.mjs) serves this folder on your own computer, so the
   page can load its modules. [index.html](index.html) points the name
   `data` at the installed package, so there is no bundler.
+- [live.html](live.html) is the same page, with `data` pointed at
+  `site/lib` in this repo instead: data 5's own sources with their types
+  stripped, which the landing page also runs. It needs no install, so it
+  is the one the live link opens. Copy `index.html`, not this one.
 
 ## Run it
 
