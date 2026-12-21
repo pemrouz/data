@@ -162,13 +162,28 @@ test('versionAt: through every view that keeps its source\'s keys, a union, an i
       })
     for (const [src, tag] of [[O1, 'O1'], [A, 'A']] as [any, string][])
       for (const [name, make] of KEEPS) check(`${tag}.${name}`, make(src, ctl), (k) => exp(src[node], k))
+    // a union's row is its first operand's that holds it; a row the commit
+    // took out of the union is the operand's whose row it was before the
+    // commit (pre: each operand's keys before the step), never that of an
+    // operand whose source holds the key outside its view
+    const inF1 = (k: unknown): boolean => O1[node].hasRow(k) && O1[node].get(k).g !== 'x'
+    const inF2 = (k: unknown): boolean => O2[node].hasRow(k) && O2[node].get(k).v > 1
+    const pre = { o1: new Set<unknown>(), o2: new Set<unknown>(), f1: new Set<unknown>(), f2: new Set<unknown>() }
+    const keepPre = (): void => {
+      for (const s of Object.values(pre)) s.clear()
+      for (const k of keys) {
+        if (O1[node].hasRow(k)) pre.o1.add(k)
+        if (O2[node].hasRow(k)) pre.o2.add(k)
+        if (inF1(k)) pre.f1.add(k)
+        if (inF2(k)) pre.f2.add(k)
+      }
+    }
     check('O1.union(O2)', O1.union(O2), (k) =>
-      O1[node].hasRow(k) ? exp(O1[node], k) : O2[node].hasRow(k) ? exp(O2[node], k) : (exp(O1[node], k) ?? exp(O2[node], k)))
-    check('O1.filter.union(O2.gt)', O1.filter((r: R) => r.g !== 'x').union(O2.gt('v', 1)), (k) => {
-      const a = O1[node].hasRow(k) && O1[node].get(k).g !== 'x'
-      const b = O2[node].hasRow(k) && O2[node].get(k).v > 1
-      return a ? exp(O1[node], k) : b ? exp(O2[node], k) : (exp(O1[node], k) ?? exp(O2[node], k))
-    })
+      O1[node].hasRow(k) ? exp(O1[node], k) : O2[node].hasRow(k) ? exp(O2[node], k)
+        : pre.o1.has(k) ? exp(O1[node], k) : pre.o2.has(k) ? exp(O2[node], k) : undefined)
+    check('O1.filter.union(O2.gt)', O1.filter((r: R) => r.g !== 'x').union(O2.gt('v', 1)), (k) =>
+      inF1(k) ? exp(O1[node], k) : inF2(k) ? exp(O2[node], k)
+        : pre.f1.has(k) ? exp(O1[node], k) : pre.f2.has(k) ? exp(O2[node], k) : undefined)
     check('O1.intersect(O2)', O1.intersect(O2), (k) => exp(O1[node], k))
     check('O1.except(O2)', O1.except(O2), (k) => exp(O1[node], k))
     check('O1.group', O1.group((r: R) => r.g), () => undefined)
@@ -184,6 +199,7 @@ test('versionAt: through every view that keeps its source\'s keys, a union, an i
     const srcs: [any, string[] | null][] = [[O1, keys], [O2, keys], [A, null]]
     for (let step = 0; step < 60; step++) {
       for (const m of named.values()) m.clear()
+      keepPre()
       if (rand.chance(0.1)) {
         const to = at === O1[node] ? m2 : m1
         at = at === O1[node] ? O2[node] : O1[node]
@@ -230,6 +246,25 @@ test('versionAt: through every view that keeps its source\'s keys, a union, an i
   }
   assert.deepStrictEqual(bad.slice(0, 8), [], `${bad.length} version(s) differ`)
   assert.ok(checked > 2000 && removes > 200, `enough entries checked: ${checked}, ${removes} removes`)
+})
+
+const diffs = (calls: any[]) => calls.map((c) => c.diff.map((e: any) => [e.op, e.key, e.version]))
+
+test('versionAt: a row a union takes out carries the version of the operand whose row it was, not of another source that holds its key', () => {
+  // a union: k is in O2's view at 7, and in O1's source outside its view at 5
+  const O1: any = $({} as Record<string, any>)
+  const O2: any = $({} as Record<string, any>)
+  lane(O1)([{ type: HOT.update, key: ['k'], value: { g: 'x', v: 0 } }], [5])
+  lane(O2)([{ type: HOT.update, key: ['k'], value: { g: 'y', v: 3 } }], [7])
+  const u = O1.filter((r: any) => r.g !== 'x').union(O2.gt('v', 1))
+  const calls: any[] = []
+  u.sink((_v: unknown, c: any) => calls.push(c))
+  lane(O2)([{ type: HOT.remove, key: ['k'] }], [8]) // the remove names 8
+  lane(O2)([{ type: HOT.update, key: ['k'], value: { g: 'y', v: 3 } }], [9])
+  lane(O2)([{ type: HOT.update, key: ['k', 'v'], value: 0 }], [10]) // leaves O2's view, stays in O2
+  assert.deepStrictEqual(diffs(calls), [[['add', 'k', 7]], [['remove', 'k', 8]], [['add', 'k', 9]], [['remove', 'k', 10]]])
+  // the commit is over: the union keeps nothing of its removes
+  assert.strictEqual(u[node].gone, null)
 })
 
 test('versionAt: over a backed source, the backing\'s version through its views; none for a remove; none on a disposed view', () => {

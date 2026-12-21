@@ -157,21 +157,33 @@ export class SetOpNode<T> extends DataNode<T> {
     return this.opName === 'union' || this.domain !== null ? this.parents.includes(p) : this.parents[0] === p
   }
 
+  // data 5 (data-sink.4): a union's removes of the commit in flight, by
+  // key: the operand whose row each was before the commit (its exposer
+  // then), so the remove entry carries that operand's version. Kept from
+  // settle until the commit ends (Runtime.endsWithCommit); null otherwise.
+  declare gone: Map<RowKey, number> | null
+  // preExposed's scratch: the operand it read the row from (-1: none)
+  declare preAt: number
+
   // data 5 (data-sink.4): the version of the row at key. A union's row is
   // the first operand's that holds the key (primary wins), so its version
-  // is that operand's; a row gone from every operand carries the first
-  // version one of them still gives for it (a remove's, in its commit).
+  // is that operand's; a row this commit took out of the union carries the
+  // version of the operand whose row it was before the commit (`gone`),
+  // never that of an operand whose source holds the key outside its view.
   // An intersect's or an except's rows are its first operand's.
   versionAt(key: RowKey): number | undefined {
     if (this.held) return undefined
     const ps = this.parents
     if (this.opName !== 'union') return ps[0].versionAt(key)
     for (let i = 0; i < ps.length; i++) if (ps[i].hasRow(key)) return ps[i].versionAt(key)
-    for (let i = 0; i < ps.length; i++) {
-      const v = ps[i].versionAt(key)
-      if (v !== undefined) return v
-    }
-    return undefined
+    const g = this.gone
+    const at = g !== null ? g.get(key) : undefined
+    return at !== undefined ? ps[at].versionAt(key) : undefined
+  }
+
+  // the commit whose removes `gone` holds has ended (Runtime.endCommit)
+  commitEnded(): void {
+    this.gone = null
   }
 
   constructor(runtime: Runtime, variant: SetVariant, primary: DataNode<T>, others: readonly DataNode<T>[]) {
@@ -186,6 +198,8 @@ export class SetOpNode<T> extends DataNode<T> {
     const unique = this.parents as readonly DataNode<T>[]
     this.variant = variant
     this.othersMask = 0
+    this.gone = null
+    this.preAt = -1
     for (const o of others) this.othersMask |= 1 << unique.indexOf(o)
 
     let common = [...rootsOf(unique[0])]
@@ -432,13 +446,18 @@ export class SetOpNode<T> extends DataNode<T> {
   // The row this view exposed for k BEFORE this commit (valid when preLive).
   // intersect/except: the primary's pre-row. union: the first parent (in
   // parent order) that held k pre-commit — the pre-exposer.
+  // (union: the operand it read from is left in preAt, -1 for none)
   private preExposed(k: RowKey, pd: RowDelta<T> | undefined, ui: number, ud: RowDelta<T> | undefined): T | undefined {
     if (this.variant !== 'union') return this.preRowParent(0, k, pd)
     const uda = this.udScratch?.get(k)
     for (let i = 0; i < this.parents.length; i++) {
       const di = uda !== undefined ? uda[i] : i === ui ? ud : undefined
-      if (this.preHasParent(i, k, di)) return this.preRowParent(i, k, di)
+      if (this.preHasParent(i, k, di)) {
+        this.preAt = i
+        return this.preRowParent(i, k, di)
+      }
     }
+    this.preAt = -1
     return undefined
   }
 
@@ -473,6 +492,14 @@ export class SetOpNode<T> extends DataNode<T> {
       // eviction leaves k live in the host (record per polarity).
       if (pd !== undefined && pd.op === 'remove') this.view.hostRemoved(k)
       else this.view.removeMember(k)
+      // data 5: a union keeps whose row it was, for its version (versionAt)
+      if (this.variant === 'union' && this.preAt >= 0) {
+        if (this.gone === null) {
+          this.gone = new Map()
+          this.runtime.endsWithCommit(this)
+        }
+        this.gone.set(k, this.preAt)
+      }
       return { op: 'remove', key: k, prev }
     } else if (preLive && postLive) {
       const preRow = this.preExposed(k, pd, ui, ud) as T
