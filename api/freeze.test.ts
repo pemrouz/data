@@ -15,7 +15,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { $, value, node, rowOf } from './index.ts'
+import { $, value, node, rowOf, backed } from './index.ts'
+import { RefBacking } from '../conformance/backing-ref.ts'
 
 const deep = (v: any): boolean => {
   if (v === null || typeof v !== 'object' || ArrayBuffer.isView(v)) return true
@@ -163,4 +164,19 @@ test('children are frozen before their parent: a throw part-way leaves the row u
   arr.push(arr)
   const f: any = $({ arr: { arr } })
   assert.ok(deep(f.arr[value].arr[0]) && Object.isFrozen(arr))
+})
+
+test('a view over a backed source freezes the rows it makes: [value], a child and a part of it', () => {
+  const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 } } })
+  const h: any = backed(ref)
+  ref.take()
+  // map makes new rows: nothing but the read freezes them
+  const m = h.map((r: any) => ({ w: r.v, n: { z: r.v } }))
+  assert.ok(m[node].domain !== null, 'a numbered view')
+  const all = m[value]
+  assert.ok(!Object.isFrozen(all) && deep(all.a) && deep(all.b))
+  const m2 = h.map((r: any) => ({ w: r.v, n: { z: r.v } }))
+  assert.ok(deep(m2.get('b')[value]))
+  const m3 = h.map((r: any) => ({ w: r.v, n: { z: r.v } }))
+  assert.ok(Object.isFrozen(m3.a.n[value]))
 })
