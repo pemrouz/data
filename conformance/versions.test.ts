@@ -1,0 +1,245 @@
+// conformance/versions.test.ts — the version of a view's row (data 5,
+// data-sink.4: each diff entry carries the version of its row).
+//
+// DataNode.versionAt(key) gives the version of a node's row after the commit
+// in flight, read from the version column of the source the row comes from.
+// A sink's commit object reads it while the commit's effects run. These
+// tests read it there, from an object-form sink on each view, for every key
+// of the view's batch, and compare it with what the column says:
+// - a live row's version is its source's (versionOf), through every view
+//   that keeps its first parent's keys, chains of them and a mirror at its
+//   parent now; a union's is the first operand's that holds the row;
+// - a row a whole-row remove took out in this commit carries the version
+//   that remove named (none if it named none; an add or a remove after it
+//   in the batch decides), and only while that commit runs;
+// - a row that leaves a view but stays in its source carries the source's;
+// - a view whose keys are its own (group, distinct) gives none;
+// - over a backed source, the backing's version, and none for a remove.
+
+import { test } from 'node:test'
+import assert from 'node:assert'
+import { $, node, lane, HOT, backed, versionOf, Runtime } from '../api/index.ts'
+import { Rand } from './value-kit.ts'
+import { RefBacking } from './backing-ref.ts'
+
+type R = { v: number; g: string; s?: { d: number } }
+
+// versionAt of every key of every batch a view gives, read inside its sink
+function watch(h: any, out: (key: unknown, ver: number | undefined, op: string) => void): void {
+  h.sink({
+    apply(b: any) {
+      for (const d of b.rows) out(d.key, h[node].versionAt(d.key), d.op)
+    },
+  })
+}
+
+test('versionAt: a source gives its column, and a whole-row remove the version it named, only while its commit runs', () => {
+  const rt = new Runtime()
+  const d: any = $({ a: { v: 1 }, b: { v: 2 }, c: { v: 3 } } as Record<string, { v: number }>, { runtime: rt })
+  const other: any = $({ x: 1 } as Record<string, number>, { runtime: rt })
+  const w = lane(d)
+  const seen: [string, unknown, number | undefined][] = []
+  watch(d, (k, v, op) => seen.push([op, k, v]))
+  const take = (): [string, unknown, number | undefined][] => seen.splice(0)
+
+  w([{ type: HOT.update, key: ['a'], value: { v: 5 } }], [10])
+  assert.deepStrictEqual(take(), [['update', 'a', 10]])
+  w([{ type: HOT.remove, key: ['b'] }], [11])
+  assert.deepStrictEqual(take(), [['remove', 'b', 11]])
+  // the commit is over: the remove's version is not read after it
+  other.set('x', 2)
+  assert.strictEqual(d[node].versionAt('b'), undefined)
+  assert.strictEqual(versionOf(d, 'b'), undefined) // no tombstone in the column, as before
+
+  // a write that names no version clears it; an add with none has none
+  w([{ type: HOT.update, key: ['a', 'v'], value: 6 }, { type: HOT.insert, key: ['n'], value: { v: 0 } }])
+  assert.deepStrictEqual(take(), [['update', 'a', undefined], ['add', 'n', undefined]])
+  // a remove that names none carries none
+  w([{ type: HOT.remove, key: ['a'] }])
+  assert.deepStrictEqual(take(), [['remove', 'a', undefined]])
+  // a field remove keeps the row: the column's version
+  w([{ type: HOT.update, key: ['c'], value: { v: 3, t: 1 } }], [12])
+  take()
+  w([{ type: HOT.remove, key: ['c', 't'] }], [13])
+  assert.deepStrictEqual(take(), [['update', 'c', 13]])
+
+  // in one batch: a remove with a version, then the row again with none,
+  // is an update with none (the column decides for a live row)
+  w([{ type: HOT.remove, key: ['c'] }, { type: HOT.update, key: ['c'], value: { v: 9 } }], [14, 20])
+  assert.deepStrictEqual(take(), [['update', 'c', 20]])
+  w([{ type: HOT.remove, key: ['c'] }, { type: HOT.update, key: ['c'], value: { v: 8 } }, { type: HOT.remove, key: ['c'] }], [21, 22, 23])
+  assert.deepStrictEqual(take(), [['remove', 'c', 23]]) // the last remove's
+  w([{ type: HOT.update, key: ['c'], value: { v: 1 } }], [24])
+  take()
+  // a remove with a version, the row back, then a remove that names none: none
+  rt.batch(() => {
+    d[node].remove('c', undefined, 25)
+    d[node].write('c', [], { v: 2 })
+    d[node].remove('c')
+  })
+  assert.deepStrictEqual(take(), [['remove', 'c', undefined]])
+  // a remove of a row that is not there names nothing
+  w([{ type: HOT.remove, key: ['zz'] }], [26])
+  assert.deepStrictEqual(take(), [])
+  assert.strictEqual(d[node].versionAt('zz'), undefined)
+})
+
+// The view kinds over one source: each keeps the source's keys and rows
+// (or projects them: map), so a row's version is the source's.
+const KEEPS: [string, (s: any, ctl: any) => any][] = [
+  ['filter', (s) => s.filter((r: R) => r.v > 1)],
+  ['filter(fn, dep)', (s, ctl) => s.filter((r: R) => r.v >= (ctl[node].get('k') as number), ctl)],
+  ['map', (s) => s.map((r: R) => ({ w: r.v * 2 }))],
+  ['gt', (s) => s.gt('v', 2)],
+  ['gt(reactive)', (s, ctl) => s.gt('v', ctl.get('t'))],
+  ['between', (s) => s.between('v', [1, 4])],
+  ['az', (s) => s.az('v')],
+  ['za(n)', (s) => s.za('v', 3)],
+  ['top', (s) => s.top(2)],
+  ['limit', (s) => s.limit(3)],
+  ['reverse', (s) => s.reverse()],
+  ['tap', (s) => s.tap(() => {})],
+  ['values', (s) => s.values()],
+  ['keys', (s) => s.keys()],
+  ['filter.map', (s) => s.filter((r: R) => r.g !== 'z').map((r: R) => r.v)],
+  ['gt.az', (s) => s.gt('v', 0).az('v')],
+]
+
+test('versionAt: through every view that keeps its source\'s keys, a union, an intersect, an except and a mirror, seeded; none for group and distinct', () => {
+  const bad: string[] = []
+  let checked = 0
+  let removes = 0
+  for (let seed = 1; seed <= 12; seed++) {
+    const rand = new Rand(seed)
+    const rt = new Runtime()
+    const keys = ['a', 'b', 'c', 'd', 'e', 'f', '7', '01']
+    const row = (): R => ({ v: rand.int(6), g: rand.pick(['x', 'y', 'z']), ...(rand.chance(0.3) ? { s: { d: rand.int(3) } } : {}) })
+    const init = (): Record<string, R> => {
+      const o: Record<string, R> = {}
+      for (const k of keys) if (rand.chance(0.5)) o[k] = row()
+      return o
+    }
+    const O1: any = $(init(), { runtime: rt, name: 'O1' })
+    const O2: any = $(init(), { runtime: rt, name: 'O2' })
+    const A: any = $([row(), row(), row()], { runtime: rt, name: 'A' })
+    const ctl: any = $({ t: 2, k: 2 } as Record<string, number>, { runtime: rt })
+    // the versions this commit's whole-row removes named, per source
+    const named = new Map<any, Map<unknown, number>>([[O1[node], new Map()], [O2[node], new Map()], [A[node], new Map()]])
+    const exp = (src: any, k: unknown): number | undefined => (src.hasRow(k) ? src.versionOf(k) : named.get(src)!.get(k))
+    const check = (label: string, h: any, want: (k: unknown) => number | undefined): void =>
+      watch(h, (k, v, op) => {
+        checked++
+        if (op === 'remove') removes++
+        const e = want(k)
+        if (!Object.is(v, e)) bad.push(`seed ${seed} ${label}: key ${String(k)} (${op}) gave ${v}, the column says ${e}`)
+      })
+    for (const [src, tag] of [[O1, 'O1'], [A, 'A']] as [any, string][])
+      for (const [name, make] of KEEPS) check(`${tag}.${name}`, make(src, ctl), (k) => exp(src[node], k))
+    check('O1.union(O2)', O1.union(O2), (k) =>
+      O1[node].hasRow(k) ? exp(O1[node], k) : O2[node].hasRow(k) ? exp(O2[node], k) : (exp(O1[node], k) ?? exp(O2[node], k)))
+    check('O1.filter.union(O2.gt)', O1.filter((r: R) => r.g !== 'x').union(O2.gt('v', 1)), (k) => {
+      const a = O1[node].hasRow(k) && O1[node].get(k).g !== 'x'
+      const b = O2[node].hasRow(k) && O2[node].get(k).v > 1
+      return a ? exp(O1[node], k) : b ? exp(O2[node], k) : (exp(O1[node], k) ?? exp(O2[node], k))
+    })
+    check('O1.intersect(O2)', O1.intersect(O2), (k) => exp(O1[node], k))
+    check('O1.except(O2)', O1.except(O2), (k) => exp(O1[node], k))
+    check('O1.group', O1.group((r: R) => r.g), () => undefined)
+    check('O1.distinct', O1.distinct((r: R) => r.v), () => undefined)
+    check('A.group', A.group((r: R) => r.g), () => undefined)
+    // a mirror, moved between a view of O1 and a view of O2
+    const m1 = O1.filter((r: R) => r.v !== 3)
+    const m2 = O2.az('v')
+    const mir: any = m1.mirror()
+    let at = O1[node]
+    check('mirror', mir, (k) => exp(at, k))
+
+    const srcs: [any, string[] | null][] = [[O1, keys], [O2, keys], [A, null]]
+    for (let step = 0; step < 60; step++) {
+      for (const m of named.values()) m.clear()
+      if (rand.chance(0.1)) {
+        const to = at === O1[node] ? m2 : m1
+        at = at === O1[node] ? O2[node] : O1[node]
+        mir.set(to)
+        continue
+      }
+      if (rand.chance(0.08)) {
+        ctl.set('t', rand.int(5))
+        ctl.set('k', rand.int(5))
+        continue
+      }
+      rt.batch(() => {
+        const n = 1 + rand.int(4)
+        for (let i = 0; i < n; i++) {
+          const [h, ks] = rand.pick(srcs)
+          const s = h[node]
+          const live: unknown[] = []
+          s.each((k: unknown) => live.push(k))
+          const ver = rand.chance(0.7) ? 100 + rand.int(1000) : undefined
+          const r = rand.next()
+          if (r < 0.35 && live.length > 0) {
+            const k = rand.pick(live)
+            named.get(s)!.delete(k)
+            s.write(k, [], row(), undefined, ver)
+          } else if (r < 0.55 && live.length > 0) {
+            const k = rand.pick(live)
+            named.get(s)!.delete(k)
+            s.write(k, ['v'], rand.int(6), undefined, ver)
+          } else if (r < 0.8 && live.length > 0) {
+            const k = rand.pick(live)
+            if (ver !== undefined) named.get(s)!.set(k, ver)
+            else named.get(s)!.delete(k)
+            s.remove(k, undefined, ver)
+          } else if (ks !== null) {
+            const k = rand.pick(ks)
+            if (!s.hasRow(k)) named.get(s)!.delete(k)
+            s.write(k, [], row(), undefined, ver)
+          } else {
+            s.insert(row())
+          }
+        }
+      })
+    }
+  }
+  assert.deepStrictEqual(bad.slice(0, 8), [], `${bad.length} version(s) differ`)
+  assert.ok(checked > 2000 && removes > 200, `enough entries checked: ${checked}, ${removes} removes`)
+})
+
+test('versionAt: over a backed source, the backing\'s version through its views; none for a remove; none on a disposed view', () => {
+  const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 }, c: { v: 3 } } })
+  const h: any = backed(ref)
+  ref.take()
+  const f = h.filter((r: any) => r.v > 0)
+  const u = h.az('v')
+  const seen: [string, string, unknown, number | undefined][] = []
+  // a numbered view's sink is given text keys; the node reads by row number
+  const sinkOn = (name: string, v: any) =>
+    v.sink({
+      apply(b: any) {
+        for (const d of b.rows) {
+          const num = v[node].domain.numOfText(d.key)
+          seen.push([name, d.op, d.key, num === -1 ? undefined : v[node].versionAt(num)])
+        }
+      },
+    })
+  sinkOn('src', h)
+  sinkOn('filter', f)
+  sinkOn('az', u)
+  ref.set('a', { v: 5 }, 40)
+  ref.remove('b', undefined, 41)
+  ref.set('d', { v: 1 }, 42)
+  ref.take()
+  const sorted = seen.map((x) => JSON.stringify(x)).sort()
+  assert.deepStrictEqual(sorted, [
+    ['az', 'add', 'd', 42], ['az', 'remove', 'b', undefined], ['az', 'update', 'a', 40],
+    ['filter', 'add', 'd', 42], ['filter', 'remove', 'b', undefined], ['filter', 'update', 'a', 40],
+    ['src', 'add', 'd', 42], ['src', 'remove', 'b', undefined], ['src', 'update', 'a', 40],
+  ].map((x) => JSON.stringify(x)).sort())
+  // a disposed view gives none: its rows are its last state
+  const g = $({ a: { v: 1 } }) as any
+  const gf = g.filter(() => true)
+  lane(g)([{ type: HOT.update, key: ['a'], value: { v: 2 } }], [7])
+  assert.strictEqual(gf[node].versionAt('a'), 7)
+  gf.dispose()
+  assert.strictEqual(gf[node].versionAt('a'), undefined)
+})

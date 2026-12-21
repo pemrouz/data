@@ -2278,6 +2278,12 @@ export class DistinctNode<T> extends DataNode<unknown> {
   // arrive (BACKING.md section 5 item 5); null: arrival, as in data 4
   declare text: ((k: RowKey) => string) | null
 
+  // data 5 (data-sink.4): its keys are its own (the values), not a
+  // source's rows, so a row here has no version
+  versionAt(_key: RowKey): number | undefined {
+    return undefined
+  }
+
   constructor(runtime: Runtime, parent: DataNode<T>, fn?: (row: T) => unknown) {
     super(runtime, 'operator', 'distinct', [parent])
     this.text = keyOrderOf(parent)

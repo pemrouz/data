@@ -619,6 +619,22 @@ export abstract class DataNode<Out> {
     return this.snapshot().get(key)
   }
 
+  // data 5 (data-sink.4): the version of this node's row at key, read from
+  // the version column of the source the row comes from; undefined when
+  // the row has none. A sink's commit object reads it while the commit's
+  // effects run, so it is the version after the commit. A collection view
+  // keeps its first parent's keys and that parent's row at a key (a filter,
+  // map, the compare filters, between, an order, tap, values, keys, a
+  // mirror at its parent now), so it asks that parent; a view whose keys
+  // are its own (group, distinct) and a union override this. A disposed or
+  // cut-off view gives none: its rows are its last state, not the source's
+  // now. A scalar has no rows. Not called on any write or settle: data 4's
+  // paths pay nothing for it.
+  versionAt(key: RowKey): number | undefined {
+    if (this.held || this.kind !== 'operator' || this.parents.length === 0) return undefined
+    return this.parents[0].versionAt(key)
+  }
+
   // Whether this node's rows come from parent p, as opposed to a parent
   // that only makes it run again (a filter's dependency, the hidden source
   // of a reactive argument or of between's bounds, a mirror's control): its
@@ -1329,6 +1345,16 @@ export class SourceNode<T> extends DataNode<T> {
   // reads the argument's new value inside a batch: writtenAbove counts a
   // source with a write waiting as written.
   declare queued: number
+  // data 5 (data-sink.4): the versions the whole-row removes of the open
+  // batch named, by key (null: none). The column keeps no version for a
+  // removed row (no tombstone), but its remove entry carries the one its
+  // remove named: at settle these move to `removed`, read by versionAt
+  // while that commit (`removedAt`) runs, and dropped at the next settle.
+  // A remove that names no version, or an add after it, takes its key out.
+  // Null on every source that never removes with a version.
+  declare removing: Map<RowKey, number> | null
+  declare removed: Map<RowKey, number> | null
+  declare removedAt: number
 
   constructor(runtime: Runtime, value: Record<string, T> | T[], name = 'source') {
     super(runtime, 'source', name, [])
@@ -1337,6 +1363,9 @@ export class SourceNode<T> extends DataNode<T> {
     this.merged = null
     this.inDirty = false
     this.queued = 0
+    this.removing = null
+    this.removed = null
+    this.removedAt = 0
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
       // per-row mintKey/Map.set loop — a 231k-row ingest is O(1). Same
@@ -1439,6 +1468,16 @@ export class SourceNode<T> extends DataNode<T> {
   // even mid-batch, like every source read.
   versionOf(key: RowKey): number | undefined {
     return this.store.verOf(key)
+  }
+
+  // data 5 (data-sink.4): the row's version after the commit in flight, as
+  // a sink's commit object reads it: the column's for a live row; for a row
+  // a whole-row remove took out in this commit, the version that remove
+  // named (undefined if it named none). Not read on any write or settle.
+  versionAt(key: RowKey): number | undefined {
+    if (this.store.has(key)) return this.store.verOf(key)
+    const r = this.removed
+    return r !== null && this.removedAt === this.runtime.seq ? r.get(key) : undefined
   }
 
   // ── mutation entry points (the runtime write protocol) ────────────────────
@@ -1578,6 +1617,10 @@ export class SourceNode<T> extends DataNode<T> {
       return
     }
     this.applyRemove(key)
+    // the version this remove named, for its remove entry (versionAt);
+    // none named: an earlier remove's in this batch no longer holds
+    if (ver !== undefined) (this.removing ??= new Map()).set(key, ver)
+    else if (this.removing !== null) this.removing.delete(key)
     rt.written(this)
   }
 
@@ -1800,6 +1843,12 @@ export class SourceNode<T> extends DataNode<T> {
     if (merged !== null) {
       this.merged = null
       this.dropNetZero(merged)
+    }
+    // the versions this batch's removes named, read while its commit runs
+    if (this.removing !== null || this.removed !== null) {
+      this.removed = this.removing
+      this.removing = null
+      this.removedAt = seq
     }
     if (this.pending.size === 0 && this.preBatchOrder === null) return null
     // Fast path for the batch-of-one (single-row commits dominate real ticks).

@@ -157,6 +157,23 @@ export class SetOpNode<T> extends DataNode<T> {
     return this.opName === 'union' || this.domain !== null ? this.parents.includes(p) : this.parents[0] === p
   }
 
+  // data 5 (data-sink.4): the version of the row at key. A union's row is
+  // the first operand's that holds the key (primary wins), so its version
+  // is that operand's; a row gone from every operand carries the first
+  // version one of them still gives for it (a remove's, in its commit).
+  // An intersect's or an except's rows are its first operand's.
+  versionAt(key: RowKey): number | undefined {
+    if (this.held) return undefined
+    const ps = this.parents
+    if (this.opName !== 'union') return ps[0].versionAt(key)
+    for (let i = 0; i < ps.length; i++) if (ps[i].hasRow(key)) return ps[i].versionAt(key)
+    for (let i = 0; i < ps.length; i++) {
+      const v = ps[i].versionAt(key)
+      if (v !== undefined) return v
+    }
+    return undefined
+  }
+
   constructor(runtime: Runtime, variant: SetVariant, primary: DataNode<T>, others: readonly DataNode<T>[]) {
     // Operands validate + dedup BEFORE attach (validatedOperands throws on a
     // non-view operand without touching any parent's children — see its

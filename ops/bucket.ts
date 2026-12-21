@@ -133,6 +133,12 @@ export class BucketNode<T, B> extends DataNode<B> {
   // the row's text key (BACKING.md section 5). Set once, when made.
   declare sk: (k: RowKey) => string
 
+  // data 5 (data-sink.4): its keys are its own (the buckets), not a
+  // source's rows, so a bucket has no version
+  versionAt(_key: RowKey): number | undefined {
+    return undefined
+  }
+
   constructor(
     runtime: Runtime,
     parent: DataNode<T>,
