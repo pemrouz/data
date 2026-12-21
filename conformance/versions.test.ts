@@ -189,21 +189,29 @@ test('versionAt: through every view that keeps its source\'s keys, a union, an i
     check('O1.group', O1.group((r: R) => r.g), () => undefined)
     check('O1.distinct', O1.distinct((r: R) => r.v), () => undefined)
     check('A.group', A.group((r: R) => r.g), () => undefined)
-    // a mirror, moved between a view of O1 and a view of O2
-    const m1 = O1.filter((r: R) => r.v !== 3)
-    const m2 = O2.az('v')
-    const mir: any = m1.mirror()
-    let at = O1[node]
-    check('mirror', mir, (k) => exp(at, k))
+    // a mirror, moved between a view of O1 and a view of O2; each source
+    // holds keys outside its view, and the two share keys, so a row the
+    // move takes out may be in the new view's source too: it carries the
+    // version of the view it left (left: that view's index, in a move's step)
+    const M = [
+      { h: O1.filter((r: R) => r.v !== 3), src: O1, has: (k: unknown) => O1[node].hasRow(k) && O1[node].get(k).v !== 3 },
+      { h: O2.gt('v', 1).az('v'), src: O2, has: (k: unknown) => O2[node].hasRow(k) && O2[node].get(k).v > 1 },
+    ]
+    const mir: any = M[0].h.mirror()
+    let cur = 0
+    let left = -1
+    check('mirror', mir, (k) =>
+      M[cur].has(k) || left < 0 ? exp(M[cur].src[node], k) : exp(M[left].src[node], k))
 
     const srcs: [any, string[] | null][] = [[O1, keys], [O2, keys], [A, null]]
     for (let step = 0; step < 60; step++) {
       for (const m of named.values()) m.clear()
       keepPre()
+      left = -1
       if (rand.chance(0.1)) {
-        const to = at === O1[node] ? m2 : m1
-        at = at === O1[node] ? O2[node] : O1[node]
-        mir.set(to)
+        left = cur
+        cur = 1 - cur
+        mir.set(M[cur].h)
         continue
       }
       if (rand.chance(0.08)) {
@@ -265,6 +273,27 @@ test('versionAt: a row a union takes out carries the version of the operand whos
   assert.deepStrictEqual(diffs(calls), [[['add', 'k', 7]], [['remove', 'k', 8]], [['add', 'k', 9]], [['remove', 'k', 10]]])
   // the commit is over: the union keeps nothing of its removes
   assert.strictEqual(u[node].gone, null)
+})
+
+test('versionAt: a row a mirror\'s move takes out carries the version of the view it left, not of the new view\'s source', () => {
+  // the rows a move takes out are its old view's, at their version there
+  const A: any = $({} as Record<string, any>)
+  const B: any = $({} as Record<string, any>)
+  lane(A)([{ type: HOT.update, key: ['a'], value: { v: 1 } }, { type: HOT.update, key: ['s'], value: { v: 1 } }], [5, 6])
+  lane(B)([{ type: HOT.update, key: ['a'], value: { v: -1 } }, { type: HOT.update, key: ['s'], value: { v: 2 } }], [99, 98])
+  const m: any = A.filter(() => true).mirror()
+  const mc: any[] = []
+  m.sink((_v: unknown, c: any) => mc.push(c))
+  m.set(B.filter((r: any) => r.v > 0)) // B holds a outside that view, at 99
+  assert.deepStrictEqual(diffs(mc.slice(1)).map((d) => d.sort()), [[['remove', 'a', 5], ['update', 's', 98]]])
+  const C: any = $({} as Record<string, any>) // C holds no a at all
+  lane(C)([{ type: HOT.update, key: ['c'], value: { v: 1 } }], [70])
+  m.set(A.filter(() => true))
+  m.set(C.filter(() => true))
+  assert.deepStrictEqual(diffs(mc.slice(3)).map((d) => d.sort()), [[['add', 'c', 70], ['remove', 'a', 5], ['remove', 's', 6]]])
+  // the commit is over: the mirror keeps nothing of the view it left
+  assert.strictEqual(m[node].versionAt('a'), undefined)
+  assert.strictEqual(m[node].left, null)
 })
 
 test('versionAt: over a backed source, the backing\'s version through its views; none for a remove; none on a disposed view', () => {
