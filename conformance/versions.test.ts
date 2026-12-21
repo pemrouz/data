@@ -296,6 +296,32 @@ test('versionAt: a row a mirror\'s move takes out carries the version of the vie
   assert.strictEqual(m[node].left, null)
 })
 
+test('versionAt: none from a disposed union, intersect or except, whose rows are their last state', () => {
+  const O1: any = $({} as Record<string, any>)
+  const O2: any = $({} as Record<string, any>)
+  lane(O1)([{ type: HOT.update, key: ['a'], value: { v: 1 } }, { type: HOT.update, key: ['b'], value: { v: 2 } }], [1, 2])
+  lane(O2)([{ type: HOT.update, key: ['b'], value: { v: 3 } }, { type: HOT.update, key: ['c'], value: { v: 4 } }], [3, 4])
+  for (const [name, h] of [['union', O1.union(O2)], ['intersect', O1.intersect(O2)], ['except', O1.except(O2)]] as [string, any][]) {
+    assert.ok(h[node].versionAt(h[node].snapshot().keys().next().value) !== undefined, `${name} gives versions while live`)
+    h.dispose()
+    const calls: any[] = []
+    h.sink((_v: unknown, c: any) => calls.push(c))
+    assert.ok(calls[0].diff.length > 0)
+    assert.deepStrictEqual(calls[0].diff.map((e: any) => e.version), calls[0].diff.map(() => undefined), `${name}, disposed: no version`)
+  }
+})
+
+test('versionAt: none from group or distinct, even where their keys are keys of the source too', () => {
+  const d: any = $({} as Record<string, any>)
+  lane(d)([{ type: HOT.update, key: ['a'], value: { g: 'b' } }, { type: HOT.update, key: ['b'], value: { g: 'a' } }], [1, 2])
+  const calls: any[] = []
+  for (const v of [d.group((r: any) => r.g), d.distinct((r: any) => r.g)]) v.sink((_v: unknown, c: any) => calls.push(c))
+  lane(d)([{ type: HOT.update, key: ['c'], value: { g: 'c' } }], [3]) // a bucket c, and a source row c
+  const seen = calls.flatMap((c) => c.diff.map((e: any) => [e.key, e.version]))
+  assert.deepStrictEqual(seen.map((x: any) => x[0]).sort(), ['a', 'a', 'b', 'b', 'c', 'c'])
+  assert.deepStrictEqual(seen.filter((x: any) => x[1] !== undefined), [])
+})
+
 test('versionAt: over a backed source, the backing\'s version through its views; none for a remove; none on a disposed view', () => {
   const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 }, c: { v: 3 } } })
   const h: any = backed(ref)
