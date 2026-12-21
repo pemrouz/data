@@ -2814,6 +2814,115 @@ here before its code.
    speed bar: the commit object's cost and the freeze's are recorded,
    not judged (bars are the owner's).
 
+### What landed: fero's slice 4, part 1
+
+Built as decided above, each in its own commit, tests first. No SCHEDULE
+clause changed: `SCHEDULE_VERSION` stays 6.
+
+- **The version of a view's row** (`data-sink.4`, f5b799a).
+  `DataNode.versionAt(key)`: a source reads its column; a view that keeps
+  its first parent's keys asks that parent; `union` the operand that holds
+  the row; `intersect`/`except` their first operand; `group` and
+  `distinct` none; a backed source its backing (one read by row number);
+  a disposed or cut-off view none. A whole-row remove keeps its version
+  until its commit's effects have run (no tombstone in the column), so the
+  remove's entry carries it. conformance/versions.test.ts: 12 seeds of 60
+  steps over 16 view kinds and a backed source, against a model; three
+  plants turn it red (no remove version, a union asking its first operand,
+  a held view not checked).
+- **`sink((value, c) => …)` and the commit object** (`data-sink.1` and
+  `.2`, 095c8c7). seam/commit.ts. One frozen `Commit` per view per commit,
+  kept by the view's batch object in a WeakMap, so every function sink of
+  the view gets the same object, `c.recs()` and `c.text()` made once for
+  all of them (wireSink's record making, moved unchanged into
+  `wireRecords`). Called where the object form's `init` and `apply` are,
+  so clauses 4, 6 and 7 hold as they are (tests). The shipped types gain
+  `Commit`, `DiffEntry` and the function overload; a function is no
+  longer taken for a `NativeSink` (Function's own `apply` let any
+  function pass for one). api/sink.test.ts: 9 tests; two plants turn it
+  red (no sharing; versions read late). None of the four was met before:
+  the object form gave the batch by reference, but no version, no shared
+  records or text, and no freeze.
+- **The freeze on hand-out** (`data-sink.3`, 095c8c7 for the commit
+  object, 54d6f2f for reads). kernel `handOut`: deep, parent first, a
+  part already frozen not walked, bytes left as they are. Every read that
+  gives rows to the app freezes them: `[value]` of a view (its rows; the
+  container is new each read and stays the reader's own) and of a child,
+  `rowOf`, `each`, `snapshot()`, the iterator, `first()`/`last()`,
+  `connect(obj, prop)`. A write freezes nothing. `snapshot({ freeze: true
+  })` freezes the container now (its rows are frozen already) and no
+  longer throws on a row that holds bytes. api/freeze.test.ts: 5 tests,
+  all red on the code before.
+- **`data-fixes.1` and `.2`: met before this step** (68170b0, 5d593da,
+  data 4). Their tests, in ops/misc.test.ts: "distinct(): object rows
+  bucket by structure — equal rows share, a differing row has its own,
+  an update moves it" and "reduce 3-arg: an object init is cloned — the
+  caller's {} stays {}, two views are independent, a mid-batch read
+  matches the oracle". Both pass here.
+- **`data-fixes.3`** (518ad05). `sideEffects` lists `./ops/*.ts` and
+  `./devtools/entry.ts` beside their built files.
+  conformance/side-effects.test.ts walks each export's cone with the
+  TypeScript compiler; both its tests are red on the old list. By hand,
+  esbuild 0.24 *(checked)*: a bundle of `api/index.ts` kept none of the
+  eight operator modules before (group, union and median threw "has no
+  implementation yet") and keeps all eight now; a bundle through the
+  package (`dist/`) keeps them too.
+- **`BUILD_ID`** (`data-contract.1`, 8170833). From the main entry:
+  `sha256:` and the hex SHA-256 of every file of `api/index.ts`'s
+  run-time import cone (found as build.mjs finds them), each as its path,
+  its length and its text, CRLF read as LF, in path order, the holder
+  `contract/build.ts` left out. **After any change to a file of that cone,
+  run `node contract/build-id.mjs`**: `npm test`
+  (conformance/build-id.test.ts) fails while the id is stale, and `npm
+  run build` refuses to build (checked by planting a stale id). The test
+  also checks the id moves with a change to each file of the cone and
+  reads no other file. The tarball gains `dist/contract/build.js` and
+  `dist/seam/commit.js`: 46 files, 39 of them modules.
+
+**Not frozen** (for the owner, with the object form's fate): the object
+form's `init` and `apply` (the batch by reference, as in data 4),
+`wireSink`'s records, `connect`'s records with `clone: false`, `tap`'s
+records, the DOM's row functions, and the rows an operator's function is
+given. The shipped types still type a row as mutable; a read-only row
+type is a public change.
+
+**Numbers** (Node 22.23, the 4-core box, under its perf lock; recorded,
+not judged; one process a shape, best of 15 rounds):
+
+- The five perf gates pass, no ceiling moved: M2 brush 0.192 ms, batch
+  0.035 ms; M3 frame-16 0.436 µs/rec, with versions 0.438; B3 33-sink
+  1.772 (best 1.247); m5 as before *(measured)*.
+- A function sink, one row written on a 10^3-row source, through a
+  filter, ns a commit, two runs: no sink 839 and 963; one object sink 989
+  and 746; one function sink 1520 and 1258; reading `c.diff` 1997 and
+  1855; reading `c.text()` 2290 and 2488; eight function sinks 1736 and
+  1657 (they share one object) *(measured)*.
+- **Finding: the freeze's check costs a read about 11 ns a row.**
+  `Object.isFrozen` (and `Object.isExtensible`) is a runtime call in this
+  V8: 12 ns against a 2 ns field read in a micro-bench; a WeakSet probe
+  is 7 ns. `rowOf` over 10^3 object-born keys, warm: 52.5 and 53.6 ns a
+  read at 095c8c7, 67.1 and 67.2 at 54d6f2f (+14 ns), against `d[node]
+  .get(k)` hoisted at 16 to 17 ns *(measured; not the rowOf round's
+  harness)*. rowOf's bar (within noise of `d[node].get(k)`, not met at
+  10^3 before) moves further off. A per-slot bit in the store would make
+  the check a byte read, at the cost of clearing it on every write path:
+  not done; the owner's call.
+
+**Decided by the builder:**
+
+- The version of a remove is kept on the source until its commit's
+  effects have run, not in the column (no tombstone).
+- `union` asks the operand that holds the row, then the first operand
+  that gives a version.
+- A function is refused as a `NativeSink` in the shipped types through
+  `{ readonly call?: never }` on that overload.
+- `c.order` and each order entry are frozen copies, made at the first
+  read; `c.diff` is frozen, empty ones share one frozen array.
+- `snapshot({ freeze: true })` freezes through `handOut` (no WeakSet).
+- `BUILD_ID` reads the cone from the stripped text (as build.mjs does), so
+  a type-only import does not enter it; the holder is generated and
+  committed.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -2936,6 +3045,9 @@ which fero copies or keeps out until its shape rule.
   rows, and so their snapshot, are the kernel's (fero's row-store.5).
 - Then, in fero's TRANSFORMS 9.1 order: D3 and D4, then the merge contract
   with its SCHEDULE bump, and the rest.
+- fero's slice 4, part 2 (above, "part 1"): the lens, path
+  subscriptions, two-level sources, views owned by their handle, and the
+  schedule version's merge (`data-contract.2`). fero's pin moves after.
 
 **Open for the backing's design** (fero's spec/NOTES.md tracks each, with
 the slice it must close by; its spec/ROWSTORE.md settles the row store on
@@ -3509,3 +3621,12 @@ million rows read at fero's batch line or over it.
   browser app to try data 5, checked in Node and in a headless browser
   against the packed tarball. 738 tests, the four type programs, the
   tarball 44 files. No runtime code changed.
+- 2026-12-21 — FERO'S SLICE 4, PART 1 (see "data 5" above): each diff
+  entry's version (`versionAt`), `sink((value, c) => …)` with one shared,
+  frozen commit object (`c.diff`, `c.order`, `c.origin`, `c.recs()`,
+  `c.text()`), rows frozen on hand-out by every read, `sideEffects` for
+  the operator sources, and `BUILD_ID`. `data-fixes.1` and `.2` were met
+  in data 4. No clause changed (`SCHEDULE_VERSION` 6). Suite 760/760, the
+  four type programs clean, the five perf gates green, the build and its
+  smoke ok, the tarball 46 files. fero's client tests, in a copy linked
+  to this build, 469/469.

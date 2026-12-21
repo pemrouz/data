@@ -204,6 +204,41 @@ The backing implements three small interfaces, typed in
 [BACKING.md](BACKING.md) is the design: what a backing promises (B1 to B7),
 what data does, and the checks that hold it (C1 to C6).
 
+**One commit object a commit.** `view.sink((value, c) => …)` is called
+once when it attaches, with the view's rows so far (`c.first` is true),
+and then once in each commit that changed the view. `value` is the handle
+itself; `c` is one frozen object per view per commit, the same for every
+function sink of that view:
+
+```js
+import { $ } from 'data'
+
+const orders = $({ o1: { value: 42 } })
+const big = orders.filter(o => o.value > 10)
+big.sink((value, c) => {
+  for (const e of c.diff) {}  // { op, key, row?, prev?, path?, version }: one entry a changed row
+  c.order                     // the order deltas, or undefined when nothing moved
+  c.origin                    // the commit's origin (null on the first call)
+  c.recs()                    // the wire records, as wireSink gives them, made once for all sinks
+  c.text()                    // JSON.stringify(c.recs()), made once too
+})
+```
+
+An entry's `version` is the version of its row after the commit (a
+remove's: the version the row had), or undefined when it has none. The
+object form, `sink({ init, apply, wantsOrder, origin })`, works as before.
+
+**Rows are frozen when they are handed out**, and not before: `[value]`
+(the rows; the container is yours), `rowOf`, `each`, `snapshot()`, a
+sink's `c.diff` and `c.recs()`. A write freezes nothing and still works:
+data never changes a row in place. Bytes (a typed array) stay as they are.
+
+**`BUILD_ID`** is the exact id of the build: `sha256:` and a digest of
+every source file the main entry runs. It moves whenever the fold could
+change (a comment's change moves it too). In the repo, run `node
+contract/build-id.mjs` after changing such a file: `npm test` fails while
+the id is stale, and `npm run build` refuses to build.
+
 ## Consumer
 
 Inside the repo this library is source-served — node
@@ -226,11 +261,12 @@ orders.set('o1', { active: true, value: 42 })
 orders.get('o1').update({ active: true, value: 43 })
 batch(() => { /* many writes, ONE commit */ })
 
-const sub = active.sink({                   // native per-commit batches, by ref
+const sub = active.sink((value, c) => {})   // one call a commit: the handle, one shared commit object
+sub.dispose()
+active.sink({                               // the object form: native per-commit batches, by ref
   init: (snapshot) => {},
   apply: (commit) => {},
 })
-sub.dispose()
 ```
 
 ## Commands
