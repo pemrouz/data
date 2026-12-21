@@ -125,8 +125,11 @@ export interface NativeSink<T = unknown> {
 // …) is called once when it attaches (c.first) and once in each commit that
 // changed the view, with the handle and ONE frozen object per view per
 // commit, shared by every function sink of that view. A diff entry is the
-// row delta and the version of its row after the commit (a remove: the
-// version the row had; undefined when the row has none).
+// row delta and the version of its row after the commit; undefined when the
+// row has none. A remove's is the version the remove named (undefined if it
+// named none); a row that left the view but stays in its source carries
+// the version the source holds for it. text() is JSON.stringify(recs()): it
+// loses what JSON loses and throws on bytes.
 export type DiffEntry<T = unknown> = RowDelta<T> & { readonly version: number | undefined }
 export interface Commit<T = unknown> {
   readonly first: boolean
@@ -134,7 +137,7 @@ export interface Commit<T = unknown> {
   readonly diff: readonly DiffEntry<T>[]
   readonly order: readonly OrderDelta[] | undefined // undefined when nothing moved
   recs(): readonly WireRecord[] // made once, the same array for every sink
-  text(): string // JSON.stringify(recs()), made once
+  text(): string // JSON.stringify(recs()), made once; throws on bytes
 }
 
 export interface SubscriptionHandle {
@@ -385,7 +388,7 @@ interface ReadCore<T> {
   sink(s: NativeSink & { readonly call?: never }): SubscriptionHandle
   each(fn: (key: RowKey, row: RowOf<T>) => void): void // W9: no-copy one-pass read
   rowCount(): number // W9: live count, no snapshot
-  snapshot(opts?: { freeze?: boolean }): unknown // W9 freeze: deep-frozen rows — safe hand-out, no clone
+  snapshot(opts?: { freeze?: boolean }): unknown // its rows are always frozen when handed out (data 5); { freeze: true } freezes the container too
   median(col?: string): Scalar<number | undefined> // W13
   percentile(col: string, p: number): Scalar<number | undefined> // W13
   percentile(p: number): Scalar<number | undefined>

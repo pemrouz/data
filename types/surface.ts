@@ -324,7 +324,7 @@ interface ReadCore<T> {
   readonly [value]: SnapshotOf<T>
   readonly [node]: object
   snapshot(): SnapshotOf<T>
-  snapshot(opts?: { freeze?: boolean }): unknown // W9 freeze: deep-frozen rows
+  snapshot(opts?: { freeze?: boolean }): unknown // rows always frozen when handed out (data 5); { freeze: true }: the container too
   connect(records: ChangeRecordV2[], opts?: SinkOpts): SubscriptionHandle
   connect(anchor: object, fn: (record: ChangeRecordV2) => void, opts?: SinkOpts): SubscriptionHandle
   connect(anchor: object, prop: string): SubscriptionHandle

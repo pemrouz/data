@@ -323,7 +323,8 @@ function makeMethod(state: HandleState, name: string, self?: unknown): (...args:
       // every later reader (they were never legally mutable — the freeze
       // turns silent corruption into a loud strict-mode throw).
       // data 5: readAt has frozen the rows already (data-sink.3), so
-      // { freeze: true } freezes the container (and a scalar's value).
+      // { freeze: true } freezes the container (and a scalar's value when
+      // it is plain data: handOut leaves anything else as it is).
       return (opts?: { freeze?: boolean }) => {
         const v = readAt(state)
         return opts?.freeze === true ? handOut(v) : v

@@ -220,18 +220,31 @@ big.sink((value, c) => {
   c.order                     // the order deltas, or undefined when nothing moved
   c.origin                    // the commit's origin (null on the first call)
   c.recs()                    // the wire records, as wireSink gives them, made once for all sinks
-  c.text()                    // JSON.stringify(c.recs()), made once too
+  c.text()                    // JSON.stringify(c.recs()), made once too; refuses bytes
 })
 ```
 
-An entry's `version` is the version of its row after the commit (a
-remove's: the version the row had), or undefined when it has none. The
-object form, `sink({ init, apply, wantsOrder, origin })`, works as before.
+An entry's `version` is the version of its row after the commit, or
+undefined when it has none. A remove's is the version the remove named
+(undefined if it named none), not the one the row had; a row that left
+the view but stays in its source (a filter's remove) carries the version
+the source holds for it. The object form, `sink({ init, apply,
+wantsOrder, origin })`, works as before. `c.text()` loses what JSON loses
+(NaN and the infinities become null, a field holding undefined is left
+out, a Date becomes its ISO text, a Map or a Set becomes `{}`), and
+throws on bytes rather than write them as an object of numbers: encode
+`c.recs()` with a codec that keeps them.
 
 **Rows are frozen when they are handed out**, and not before: `[value]`
 (the rows; the container is yours), `rowOf`, `each`, `snapshot()`, a
 sink's `c.diff` and `c.recs()`. A write freezes nothing and still works:
-data never changes a row in place. Bytes (a typed array) stay as they are.
+data never changes a row in place. Only plain data (arrays, and objects
+whose prototype is `Object.prototype` or null) is frozen: bytes, class
+instances, a `Date`, a `Map`, a `Set` and data handles in a row are
+handed out as they are. A row stays frozen once handed out, for every
+later reader, so code that changed a row it was given (an operator's
+function that sets a field on its row, after the app read that row)
+now throws in strict mode: return a new row instead.
 
 **`BUILD_ID`** is the exact id of the build: `sha256:` and a digest of
 every source file the main entry runs. It moves whenever the fold could
