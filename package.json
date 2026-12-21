@@ -54,7 +54,9 @@
   },
   "sideEffects": [
     "./dist/ops/*.js",
-    "./dist/devtools/entry.js"
+    "./dist/devtools/entry.js",
+    "./ops/*.ts",
+    "./devtools/entry.ts"
   ],
   "files": [
     "dist",
