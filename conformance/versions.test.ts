@@ -84,6 +84,33 @@ test('versionAt: a source gives its column, and a whole-row remove the version i
   assert.strictEqual(d[node].versionAt('zz'), undefined)
 })
 
+test('versionAt: the versions a commit\'s removes named are dropped when that commit ends, not at the source\'s next commit', () => {
+  const rt = new Runtime()
+  const d: any = $({} as Record<string, { v: number }>, { runtime: rt })
+  const w = lane(d)
+  const recs: any[] = []
+  const vers: number[] = []
+  for (let i = 0; i < 1000; i++) {
+    recs.push({ type: HOT.update, key: ['k' + i], value: { v: i } })
+    vers.push(i + 1)
+  }
+  w(recs, vers)
+  const seen: (number | undefined)[] = []
+  const sub = d.sink({ apply: (b: any) => seen.push(d[node].versionAt(b.rows[0].key)) })
+  w(recs.map((r) => ({ type: HOT.remove, key: r.key })), vers.map((v) => v + 5000))
+  assert.deepStrictEqual(seen, [5001]) // read while the commit's effects run
+  // the commit is over, and no other commit came: nothing is kept
+  assert.strictEqual(d[node].removed, null)
+  assert.strictEqual(d[node].versionAt('k0'), undefined)
+  // a commit whose effect throws ends too
+  w([{ type: HOT.update, key: ['a'], value: { v: 1 } }])
+  const bad = d.sink({ apply: () => { throw new Error('boom') } })
+  assert.throws(() => w([{ type: HOT.remove, key: ['a'] }], [9]), AggregateError)
+  assert.strictEqual(d[node].removed, null)
+  bad.dispose()
+  sub.dispose()
+})
+
 // The view kinds over one source: each keeps the source's keys and rows
 // (or projects them: map), so a row's version is the source's.
 const KEEPS: [string, (s: any, ctl: any) => any][] = [

@@ -1381,12 +1381,13 @@ export class SourceNode<T> extends DataNode<T> {
   // batch named, by key (null: none). The column keeps no version for a
   // removed row (no tombstone), but its remove entry carries the one its
   // remove named: at settle these move to `removed`, read by versionAt
-  // while that commit (`removedAt`) runs, and dropped at the next settle.
-  // A remove that names no version, or an add after it, takes its key out.
-  // Null on every source that never removes with a version.
+  // while that commit's effects run, and dropped when the commit ends
+  // (Runtime.endsWithCommit: after its effects, or as it unwinds). A
+  // remove that names no version takes its key out; an add after it makes
+  // the row live, so the column answers. Null on every source that never
+  // removes with a version.
   declare removing: Map<RowKey, number> | null
   declare removed: Map<RowKey, number> | null
-  declare removedAt: number
 
   constructor(runtime: Runtime, value: Record<string, T> | T[], name = 'source') {
     super(runtime, 'source', name, [])
@@ -1397,7 +1398,6 @@ export class SourceNode<T> extends DataNode<T> {
     this.queued = 0
     this.removing = null
     this.removed = null
-    this.removedAt = 0
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
       // per-row mintKey/Map.set loop — a 231k-row ingest is O(1). Same
@@ -1509,7 +1509,12 @@ export class SourceNode<T> extends DataNode<T> {
   versionAt(key: RowKey): number | undefined {
     if (this.store.has(key)) return this.store.verOf(key)
     const r = this.removed
-    return r !== null && this.removedAt === this.runtime.seq ? r.get(key) : undefined
+    return r !== null ? r.get(key) : undefined
+  }
+
+  // the commit whose removes `removed` holds has ended (Runtime.endCommit)
+  commitEnded(): void {
+    this.removed = null
   }
 
   // ── mutation entry points (the runtime write protocol) ────────────────────
@@ -1876,11 +1881,12 @@ export class SourceNode<T> extends DataNode<T> {
       this.merged = null
       this.dropNetZero(merged)
     }
-    // the versions this batch's removes named, read while its commit runs
-    if (this.removing !== null || this.removed !== null) {
+    // the versions this batch's removes named, read while its commit's
+    // effects run and dropped when it ends
+    if (this.removing !== null) {
       this.removed = this.removing
       this.removing = null
-      this.removedAt = seq
+      this.runtime.endsWithCommit(this)
     }
     if (this.pending.size === 0 && this.preBatchOrder === null) return null
     // Fast path for the batch-of-one (single-row commits dominate real ticks).
