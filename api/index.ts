@@ -20,7 +20,7 @@ import '../ops/quantile.ts'
 
 import { registry } from '../ops/registry.ts'
 import { Runtime } from '../kernel/runtime.ts'
-import { DataNode, SourceNode, attachSettled, leafAt, makeAll } from '../kernel/node.ts'
+import { DataNode, SourceNode, attachSettled, handOut, leafAt, makeAll } from '../kernel/node.ts'
 import type { EffectEntry, SubscriptionHandle } from '../kernel/node.ts'
 import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
 import type { Path, RowKey } from '../contract/delta.ts'
@@ -106,6 +106,10 @@ function reserved(name: string): boolean {
   return RESERVED.has(name)
 }
 
+// data 5 (data-sink.3): every read that gives rows to the app hands them
+// out, so each is frozen deeply then (kernel handOut), and not before. The
+// container a collection read makes is the reader's own, new each read,
+// and stays as it is; a scalar's value is not a row and is not frozen.
 function readAt(state: HandleState): unknown {
   if (state.path.length === 0) {
     const n = state.node
@@ -114,18 +118,25 @@ function readAt(state: HandleState): unknown {
       if (n.spoiledBy !== null) n.spoiledBy.assertUsable()
       return (n as any).value()
     }
-    if (!n.noArrival) return materialize(n.snapshot(), n.currentOrder())
+    if (!n.noArrival) {
+      const snap = n.snapshot()
+      for (const row of snap.values()) handOut(row)
+      return materialize(snap, n.currentOrder())
+    }
     // a numbered node's read has text keys, and a node with no arrival
     // order gives its keys in one order (BACKING.md section 5); a backed
     // source's read is a new frozen value (section 4): its rows come frozen
     // from their bytes, and so does the container
     const v = materializeOut(n)
-    return n instanceof BackedSource ? Object.freeze(v) : v
+    if (n instanceof BackedSource) return Object.freeze(v)
+    const rows = v as Record<string, unknown>
+    for (const k in rows) handOut(rows[k])
+    return v
   }
   const src = state.source!
   const key = state.path[0] as RowKey
   const row = src.get(key)
-  return state.path.length === 1 ? row : leafAt(row, state.path.slice(1))
+  return handOut(state.path.length === 1 ? row : leafAt(row, state.path.slice(1)))
 }
 
 function childState(parent: HandleState, name: string): HandleState {
@@ -162,12 +173,12 @@ function childRead(state: HandleState): unknown {
     // row read; no snapshot, no listener
     const num = keyIn(n, String(state.path[0]))
     const row = num === -1 ? undefined : n.rowAt(num)
-    return state.path.length === 1 ? row : leafAt(row, state.path.slice(1))
+    return handOut(state.path.length === 1 ? row : leafAt(row, state.path.slice(1)))
   }
   const snap = n.snapshot()
   const key = state.path[0] as RowKey
   const row = snap.has(key) ? snap.get(key) : snap.get(String(key)) ?? snap.get(Number(key))
-  return state.path.length === 1 ? row : leafAt(row, state.path.slice(1))
+  return handOut(state.path.length === 1 ? row : leafAt(row, state.path.slice(1)))
 }
 
 // key coercion: array-born sources mint integer keys; property sugar always
@@ -183,18 +194,6 @@ function coerceKey(state: HandleState, name: string): RowKey {
 }
 
 const EMPTY_PATH: Path = Object.freeze([]) as unknown as Path
-
-// W9: once-per-object deep freeze (cycle-safe; WeakSet cache added BEFORE
-// recursion). Rows are immutable post-write by the path-copy law, so a
-// frozen row stays valid forever.
-const frozenSeen = new WeakSet<object>()
-function deepFreeze<T>(v: T): T {
-  if (v === null || typeof v !== 'object') return v
-  if (frozenSeen.has(v as object)) return v
-  frozenSeen.add(v as object)
-  for (const k of Object.keys(v as object)) deepFreeze((v as any)[k])
-  return Object.freeze(v)
-}
 
 // W14: the subtree-scoped record subscription. Subscribes the ROOT source
 // and projects only the deltas touching state.path, re-keyed RELATIVE to the
@@ -316,14 +315,15 @@ function makeMethod(state: HandleState, name: string, self?: unknown): (...args:
       // Safe by the path-copy law: the kernel never mutates a row in place
       // (writes mint fresh objects along the written path and only READ
       // off-path subtrees), so freezing a store-held row can never break a
-      // later write. Freeze is once-per-row (WeakSet-cached) — rows are
-      // immutable post-write, so the cache never staleness-lies. Honest
-      // consequence: those row OBJECTS stay frozen for every later reader
-      // (they were never legally mutable — the freeze turns silent
-      // corruption into a loud strict-mode throw).
+      // later write. A part already frozen is not walked again (kernel
+      // handOut). Honest consequence: those row OBJECTS stay frozen for
+      // every later reader (they were never legally mutable — the freeze
+      // turns silent corruption into a loud strict-mode throw).
+      // data 5: readAt has frozen the rows already (data-sink.3), so
+      // { freeze: true } freezes the container (and a scalar's value).
       return (opts?: { freeze?: boolean }) => {
         const v = readAt(state)
-        return opts?.freeze === true ? deepFreeze(v) : v
+        return opts?.freeze === true ? handOut(v) : v
       }
     case 'update':
       return (v: unknown) => doUpdate(state, v)
@@ -478,7 +478,7 @@ function makeMethod(state: HandleState, name: string, self?: unknown): (...args:
       return (fn: (key: RowKey, row: unknown) => void) => {
         if (state.path.length > 0) throw new Error('data: each() applies to a view, not a child path')
         if (state.node.kind === 'scalar') throw new Error('data: each() applies to collection views — read a scalar via [value]')
-        eachOut(state.node, fn) // text keys on a numbered view
+        eachOut(state.node, (k, row) => fn(k, handOut(row))) // text keys on a numbered view; each row handed out
       }
     case 'rowCount':
       // W9: live row count without a snapshot — O(1) on stores/materialized views.
@@ -772,9 +772,11 @@ export function rowOf(target: unknown, key: RowKey): unknown {
   // DataNode; of kind 'source' it is a SourceNode or a backed source, which
   // is its own domain. Two field reads tell them apart, a few ns a read
   // cheaper here than instanceof.
+  // The row is handed out, so it is frozen (data-sink.3; a row frozen
+  // before costs one check).
   if (st !== undefined && (n as DataNode<any>).kind === 'source' && (n as DataNode<any>).domain === null)
-    return plainRow(n as SourceNode<any>, key)
-  return rowOfOther(n, key, target)
+    return handOut(plainRow(n as SourceNode<any>, key))
+  return handOut(rowOfOther(n, key, target))
 }
 
 // versionOf(target, key) (seam/index.ts), on the public entry: a child
