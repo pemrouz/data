@@ -287,3 +287,32 @@ test('sink(fn): every row and prev c.diff hands out is frozen deeply, prevs of u
   assert.strictEqual(es[0].prev, wasA)
   assert.strictEqual(es[2].prev, wasC)
 })
+
+test('sink(fn): recs() freezes its rows, prevs and paths, without c.diff; a record\'s path is its own copy', () => {
+  const d: any = $({ a: { v: 1, n: { y: 1 } }, b: { v: 2, n: { y: 2 } }, c: { v: 3, n: { y: 3 } } })
+  const calls = record(d)
+  const objs: any[] = []
+  d.sink({ apply: (b: any) => objs.push(b) })
+  const wasA = d[node].get('a')
+  const wasC = d[node].get('c')
+  batch(() => {
+    d.get('a').set('n', { y: 7 }) // a field update whose leaf is an object
+    d.set('b', { v: 6, n: { y: 6 } }) // a whole-row update
+    d.get('c').remove()
+    d.set('e', { v: 9, n: { y: 9 } })
+  })
+  const rs = calls[1].c.recs() // c.diff is never read here
+  same(rs.map((r: any) => [r.t, r.k]), [['remove', 'c'], ['add', 'e'], ['update', 'a'], ['update', 'b']])
+  for (const r of rs) {
+    if ('v' in r) assert.ok(Object.isFrozen(r.v) && (r.v.n === undefined || Object.isFrozen(r.v.n)), `${r.t} ${r.k}: v frozen deeply`)
+    if ('prev' in r) assert.ok(Object.isFrozen(r.prev) && (r.prev.n === undefined || Object.isFrozen(r.prev.n)), `${r.t} ${r.k}: prev frozen deeply`)
+  }
+  assert.ok(Object.isFrozen(wasA.n) && Object.isFrozen(wasC) && Object.isFrozen(wasC.n))
+  const field = rs[2]
+  same(field.path, ['n'])
+  assert.ok(Object.isFrozen(field.path))
+  assert.throws(() => field.path.push('x'), TypeError)
+  assert.notStrictEqual(field.path, objs[0].rows[0].path, 'not the delta\'s own array')
+  same(objs[0].rows[0].path, ['n'])
+  same(calls[1].c.diff[0].path, ['n'])
+})

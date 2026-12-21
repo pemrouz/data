@@ -102,14 +102,18 @@ export class Commit<T = unknown> {
     return (this.#orderOut = Object.freeze(out))
   }
 
+  // the records are new objects (wireRecords), frozen with their rows; a
+  // record's path is a frozen copy, never the delta's own array, which the
+  // object form's sinks and c.diff are given too
   recs(): readonly WireRecord[] {
     if (this.#recs !== null) return this.#recs
     const rs = this.#batch !== null ? wireRecords(this.#batch) : (this.#firstRecs as WireRecord[])
     this.#firstRecs = null
     for (let i = 0; i < rs.length; i++) {
-      const r = rs[i] as { v?: unknown; prev?: unknown; path?: unknown }
+      const r = rs[i] as { v?: unknown; prev?: unknown; path?: readonly (string | number)[] }
       if ('v' in r) handOut(r.v)
       if ('prev' in r) handOut(r.prev)
+      if (r.path !== undefined && !Object.isFrozen(r.path)) r.path = Object.freeze(r.path.slice())
       Object.freeze(rs[i])
     }
     return (this.#recs = Object.freeze(rs))
