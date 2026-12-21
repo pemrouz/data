@@ -502,6 +502,23 @@ export class BackedSource              extends DataNode                         
     return true
   }
 
+  // data 5 (data-sink.4): the version of the row at a row number, as a
+  // sink's commit object reads it (DataNode.versionAt): one read(), as
+  // hasRow reads; undefined when the row is not there (a remove carries
+  // none: the backing keeps no row for it) or has none (NaN).
+  versionAt(num        )                     {
+    if (this.fault !== null) throw this.brokenNow()
+    if (typeof num !== 'number') return undefined
+    const r = this.rr
+    try {
+      if (!this.backing.read(num             , r)) return undefined
+    } catch (e) {
+      throw this.threw('read()', e)
+    }
+    const v = r.ver
+    return v === v ? v : undefined
+  }
+
   // The row's version, from the backing; undefined when the row is not
   // there or has none (NaN).
   versionOf(key        )                     {

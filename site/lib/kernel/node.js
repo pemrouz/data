@@ -619,6 +619,22 @@ export          class DataNode      {
     return this.snapshot().get(key)
   }
 
+  // data 5 (data-sink.4): the version of this node's row at key, read from
+  // the version column of the source the row comes from; undefined when
+  // the row has none. A sink's commit object reads it while the commit's
+  // effects run, so it is the version after the commit. A collection view
+  // keeps its first parent's keys and that parent's row at a key (a filter,
+  // map, the compare filters, between, an order, tap, values, keys, a
+  // mirror at its parent now), so it asks that parent; a view whose keys
+  // are its own (group, distinct) and a union override this. A disposed or
+  // cut-off view gives none: its rows are its last state, not the source's
+  // now. A scalar has no rows. Not called on any write or settle: data 4's
+  // paths pay nothing for it.
+  versionAt(key        )                     {
+    if (this.held || this.kind !== 'operator' || this.parents.length === 0) return undefined
+    return this.parents[0].versionAt(key)
+  }
+
   // Whether this node's rows come from parent p, as opposed to a parent
   // that only makes it run again (a filter's dependency, the hidden source
   // of a reactive argument or of between's bounds, a mirror's control): its
@@ -1151,6 +1167,38 @@ export function leafAt(v         , path      )          {
   return cur
 }
 
+// data 5 (data-sink.3): a row is frozen, deeply, the first time data hands
+// it out (to a reader, or to a sink through its commit object), and not
+// before: a write freezes nothing. Safe by the path-copy law: data never
+// changes a row in place (a write makes new objects along its path and
+// only reads the rest), so a frozen row never stops a later write, and a
+// row is never unfrozen. A part already frozen is taken as frozen deeply
+// (data freezes a part before its children, so a cycle ends there), so a
+// row handed out before costs one check. Bytes (a typed array, a DataView)
+// cannot be frozen and stay as they are; a Map's or a Set's entries are not
+// its properties and are not reached. Returns v.
+export function handOut   (v   )    {
+  if (v !== null && typeof v === 'object' && !Object.isFrozen(v)) freezeDeep(v          )
+  return v
+}
+
+function freezeDeep(o        )       {
+  if (ArrayBuffer.isView(o)) return
+  Object.freeze(o)
+  if (Array.isArray(o)) {
+    for (let i = 0; i < o.length; i++) {
+      const x = o[i]
+      if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) freezeDeep(x)
+    }
+    return
+  }
+  const ks = Object.keys(o)
+  for (let i = 0; i < ks.length; i++) {
+    const x = (o                           )[ks[i]]
+    if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) freezeDeep(x)
+  }
+}
+
 // Would pathCopy(row, path, ·) keep every container on the way to the leaf
 // as it is: the row itself and each object along path[0 .. n-2]? Only a
 // plain object or an array is copied as itself. Anything else (missing,
@@ -1329,6 +1377,16 @@ export class SourceNode    extends DataNode    {
   // reads the argument's new value inside a batch: writtenAbove counts a
   // source with a write waiting as written.
                         
+  // data 5 (data-sink.4): the versions the whole-row removes of the open
+  // batch named, by key (null: none). The column keeps no version for a
+  // removed row (no tombstone), but its remove entry carries the one its
+  // remove named: at settle these move to `removed`, read by versionAt
+  // while that commit (`removedAt`) runs, and dropped at the next settle.
+  // A remove that names no version, or an add after it, takes its key out.
+  // Null on every source that never removes with a version.
+                                              
+                                             
+                           
 
   constructor(runtime         , value                         , name = 'source') {
     super(runtime, 'source', name, [])
@@ -1337,6 +1395,9 @@ export class SourceNode    extends DataNode    {
     this.merged = null
     this.inDirty = false
     this.queued = 0
+    this.removing = null
+    this.removed = null
+    this.removedAt = 0
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
       // per-row mintKey/Map.set loop — a 231k-row ingest is O(1). Same
@@ -1439,6 +1500,16 @@ export class SourceNode    extends DataNode    {
   // even mid-batch, like every source read.
   versionOf(key        )                     {
     return this.store.verOf(key)
+  }
+
+  // data 5 (data-sink.4): the row's version after the commit in flight, as
+  // a sink's commit object reads it: the column's for a live row; for a row
+  // a whole-row remove took out in this commit, the version that remove
+  // named (undefined if it named none). Not read on any write or settle.
+  versionAt(key        )                     {
+    if (this.store.has(key)) return this.store.verOf(key)
+    const r = this.removed
+    return r !== null && this.removedAt === this.runtime.seq ? r.get(key) : undefined
   }
 
   // ── mutation entry points (the runtime write protocol) ────────────────────
@@ -1578,6 +1649,10 @@ export class SourceNode    extends DataNode    {
       return
     }
     this.applyRemove(key)
+    // the version this remove named, for its remove entry (versionAt);
+    // none named: an earlier remove's in this batch no longer holds
+    if (ver !== undefined) (this.removing ??= new Map()).set(key, ver)
+    else if (this.removing !== null) this.removing.delete(key)
     rt.written(this)
   }
 
@@ -1800,6 +1875,12 @@ export class SourceNode    extends DataNode    {
     if (merged !== null) {
       this.merged = null
       this.dropNetZero(merged)
+    }
+    // the versions this batch's removes named, read while its commit runs
+    if (this.removing !== null || this.removed !== null) {
+      this.removed = this.removing
+      this.removing = null
+      this.removedAt = seq
     }
     if (this.pending.size === 0 && this.preBatchOrder === null) return null
     // Fast path for the batch-of-one (single-row commits dominate real ticks).

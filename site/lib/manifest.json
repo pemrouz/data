@@ -1,5 +1,5 @@
 {
- "builtAt": "2026-12-08T00:10:16.932Z",
+ "builtAt": "2026-12-21T21:19:01.648Z",
  "entries": [
   "api/index.ts",
   "conformance/harness.ts",
@@ -17,6 +17,7 @@
   "conformance/replay.js",
   "conformance/schedule.test.js",
   "conformance/value-kit.js",
+  "contract/build.js",
   "contract/delta.js",
   "contract/index.js",
   "devtools/dom.js",
@@ -48,12 +49,14 @@
   "render/index.js",
   "seam/backed.js",
   "seam/backing.js",
+  "seam/commit.js",
   "seam/index.js",
   "seam/value.js"
  ],
  "preload": [
   "api/index.js",
   "compat/v2-records.js",
+  "contract/build.js",
   "contract/delta.js",
   "contract/index.js",
   "jsx/index.js",
@@ -78,6 +81,7 @@
   "render/index.js",
   "seam/backed.js",
   "seam/backing.js",
+  "seam/commit.js",
   "seam/index.js",
   "seam/value.js"
  ]
