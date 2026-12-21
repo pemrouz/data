@@ -30,12 +30,15 @@ import { installReactive } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
 import { ingest as seamIngest, versionOf as sourceVersionOf, type IngestTarget } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
+import { commitSink, type Commit } from '../seam/commit.ts'
 import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable, type Outward } from '../kernel/textkeys.ts'
 import type { RowBacking } from '../seam/backing.ts'
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
 // types/public.d.ts
 export type { RowBacking, RowRead, Teller, RowNumber } from '../seam/backing.ts'
+// data 5 (data-sink.1 to .4): what a function sink is handed
+export type { Commit, DiffEntry } from '../seam/commit.ts'
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
 
@@ -299,7 +302,9 @@ function refusedOnBacked(name: string): () => never {
   }
 }
 
-function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
+// self: the handle the method was read from (one handle a state), which a
+// function sink is handed as its value
+function makeMethod(state: HandleState, name: string, self?: unknown): (...args: any[]) => any {
   if (state.node instanceof BackedSource && WRITE_VERBS.has(name)) return refusedOnBacked(name)
   switch (name) {
     case 'get':
@@ -496,18 +501,24 @@ function makeMethod(state: HandleState, name: string): (...args: any[]) => any {
       // clause 7) and synchronous dispose via the returned handle. This is
       // the hot-path shape fero's capture/serve rides — the documented
       // replacement for the Symbol.for('data.v4.node') reach-through.
+      // data 5 (data-sink.1 to .4): sink(fn) — fn(value, c), value this
+      // handle and c one commit object per view per commit, shared by every
+      // function sink of the view (seam/commit.ts); called at attach (c.first)
+      // and per commit where init and apply are.
       return (s: {
         wantsOrder?: boolean
         origin?: symbol | null
         init?: (snapshot: Map<RowKey, unknown>, order?: readonly RowKey[]) => void
         apply: (batch: unknown) => void
-      }): SubscriptionHandle => {
+      } | ((value: unknown, c: Commit<unknown>) => void)): SubscriptionHandle => {
         const n = state.node
         if (state.path.length > 0) throw new Error('data: sink() attaches to a view, not a child path')
-        if (typeof s?.apply !== 'function') throw new Error('data: sink() takes { apply(batch), wantsOrder?, origin?, init? }')
+        if (typeof s !== 'function' && typeof s?.apply !== 'function')
+          throw new Error('data: sink() takes a function (value, c) => …, or { apply(batch), wantsOrder?, origin?, init? }')
         if (n.kind === 'scalar')
           throw new Error('data: sink() attaches to collection views — subscribe a scalar via connect(anchor, fn) records')
         n.assertUsable() // a broken backed source throws now, not at a deferred attach
+        if (typeof s === 'function') return attachSettled(n.runtime, () => connectOut(n, (e) => commitSink(n, e, self, s)))
         // attachSettled: a mid-batch sink() defers init+connect to the
         // batch's commit (clause 7 — init is the settled state, the batch's
         // own deltas are not redelivered).
@@ -616,7 +627,7 @@ const SHARED_HANDLER: ProxyHandler<Record<string | symbol, unknown>> = {
     if (reserved(prop)) {
       if (BUILTIN.has(prop)) {
         const m = (state.methods ??= Object.create(null) as Record<string, any>)
-        return (m[prop] ??= makeMethod(state, prop))
+        return (m[prop] ??= makeMethod(state, prop, _r))
       }
       const def = registry.get(prop)
       if (def) {

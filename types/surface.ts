@@ -308,6 +308,18 @@ export interface NativeSink<T = unknown> {
   apply(batch: unknown): void
 }
 
+// data 5: the commit object a function sink is handed (public.d.ts carries
+// the precise delta types; seam/commit.ts is the runtime).
+export type DiffEntry<T = unknown> = { readonly op: 'add' | 'remove' | 'update'; readonly key: RowKey; readonly row?: T; readonly prev?: T } & { readonly version: number | undefined }
+export interface Commit<T = unknown> {
+  readonly first: boolean
+  readonly origin: symbol | null
+  readonly diff: readonly DiffEntry<T>[]
+  readonly order: readonly unknown[] | undefined
+  recs(): readonly WireRecord[]
+  text(): string
+}
+
 interface ReadCore<T> {
   readonly [value]: SnapshotOf<T>
   readonly [node]: object
@@ -316,7 +328,8 @@ interface ReadCore<T> {
   connect(records: ChangeRecordV2[], opts?: SinkOpts): SubscriptionHandle
   connect(anchor: object, fn: (record: ChangeRecordV2) => void, opts?: SinkOpts): SubscriptionHandle
   connect(anchor: object, prop: string): SubscriptionHandle
-  sink(s: NativeSink): SubscriptionHandle // W2
+  sink(fn: (value: this, c: Commit<RowOf<T>>) => void): SubscriptionHandle // data 5
+  sink(s: NativeSink & { readonly call?: never }): SubscriptionHandle // W2; a function is never a NativeSink (Function's own apply)
   each(fn: (key: RowKey, row: RowOf<T>) => void): void // W9: no-copy one-pass read
   rowCount(): number // W9: live count, no snapshot
   dispose(): void

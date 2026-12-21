@@ -1167,6 +1167,38 @@ export function leafAt(v: unknown, path: Path): unknown {
   return cur
 }
 
+// data 5 (data-sink.3): a row is frozen, deeply, the first time data hands
+// it out (to a reader, or to a sink through its commit object), and not
+// before: a write freezes nothing. Safe by the path-copy law: data never
+// changes a row in place (a write makes new objects along its path and
+// only reads the rest), so a frozen row never stops a later write, and a
+// row is never unfrozen. A part already frozen is taken as frozen deeply
+// (data freezes a part before its children, so a cycle ends there), so a
+// row handed out before costs one check. Bytes (a typed array, a DataView)
+// cannot be frozen and stay as they are; a Map's or a Set's entries are not
+// its properties and are not reached. Returns v.
+export function handOut<V>(v: V): V {
+  if (v !== null && typeof v === 'object' && !Object.isFrozen(v)) freezeDeep(v as object)
+  return v
+}
+
+function freezeDeep(o: object): void {
+  if (ArrayBuffer.isView(o)) return
+  Object.freeze(o)
+  if (Array.isArray(o)) {
+    for (let i = 0; i < o.length; i++) {
+      const x = o[i]
+      if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) freezeDeep(x)
+    }
+    return
+  }
+  const ks = Object.keys(o)
+  for (let i = 0; i < ks.length; i++) {
+    const x = (o as Record<string, unknown>)[ks[i]]
+    if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) freezeDeep(x)
+  }
+}
+
 // Would pathCopy(row, path, ·) keep every container on the way to the leaf
 // as it is: the row itself and each object along path[0 .. n-2]? Only a
 // plain object or an array is copied as itself. Anything else (missing,

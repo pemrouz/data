@@ -36,7 +36,7 @@ import '../ops/quantile.ts'
 
 import { SourceNode, DataNode, attachSettled, leafAt } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
-import { outward } from '../kernel/textkeys.ts'
+import { outward, type Outward } from '../kernel/textkeys.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { currentScope } from '../kernel/scope.ts'
 import { SCHEMA_VERSION, RESERVED } from '../contract/index.ts'
@@ -650,71 +650,82 @@ export function wireSink(
   return attachSettled(node.runtime, () => {
   // a numbered view's wire comes through its translator: text keys, rows made
   const e = outward(node)
-  if (opts.initial !== false) {
-    const records: WireRecord[] = []
-    const order = e.currentOrder()
-    if (order !== null) {
-      const snap = e.snapshot()
-      for (let i = 0; i < order.length; i++) records.push({ t: 'add', k: order[i], v: snap.get(order[i]), at: i })
-    } else {
-      e.each((k, row) => records.push({ t: 'add', k, v: row }))
-    }
-    out({ keyDomain, seq: 0, records })
-  }
+  if (opts.initial !== false) out({ keyDomain, seq: 0, records: firstRecords(e) })
   return e.connect({
     wantsOrder: true,
     origin: opts.origin ?? null,
     apply(batch: CommitBatch<any>) {
-      // A WireBatch is a sequential program — applyWire replays records in
-      // array order — so emission follows the delta contract's application
-      // script (diffOrder's law): whole-row removes first (key-addressed),
-      // then survivor moves in channel order, then adds at ASCENDING final
-      // indices, then position-agnostic field/row updates. Emitting in
-      // batch.rows (first-touch) order desynced replicas on compound
-      // array-born batches: a mid-insert's final-index `at` was applied
-      // BEFORE the removes/moves that precede it positionally.
-      const records: WireRecord[] = []
-      let addOf: Map<RowKey, AddDelta<any>> | null = null
-      const updates: WireRecord[] = []
-      for (const d of batch.rows) {
-        if (d.op === 'add') {
-          ;(addOf ??= new Map()).set(d.key, d)
-        } else if (d.op === 'remove') {
-          records.push({ t: 'remove', k: d.key, prev: d.prev })
-        } else if (d.deleted === true && d.path.length > 0) {
-          updates.push({ t: 'remove', k: d.key, path: d.path, prev: leafAt(d.prev, d.path) })
-        } else if (d.path.length > 0) {
-          // Field edit: v/prev are the LEAF at path — compact on the wire,
-          // symmetric with applyWire's leaf-at-path apply.
-          updates.push({ t: 'update', k: d.key, v: leafAt(d.row, d.path), prev: leafAt(d.prev, d.path), path: d.path })
-        } else {
-          updates.push({ t: 'update', k: d.key, v: d.row, prev: d.prev, path: d.path })
-        }
-      }
-      if (batch.order) {
-        for (const od of batch.order) {
-          if (od.op === 'orderMove') records.push({ t: 'move', k: od.key, from: od.from!, to: od.index })
-        }
-        // orderInserts ride the channel at ascending final indices; emitting
-        // adds in that sequence makes sequential re-insertion land each row
-        // at its final position.
-        for (const od of batch.order) {
-          if (od.op === 'orderInsert') {
-            const d = addOf?.get(od.key)
-            if (d !== undefined) {
-              records.push({ t: 'add', k: d.key, v: d.row, at: od.index })
-              addOf!.delete(od.key)
-            }
-          }
-        }
-      }
-      // Adds with no order position (object-born, or no channel this batch).
-      if (addOf !== null) for (const d of addOf.values()) records.push({ t: 'add', k: d.key, v: d.row })
-      for (const u of updates) records.push(u)
+      const records = wireRecords(batch)
       if (records.length > 0) out({ keyDomain, seq: batch.seq, records })
     },
   })
   })
+}
+
+// A view's rows so far as wire records: one add a row, at its place for a
+// view with an order (wireSink's seq-0 batch, a commit object's first
+// recs(): seam/commit.ts).
+export function firstRecords(e: Outward<any>): WireRecord[] {
+  const records: WireRecord[] = []
+  const order = e.currentOrder()
+  if (order !== null) {
+    const snap = e.snapshot()
+    for (let i = 0; i < order.length; i++) records.push({ t: 'add', k: order[i], v: snap.get(order[i]), at: i })
+  } else {
+    e.each((k, row) => records.push({ t: 'add', k, v: row }))
+  }
+  return records
+}
+
+// One commit's batch as wire records (wireSink's, a commit object's recs()).
+// A WireBatch is a sequential program — applyWire replays records in array
+// order — so emission follows the delta contract's application script
+// (diffOrder's law): whole-row removes first (key-addressed), then survivor
+// moves in channel order, then adds at ASCENDING final indices, then
+// position-agnostic field/row updates. Emitting in batch.rows (first-touch)
+// order desynced replicas on compound array-born batches: a mid-insert's
+// final-index `at` was applied BEFORE the removes/moves that precede it
+// positionally.
+export function wireRecords(batch: CommitBatch<any>): WireRecord[] {
+  const records: WireRecord[] = []
+  let addOf: Map<RowKey, AddDelta<any>> | null = null
+  const updates: WireRecord[] = []
+  for (const d of batch.rows) {
+    if (d.op === 'add') {
+      ;(addOf ??= new Map()).set(d.key, d)
+    } else if (d.op === 'remove') {
+      records.push({ t: 'remove', k: d.key, prev: d.prev })
+    } else if (d.deleted === true && d.path.length > 0) {
+      updates.push({ t: 'remove', k: d.key, path: d.path, prev: leafAt(d.prev, d.path) })
+    } else if (d.path.length > 0) {
+      // Field edit: v/prev are the LEAF at path — compact on the wire,
+      // symmetric with applyWire's leaf-at-path apply.
+      updates.push({ t: 'update', k: d.key, v: leafAt(d.row, d.path), prev: leafAt(d.prev, d.path), path: d.path })
+    } else {
+      updates.push({ t: 'update', k: d.key, v: d.row, prev: d.prev, path: d.path })
+    }
+  }
+  if (batch.order) {
+    for (const od of batch.order) {
+      if (od.op === 'orderMove') records.push({ t: 'move', k: od.key, from: od.from!, to: od.index })
+    }
+    // orderInserts ride the channel at ascending final indices; emitting
+    // adds in that sequence makes sequential re-insertion land each row
+    // at its final position.
+    for (const od of batch.order) {
+      if (od.op === 'orderInsert') {
+        const d = addOf?.get(od.key)
+        if (d !== undefined) {
+          records.push({ t: 'add', k: d.key, v: d.row, at: od.index })
+          addOf!.delete(od.key)
+        }
+      }
+    }
+  }
+  // Adds with no order position (object-born, or no channel this batch).
+  if (addOf !== null) for (const d of addOf.values()) records.push({ t: 'add', k: d.key, v: d.row })
+  for (const u of updates) records.push(u)
+  return records
 }
 
 // ── SourceBacking: the pluggable-source boundary (plan §3.6) ─────────────────

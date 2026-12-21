@@ -121,6 +121,22 @@ export interface NativeSink<T = unknown> {
   apply(batch: CommitBatch<T>): void
 }
 
+// data 5: the commit object a function sink is handed — d.sink((value, c) =>
+// …) is called once when it attaches (c.first) and once in each commit that
+// changed the view, with the handle and ONE frozen object per view per
+// commit, shared by every function sink of that view. A diff entry is the
+// row delta and the version of its row after the commit (a remove: the
+// version the row had; undefined when the row has none).
+export type DiffEntry<T = unknown> = RowDelta<T> & { readonly version: number | undefined }
+export interface Commit<T = unknown> {
+  readonly first: boolean
+  readonly origin: OriginToken | null // null on the first call
+  readonly diff: readonly DiffEntry<T>[]
+  readonly order: readonly OrderDelta[] | undefined // undefined when nothing moved
+  recs(): readonly WireRecord[] // made once, the same array for every sink
+  text(): string // JSON.stringify(recs()), made once
+}
+
 export interface SubscriptionHandle {
   dispose(): void
 }
@@ -363,7 +379,10 @@ interface ReadCore<T> {
   connect(records: ChangeRecordV2[], opts?: SinkOpts): SubscriptionHandle
   connect(anchor: object, fn: (record: ChangeRecordV2) => void, opts?: SinkOpts): SubscriptionHandle
   connect(anchor: object, prop: string): SubscriptionHandle
-  sink(s: NativeSink): SubscriptionHandle
+  sink(fn: (value: this, c: Commit<RowOf<T>>) => void): SubscriptionHandle // data 5
+  // a function is never taken as a NativeSink (Function's own apply would
+  // let any function pass for one, past the function form's checks)
+  sink(s: NativeSink & { readonly call?: never }): SubscriptionHandle
   each(fn: (key: RowKey, row: RowOf<T>) => void): void // W9: no-copy one-pass read
   rowCount(): number // W9: live count, no snapshot
   snapshot(opts?: { freeze?: boolean }): unknown // W9 freeze: deep-frozen rows — safe hand-out, no clone

@@ -24,6 +24,7 @@ import type {
   AsyncSourceHandle, ContractManifest,
   IngestReport, IngestReject, HotLane, MountHandle,
   RowBacking, RowRead, RowNumber, Teller, BackedOpts, SourceOpts,
+  Commit, DiffEntry, OrderDelta,
 } from 'data'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -258,6 +259,48 @@ rowOf(fixed, 'z')
 rowOf(north, true)
 // @ts-expect-error — a scalar has no rows (the runtime throws too)
 rowOf(d.sum('val'), 'a')
+// data 5: sink((value, c) => …) — the handle and one commit object a commit.
+const fnSink: SubscriptionHandle = north.sink((v, c: Commit<Row>) => {
+  const same: ReadonlyData<Rows> = v // expect: value is the handle the sink was called on
+  const isFirst: boolean = c.first
+  const from: symbol | null = c.origin // expect: null on the first call
+  for (const e of c.diff) {
+    const ev: number | undefined = e.version // expect: each entry carries its row's version
+    const ek: RowKey = e.key
+    if (e.op === 'add') { const r: Row = e.row; void r }
+    if (e.op === 'remove') { const p: Row = e.prev; void p }
+    if (e.op === 'update') { const r: Row = e.row; const path: readonly (string | number)[] = e.path; void r; void path }
+    void ev; void ek
+  }
+  const ord: readonly OrderDelta[] | undefined = c.order
+  const recs: readonly WireRecord[] = c.recs() // expect: the native wire records
+  const txt: string = c.text() // expect: their JSON text
+  void same; void isFirst; void from; void ord; void recs; void txt
+})
+d.az('val').sink((v, c) => void [v.rowCount(), c.order?.length]) // expect: an ordered view's sink
+const entry: DiffEntry<Row> = { op: 'add', key: 'a', row: rows.a, version: 3 } // expect: an entry is a delta and its version
+north.sink((v, c) => {
+  // @ts-expect-error — a version is a number or undefined, never text
+  const verText: string = c.diff[0].version
+  // @ts-expect-error — the diff is read-only: no push
+  c.diff.push(entry)
+  // @ts-expect-error — the commit object is read-only
+  c.first = true
+  // @ts-expect-error — a diff row is the view's row type, never any
+  if (c.diff[0].op === 'add') { const n: number = c.diff[0].row; void n }
+  // @ts-expect-error — recs is a method: it makes the records on the first ask
+  const notCalled: readonly WireRecord[] = c.recs
+  void v; void verText; void notCalled
+})
+// @ts-expect-error — the function form takes (value, c): no third argument
+north.sink((v: unknown, c: Commit<Row>, extra: number) => void [v, c, extra])
+// @ts-expect-error — c's rows are the view's row type (Row), not number
+north.sink((v: unknown, c: Commit<number>) => void [v, c])
+// @ts-expect-error — a sink is a function or a NativeSink, never a number
+north.sink(42)
+// @ts-expect-error — a scalar has no sink (the runtime throws too)
+d.sum('val').sink((v: unknown, c: Commit<number>) => void [v, c])
+void fnSink
 // @ts-expect-error — a child handle is a path, not a view (the runtime throws too)
 rowOf(d.a, 'val')
 // @ts-expect-error — the target is a handle or a node
@@ -288,6 +331,7 @@ const bkDeep: number = bk.get('a').nested.deep[value] // expect: get(k) and deep
 const bkNorth: Rows = bk.filter((r) => r.region === 'north')[value] // expect: operators over a backed handle
 const bkTotal: number = bk.sum('val')[value] // expect: aggregates key-check against R
 bk.sink({ apply: () => {} }) // expect: sinks attach to a backed handle
+bk.sink((v, c) => void [v, c.diff[0]?.version]) // expect: a function sink on a backed handle
 bk.each((k: RowKey, r: Row) => void [k, r]) // expect: each() visits rows
 const bkCount: number = bk.rowCount()
 const bkVer: number | undefined = versionOf(bk, 'a') // expect: versionOf reads the backing's version
