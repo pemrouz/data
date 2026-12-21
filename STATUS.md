@@ -138,9 +138,10 @@ All timed on one 4-core machine, Node 22.23, with no other heavy job running
   `remove`) take no version yet; a handle write that changes a row clears
   its version. D2 (the handle becomes the lens) is where `get({ version:
   true })` and versioned handle writes belong.
-- Diff entries do not carry the version yet (data-sink.4, later). Since a
-  whole-row remove keeps no tombstone, a remove's version is not kept in
-  data at all.
+- Diff entries carry the version since fero's slice 4, part 1
+  (`data-sink.4`, below). A whole-row remove still keeps no tombstone in
+  the column: the version it named is kept only until its commit ends,
+  for its remove entry.
 - A guard that reads a row and its version makes two probes (`get`, then
   `versionOf`). A read of both in one probe is owed if the guard's cost
   matters (E-62, reasoned).
@@ -2829,10 +2830,14 @@ clause changed: `SCHEDULE_VERSION` stays 6.
   remove's entry carries it. conformance/versions.test.ts: 12 seeds of 60
   steps over 16 view kinds and a backed source, against a model; three
   plants turn it red (no remove version, a union asking its first operand,
-  a held view not checked).
+  a held view not checked). *(Changed at the review, below: a union's
+  remove asks the operand whose row it was before the commit, a mirror's
+  move asks the view it left, and a remove's version is dropped when its
+  commit ends, where it was dropped at its source's next settle.)*
 - **`sink((value, c) => …)` and the commit object** (`data-sink.1` and
   `.2`, 095c8c7). seam/commit.ts. One frozen `Commit` per view per commit,
-  kept by the view's batch object in a WeakMap, so every function sink of
+  kept by the view's batch object in a WeakMap (one slot since the
+  review, below), so every function sink of
   the view gets the same object, `c.recs()` and `c.text()` made once for
   all of them (wireSink's record making, moved unchanged into
   `wireRecords`). Called where the object form's `init` and `apply` are,
@@ -2845,7 +2850,8 @@ clause changed: `SCHEDULE_VERSION` stays 6.
   records or text, and no freeze.
 - **The freeze on hand-out** (`data-sink.3`, 095c8c7 for the commit
   object, 54d6f2f for reads). kernel `handOut`: deep, parent first, a
-  part already frozen not walked, bytes left as they are. Every read that
+  part already frozen not walked, bytes left as they are *(changed at the
+  review, below: children first, and plain data only)*. Every read that
   gives rows to the app freezes them: `[value]` of a view (its rows; the
   container is new each read and stays the reader's own) and of a child,
   `rowOf`, `each`, `snapshot()`, the iterator, `first()`/`last()`,
@@ -2883,8 +2889,11 @@ clause changed: `SCHEDULE_VERSION` stays 6.
 form's `init` and `apply` (the batch by reference, as in data 4),
 `wireSink`'s records, `connect`'s records with `clone: false`, `tap`'s
 records, the DOM's row functions, and the rows an operator's function is
-given. The shipped types still type a row as mutable; a read-only row
-type is a public change.
+given. These hand a row out unfrozen only if no read froze it before: a
+row stays frozen once any read or `c.diff` has handed it out, so all of
+them, an operator's function among them, then get it frozen (the
+review's item 12, below). The shipped types still type a row as mutable;
+a read-only row type is a public change.
 
 **Numbers** (Node 22.23, the 4-core box, under its perf lock; recorded,
 not judged; one process a shape, best of 15 rounds):
@@ -2913,7 +2922,8 @@ not judged; one process a shape, best of 15 rounds):
 - The version of a remove is kept on the source until its commit's
   effects have run, not in the column (no tombstone).
 - `union` asks the operand that holds the row, then the first operand
-  that gives a version.
+  that gives a version. *(Wrong, fixed at the review: a row gone from
+  the union asks the operand whose row it was before the commit.)*
 - A function is refused as a `NativeSink` in the shipped types through
   `{ readonly call?: never }` on that overload.
 - `c.order` and each order entry are frozen copies, made at the first
@@ -2922,6 +2932,158 @@ not judged; one process a shape, best of 15 rounds):
 - `BUILD_ID` reads the cone from the stripped text (as build.mjs does), so
   a type-only import does not enter it; the holder is generated and
   committed.
+
+### The review of fero's slice 4, part 1, fixed
+
+A review of part 1 (`origin/data-5..df76ab0`) found 13 points, fixed on
+2026-12-21, each fix with a test that fails on the code before it
+(checked by planting the old code back). No SCHEDULE clause changed:
+`SCHEDULE_VERSION` stays 6.
+
+- **1. A union's remove carried another operand's version** (a7eb07e).
+  An operand answers `versionAt` for any key its source holds, even one
+  outside its view, and the union took the first operand that gave one.
+  The union now keeps, at settle, the operand whose row each removed key
+  was before the commit, and asks it. The seeded oracle made the same
+  mistake and now keeps each operand's keys before the step.
+- **2. A mirror's move asked the new view** (c1a7441). `set()` points the
+  mirror at the new view before the move's commit, so its removes read
+  the new source's version (99 where the row's own was 5), or none. The
+  mirror now keeps the view it left for the move's commit. The oracle's
+  second view held every row of its source, so it could not see this;
+  it is a filter now.
+- **3. The freeze walked into everything, parent first** (b22779f). A row
+  holding a data handle threw on every read; a throw part-way left a row
+  frozen above and mutable below for good; a class instance, a Date, a
+  Map or a Set in a row was frozen in place. Now children are frozen
+  before their parent, a cycle ends the walk, and only plain data is
+  walked: arrays and objects whose prototype is `Object.prototype` or
+  null, not a handle. Anything else is an opaque leaf (for the owner,
+  below).
+- **4. Seven mistakes the tests did not catch**, each planted and now red:
+  `text()` made at every ask and a prev of an update or a remove not
+  frozen (828a66f); recs()'s v or prev not frozen (9ced69e); no freeze in
+  the numbered branches of `[value]` and a child read (ba2d044); the set
+  operators' held check, and group or distinct answering their parent's
+  version (b47a917); and a `cone()` that drops `render/`, whose files the
+  id then did not cover (35bb4f1: the cone must be exactly the modules
+  Node loads for the main entry, 30 files today).
+- **5. CLAUDE.md out of date**: the pack:check row (46 files, 39 modules),
+  the layout rows (seam/commit.ts, contract/build.ts and build-id.mjs,
+  the new tests) and a command row for `node contract/build-id.mjs`; and
+  line 141 above. This commit.
+- **6. The remove's version in the docs** (b22bd4c): README and the
+  shipped types said "the version the row had"; the runtime gives the
+  version the remove named (none if it named none), and a row that left
+  a view but stays in its source the source's. Item 2 above was right.
+- **7. A remove's version outlived its commit** (9686c30): kept until its
+  source's next settle (200,000 removes, then 100 commits elsewhere: all
+  200,000 still held, 21.8 MB of heap against 9.6). The runtime's new
+  `endsWithCommit(n)` tells a node `commitEnded()` when the commit ends,
+  after its effects or as it unwinds; the source, the union (item 1) and
+  the mirror (item 2) drop what they kept there.
+- **8. recs()'s path was the delta's own array** (9ced69e): changing it
+  changed the object sinks' batch and c.diff's path. It is a frozen copy.
+- **9. `c.text()` reshaped bytes silently** (7f9ca0d): a `Uint8Array`
+  came out as `{"0":1,"1":2}`, which clause 11 forbids a codec. The safe
+  default: `text()` throws on bytes (a typed array, a DataView, an
+  ArrayBuffer, a Node Buffer), naming the type, and the docs say what it
+  loses as JSON does (NaN and the infinities become null, an undefined
+  field is left out, a Date becomes text, a Map or a Set `{}`). For the
+  owner, below.
+- **10. Costs not recorded** (numbers below; 5960601). Tried under the
+  perf lock: a one-slot cache of the last batch and its commit object in
+  place of a WeakMap entry a commit, kept (it took 240 to 580 ns off a
+  function sink's commit); `handOut`'s check split from its walk so it
+  inlines, not kept (no change: the cost is `Object.isFrozen` itself, 18
+  ns in a micro-bench against a 2.3 ns field read). `Reflect.isExtensible`
+  is 9 ns, but it would take a sealed row as frozen and hand it out
+  mutable; a WeakSet of rows handed out is 35 ns at 10^5 rows. A per-row
+  flag needs a bit in the store cleared on every write path, or a write
+  count per source; not done (the owner's, as the builder said).
+- **11 and 12. Owner points** written below. Item 12: the freeze changes
+  what existing callers see. After `d[value]`, `d.map(r => { r.seen =
+  true; … })` throws ("Cannot add property seen"), where data 4 and data 5
+  before part 1 let it; the "Not frozen" list above now says a row read
+  before reaches an operator's function frozen. README says so.
+- **13. Small points.** The snapshot() comments in the shipped types
+  (b22bd4c). `BUILD_ID` hashes each file's path, its LENGTH and its text;
+  the plan (item 5 of "decided before the code") named only path and
+  text: the length keeps two files from running together into one text,
+  and is said in contract/build-id.mjs and CLAUDE.md. "Then: D3 and D4"
+  in Next now says what part 1 built of D4. The part 1 log entry now says
+  the site's honesty audit was not run. For fero's pin move (not done
+  here): fero's `tools/data.mjs --check` does not compare the built
+  `dist/`'s `BUILD_ID` with the checkout's.
+
+**Numbers** (Node 22.23, the 4-core box, under its perf lock; recorded,
+not judged; at 5960601 against `origin/data-5` (base), three runs each,
+turn about, best of 25 rounds):
+
+- **Finding: `each()` costs about 25 ns a row more**: 10^5 warm rows,
+  base 32.6 to 63.8 ns a row (two runs 32.6, one 63.8), here 57.9 to 70.5;
+  the review measured 39.3/31.9/37.7 against 77.5/62.1/68.1. The cost is
+  the `Object.isFrozen` check of each row (above).
+- **`[value]`**: base 292.9 to 305.7 ns a row, here 310.5 to 325.3.
+- **`rowOf`** at 10^3 keys: base 54.6 to 55.7 ns a read, here 67.3 to
+  70.6 (+12 to +16 ns, the check again).
+- **Finding: a function sink costs about 0.3 µs a commit over an object
+  sink**, against 63 to 122 ns for a bare sink in fero's ledger evidence
+  for `data-sink.1` (E-55 claim 10). One row written on a 10^3-row
+  source, through a filter, ns a commit, best of 41 rounds: no sink 691
+  (base) and 705 (here); one object sink 771 and 770; one function sink
+  1,084 to 1,294 (1,528 to 1,746 before the one-slot cache, in the same
+  processes); reading `c.diff` 1,522; reading `c.text()` 2,207; eight
+  function sinks 1,269 to 1,915.
+- **`c.text()`'s bytes check** (a JSON replacer) costs about twice
+  `JSON.stringify` alone: 1 record 411 to 492 ns plain, 815 to 1,003
+  with the check; 100 records 1.3 to 2.7 times. A walk before
+  `JSON.stringify` costs the same. Made once a commit for every sink.
+- The five perf gates pass, no ceiling moved (at 5960601: M1 bare 0.889
+  µs, chain/bare 1.426; M2 brush 0.301 ms on a slow run, and 0.181 to
+  0.202 here against 0.175 to 0.209 at df76ab0, three runs each, turn
+  about; M3 frame-16 0.365 to 0.496 µs/rec here against 0.406 to 0.448,
+  with versions 0.480 to 0.528 against 0.499 to 0.563; B3 33-sink 1.954;
+  m5 as before) *(measured)*.
+
+**Open for the owner** (each kept as built until the owner decides):
+
+- **Which values are opaque leaves of the freeze** (item 3): today plain
+  data is walked and frozen; bytes, class instances, a Date, a Map, a
+  Set, a function and data handles are handed out as they are, so a
+  sink that shares one may change it under another reader.
+- **Whether clause 11 should state the freeze** (item 12): "by-ref
+  surfaces share IMMUTABLE references" holds by force now, and a row
+  stays frozen for every later reader. A clause change rides
+  `data-contract.2`'s one bump; no bump now.
+- **What `c.text()` is** (item 9): today it refuses bytes and loses what
+  JSON loses. Either it refuses more (NaN, a Date, a Map), or it is named
+  a display form only, or it becomes a codec that keeps these.
+- **The public names part 1 chose** (item 11): the types `Commit` and
+  `DiffEntry`; `c.first`, `c.origin`, `c.order` and the argument order
+  `(value, c)`; the function form on `sink` and not on `tap` (fero's LENS
+  1.6 sketches `c.changes` and `c.now`); LENS D4's "`tapHasParam` goes",
+  left as it is; the function form has no declared origin, so data
+  cannot drop a sink's own echoes for it as clause 6 does for the object
+  form (the sink reads `c.origin` itself); `BUILD_ID`, its name and its
+  form `sha256:` and 64 hex digits (it will ride fero's fold-version
+  record); and whether the object form goes at 5.0.0 (item 1 above).
+- **The read costs** (item 10): the freeze's check on every read, and the
+  function sink's cost over the ledger's 63 to 122 ns; a per-slot bit in
+  the store, or a write count per source, would make the check cheaper.
+
+**Decided by the builder** (the fixer):
+
+- `Runtime.endsWithCommit(n)` / `commitEnded()`: one hook for what a node
+  keeps for its commit's effects only.
+- A union keeps its removed keys' operand in a map made at its first
+  remove of a commit; a mirror keeps the first view it left in a commit's
+  moves.
+- A handle in a row is told apart by its node key, read only on an
+  object with a null prototype.
+- The one-slot cache keeps the last commit object until the next is
+  made.
+- Tests: 773, up 13 from 760 *(counted)*.
 
 ### Next
 
@@ -3044,7 +3206,10 @@ which fero copies or keeps out until its shape rule.
 - **Snapshots left data** (fero retired data-snapshot.1): on a server the
   rows, and so their snapshot, are the kernel's (fero's row-store.5).
 - Then, in fero's TRANSFORMS 9.1 order: D3 and D4, then the merge contract
-  with its SCHEDULE bump, and the rest.
+  with its SCHEDULE bump, and the rest. D4 (one sink shape, `(value, c)`)
+  is built in part by fero's slice 4, part 1: `sink(fn)` beside the object
+  form and `tap`, which both stay, `tapHasParam` with them (for the owner,
+  below). D3 (two-level stores) is part 2's two-level sources.
 - fero's slice 4, part 2 (above, "part 1"): the lens, path
   subscriptions, two-level sources, views owned by their handle, and the
   schedule version's merge (`data-contract.2`). fero's pin moves after.
@@ -3629,4 +3794,17 @@ million rows read at fero's batch line or over it.
   in data 4. No clause changed (`SCHEDULE_VERSION` 6). Suite 760/760, the
   four type programs clean, the five perf gates green, the build and its
   smoke ok, the tarball 46 files. fero's client tests, in a copy linked
-  to this build, 469/469.
+  to this build, 469/469. The site's honesty audit was not run (it needs
+  Playwright, which this machine does not have); `site/lib` and
+  `site/gen` were made again from the sources.
+- 2026-12-21 — THE REVIEW OF FERO'S SLICE 4, PART 1, FIXED (see "data 5"
+  above): a union's remove and a mirror's move take their version from
+  the view the row was in; a remove's version is dropped when its commit
+  ends (`Runtime.endsWithCommit`); the freeze walks plain data only,
+  children first; recs()'s paths are frozen copies; `c.text()` refuses
+  bytes; one slot in place of a WeakMap for the commit object; seven
+  tests that now catch planted mistakes; docs and owner points. No
+  clause changed (`SCHEDULE_VERSION` 6). Suite 773/773, the four type
+  programs clean, the five perf gates green, the build and its smoke ok,
+  the tarball 46 files. The site's honesty audit was not run (no
+  Playwright here); `site/lib` and `site/gen` were made again.
