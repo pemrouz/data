@@ -138,6 +138,23 @@ export class Runtime {
   // against the unchanged state instead (≡ an outside-batch attach).
           attaches                        = null
 
+  // data 5 (data-sink.4): what a node keeps only for its commit's effects (a
+  // remove's version, the operand a union's removed row came from, the view
+  // a mirror left), dropped when that commit ends: after its effects, or as
+  // it unwinds. A node asks once a commit (endsWithCommit); null: none asked.
+          ending                                   = null
+
+  endsWithCommit(n                         )       {
+    ;(this.ending ??= []).push(n)
+  }
+
+          endCommit()       {
+    const e = this.ending
+    if (e === null) return
+    this.ending = null
+    for (let i = 0; i < e.length; i++) e[i].commitEnded()
+  }
+
   attachWhenSettled(run            )       {
     if (this.batchDepth === 0) {
       run()
@@ -634,6 +651,7 @@ export class Runtime {
     this._emitN.length = 0
     this._emitB.length = 0
     this._fx.length = 0
+    this.endCommit()
   }
 
           commitOnce(errors           )       {
@@ -839,6 +857,7 @@ export class Runtime {
         }
       }
     }
+    this.endCommit()
     this.committing = false
     this.broke = null
   }

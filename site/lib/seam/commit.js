@@ -7,8 +7,8 @@
 // 4, 6 and 7). Both arguments are by reference: value is the handle the
 // sink was called on, and c is ONE object per view per commit, frozen, the
 // same for every function sink of that view in that commit (made the first
-// time one is called, kept by the view's batch object, weakly, so nothing
-// holds it past its commit unless a sink does).
+// time one is called, and kept in one slot with its batch until the next
+// one is made: commitOf).
 //
 // - c.diff: one entry per changed row, the row delta with delta.ts's fields
 //   and `version`, the version of its row after the commit
@@ -25,6 +25,7 @@
 //   seq-0 batch's: one add a row, `at` its place in an order), and their
 //   JSON text, each made at the first ask and the same for every later ask.
 //   No record carries a version: it rides beside, in c.diff, as the lane's.
+//   The text loses what JSON loses and refuses bytes (text() below).
 //
 // A numbered view's sink is given its translator's batch (text keys, rows
 // made), so a version is read by the row number its text key has now; a
@@ -102,22 +103,40 @@ export class Commit              {
     return (this.#orderOut = Object.freeze(out))
   }
 
+  // the records are new objects (wireRecords), frozen with their rows; a
+  // record's path is a frozen copy, never the delta's own array, which the
+  // object form's sinks and c.diff are given too
   recs()                        {
     if (this.#recs !== null) return this.#recs
     const rs = this.#batch !== null ? wireRecords(this.#batch) : (this.#firstRecs                )
     this.#firstRecs = null
     for (let i = 0; i < rs.length; i++) {
-      const r = rs[i]                                                   
+      const r = rs[i]                                                                        
       if ('v' in r) handOut(r.v)
       if ('prev' in r) handOut(r.prev)
+      if (r.path !== undefined && !Object.isFrozen(r.path)) r.path = Object.freeze(r.path.slice())
       Object.freeze(rs[i])
     }
     return (this.#recs = Object.freeze(rs))
   }
 
+  // JSON.stringify(recs()), made once. It loses what JSON loses (NaN and
+  // the infinities become null, a field holding undefined is left out, a
+  // Date becomes its ISO text, a Map or a Set becomes {}), but it refuses
+  // bytes loudly, as SCHEDULE clause 11 asks of a codec, rather than
+  // write a typed array as an object of its numbers.
   text()         {
-    return (this.#text ??= JSON.stringify(this.recs()))
+    return (this.#text ??= JSON.stringify(this.recs(), noBytes))
   }
+}
+
+function noBytes(               k        , v         )          {
+  const raw = (this                           )[k] // before its toJSON (a Buffer's)
+  if (raw !== null && typeof raw === 'object' && (ArrayBuffer.isView(raw) || raw instanceof ArrayBuffer))
+    throw new TypeError(
+      `data: c.text() cannot write bytes (a ${raw.constructor.name}) as JSON text, which would make them an object of numbers — encode c.recs() with a codec that keeps bytes (SCHEDULE clause 11)`,
+    )
+  return v
 }
 
 function entry   (d             , version                    )               {
@@ -152,19 +171,22 @@ function versionsOf(n               , keys                   )                  
 }
 
 // One commit object per batch object a view's sinks are given: the view's
-// own batch (or a numbered view's translated one). A tap gives its parent's
-// batch object on: its rows, order and versions are the parent's too.
-const made = new WeakMap                               ()
+// own batch (or a numbered view's translated one). The effect phase runs
+// all of a view's sinks one after another with one batch object, so the
+// last one made is kept in one slot, with its batch: every function sink
+// of the view after the first finds it there. (A tap gives its parent's
+// batch object on, and gets its own object unless its sinks run next.)
+let lastBatch                          = null
+let lastMade                     = null
 
 function commitOf   (n             , batch                )            {
-  let c = made.get(batch)                         
-  if (c === undefined) {
-    const rows = batch.rows
-    const keys           = new Array(rows.length)
-    for (let i = 0; i < rows.length; i++) keys[i] = rows[i].key
-    c = new Commit   (false, batch.origin, rows, batch.order, versionsOf(n, keys), batch, null)
-    made.set(batch, c)
-  }
+  if (batch === lastBatch) return lastMade             
+  const rows = batch.rows
+  const keys           = new Array(rows.length)
+  for (let i = 0; i < rows.length; i++) keys[i] = rows[i].key
+  const c = new Commit   (false, batch.origin, rows, batch.order, versionsOf(n, keys), batch, null)
+  lastBatch = batch
+  lastMade = c
   return c
 }
 

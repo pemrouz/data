@@ -1077,11 +1077,21 @@ export class MirrorNode    extends DataNode    {
                                 
                                   // hidden repoint-generation input (between-bounds pattern)
                      
+  // data 5 (data-sink.4): the view this mirror pointed at before the moves
+  // of the commit to come (`from`, null: no move waits), and, while the
+  // move's commit runs, the view it left (`left`), whose rows the move's
+  // removes are: their versions are read there (versionAt), not from the
+  // new parent, whose source may hold the same key outside its view.
+  // `left` is dropped when that commit ends (Runtime.endsWithCommit).
+                                  
+                                  
 
   constructor(runtime         , parent             , ctl                    ) {
     super(runtime, 'operator', 'mirror', [parent, ctl])
     this.ctl = ctl
     this.gen = 0
+    this.from = null
+    this.left = null
     this.view = parent.snapshot()
     const o = parent.currentOrder()
     this.order = o === null ? null : o.slice()
@@ -1123,6 +1133,21 @@ export class MirrorNode    extends DataNode    {
 
   keepsOrderOf(p               )          {
     return this.parents[0] === p
+  }
+
+  // data 5 (data-sink.4): a row it holds is its parent's, at its version
+  // there; in a move's commit, a row the move took out is the view's it
+  // left (DataNode.versionAt asks the parent, the new one by then).
+  versionAt(key        )                     {
+    if (this.held) return undefined
+    const l = this.left
+    if (l !== null && !this.view.has(key)) return l.versionAt(key)
+    return this.parents[0].versionAt(key)
+  }
+
+  // the move's commit has ended (Runtime.endCommit)
+  commitEnded()       {
+    this.left = null
   }
 
   // a dispose above it does not cut it off (DataNode.cutBelow): it reads its
@@ -1199,6 +1224,10 @@ export class MirrorNode    extends DataNode    {
     }
     const i = cur.children.indexOf(this)
     if (i >= 0) cur.children.splice(i, 1)
+    // the view its rows are, until the move's commit: the first of the
+    // moves that commit takes (a second move in one batch starts from a
+    // view it never held rows of)
+    if (this.from === null) this.from = cur
     ;(this.parents                   )[0] = nextNode
     nextNode.children.push(this)
     // data 5: a backed source's listeners are its children (BACKING.md
@@ -1221,6 +1250,8 @@ export class MirrorNode    extends DataNode    {
   dispose()       {
     super.dispose()
     this.ctl.dispose()
+    this.from = null
+    this.left = null
   }
 
   // Made inside the batch (DataNode.rebirth): a parent that holds no rows
@@ -1229,6 +1260,7 @@ export class MirrorNode    extends DataNode    {
   // does not settle: it turns here, with the mirrors whose order is its own.
   rebirth(seq        , origin             )          {
     if (super.rebirth(seq, origin)) return true
+    this.from = null // not settled in this commit: no move of it waits
     const po = this.parents[0].currentOrder()
     if ((this.order === null) !== (po === null)) {
       this.order = po === null ? null : po.slice()
@@ -1251,6 +1283,7 @@ export class MirrorNode    extends DataNode    {
       }
     }
     if (repoint) return this.settleRepoint(seq, origin)
+    this.from = null // (none waits when no move is in this commit)
     if (dataBatch === null) return null
 
     // Identity forwarding: maintain the local copy, re-emit the parent's rows
@@ -1288,6 +1321,12 @@ export class MirrorNode    extends DataNode    {
   // A data batch from the new parent in the same commit is subsumed: the
   // parent has already settled (lower height), so its snapshot is current.
           settleRepoint(seq        , origin             )                        {
+    // the view it left, for its removes' versions while this commit runs
+    if (this.from !== null) {
+      if (this.left === null) this.runtime.endsWithCommit(this)
+      this.left = this.from
+      this.from = null
+    }
     const next = this.parents[0].snapshot()                  
     const rows                = []
     for (const [k, v] of this.view) {
