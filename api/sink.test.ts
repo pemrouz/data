@@ -316,3 +316,15 @@ test('sink(fn): recs() freezes its rows, prevs and paths, without c.diff; a reco
   same(objs[0].rows[0].path, ['n'])
   same(calls[1].c.diff[0].path, ['n'])
 })
+
+test('sink(fn): text() refuses bytes loudly rather than reshape them; NaN becomes null, as in JSON', () => {
+  const d: any = $({} as Record<string, unknown>)
+  const calls = record(d)
+  d.set('a', { b: new Uint8Array([1, 2]), n: NaN })
+  assert.throws(() => calls[1].c.text(), /c\.text\(\) cannot write bytes \(a Uint8Array\)/)
+  assert.ok(calls[1].c.recs()[0].v.b instanceof Uint8Array) // the records keep them
+  d.set('k', { n: NaN, i: Infinity, u: undefined })
+  same(calls[2].c.text(), '[{"t":"add","k":"k","v":{"n":null,"i":null}}]')
+  d.set('z', { buf: new DataView(new ArrayBuffer(2)) })
+  assert.throws(() => calls[3].c.text(), /a DataView/)
+})

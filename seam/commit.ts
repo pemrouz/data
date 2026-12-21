@@ -25,6 +25,7 @@
 //   seq-0 batch's: one add a row, `at` its place in an order), and their
 //   JSON text, each made at the first ask and the same for every later ask.
 //   No record carries a version: it rides beside, in c.diff, as the lane's.
+//   The text loses what JSON loses and refuses bytes (text() below).
 //
 // A numbered view's sink is given its translator's batch (text keys, rows
 // made), so a version is read by the row number its text key has now; a
@@ -119,9 +120,23 @@ export class Commit<T = unknown> {
     return (this.#recs = Object.freeze(rs))
   }
 
+  // JSON.stringify(recs()), made once. It loses what JSON loses (NaN and
+  // the infinities become null, a field holding undefined is left out, a
+  // Date becomes its ISO text, a Map or a Set becomes {}), but it refuses
+  // bytes loudly, as SCHEDULE clause 11 asks of a codec, rather than
+  // write a typed array as an object of its numbers.
   text(): string {
-    return (this.#text ??= JSON.stringify(this.recs()))
+    return (this.#text ??= JSON.stringify(this.recs(), noBytes))
   }
+}
+
+function noBytes(this: unknown, k: string, v: unknown): unknown {
+  const raw = (this as Record<string, unknown>)[k] // before its toJSON (a Buffer's)
+  if (raw !== null && typeof raw === 'object' && (ArrayBuffer.isView(raw) || raw instanceof ArrayBuffer))
+    throw new TypeError(
+      `data: c.text() cannot write bytes (a ${raw.constructor.name}) as JSON text, which would make them an object of numbers — encode c.recs() with a codec that keeps bytes (SCHEDULE clause 11)`,
+    )
+  return v
 }
 
 function entry<T>(d: RowDelta<T>, version: number | undefined): DiffEntry<T> {
