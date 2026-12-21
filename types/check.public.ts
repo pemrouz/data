@@ -12,7 +12,7 @@ import {
   render, el, text, list, bind, component, boundary, onCleanup,
   HTML, SVG, normChildren,
   h, Fragment, For, ErrorBoundary, jsx, jsxs, jsxDEV,
-  fromAsync, exportContract, InMemoryBacking,
+  fromAsync, exportContract, InMemoryBacking, BUILD_ID,
   ingest, lane, HOT, mount, versionOf, backed, rowOf,
   DataNode, Runtime, handleFor, materialize, domLinks, liveLists,
 } from 'data'
@@ -259,6 +259,12 @@ rowOf(fixed, 'z')
 rowOf(north, true)
 // @ts-expect-error — a scalar has no rows (the runtime throws too)
 rowOf(d.sum('val'), 'a')
+// data 5: the build id is text
+const buildId: string = BUILD_ID
+// @ts-expect-error — the build id is a constant: no assignment
+BUILD_ID = 'sha256:0'
+// @ts-expect-error — the build id is text, not a number
+const buildNum: number = BUILD_ID
 // data 5: sink((value, c) => …) — the handle and one commit object a commit.
 const fnSink: SubscriptionHandle = north.sink((v, c: Commit<Row>) => {
   const same: ReadonlyData<Rows> = v // expect: value is the handle the sink was called on
@@ -300,7 +306,7 @@ north.sink((v: unknown, c: Commit<number>) => void [v, c])
 north.sink(42)
 // @ts-expect-error — a scalar has no sink (the runtime throws too)
 d.sum('val').sink((v: unknown, c: Commit<number>) => void [v, c])
-void fnSink
+void fnSink; void buildId; void buildNum
 // @ts-expect-error — a child handle is a path, not a view (the runtime throws too)
 rowOf(d.a, 'val')
 // @ts-expect-error — the target is a handle or a node

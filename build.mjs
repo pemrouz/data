@@ -19,6 +19,8 @@
 // source on a runtime of its own over a small backing written in the smoke (a take told as
 // read-again items, one told as notices, reads by key, versionOf, text keys in their order,
 // listening on and off, writes refused), and $(value, { runtime, name }) with the lane's versions.
+// Before all of it, the build id (data 5): contract/build.ts must hold the id the sources give
+// (contract/build-id.mjs), or the build stops; the smoke checks the built entry exports it.
 //
 // Run: node build.mjs      (npm run build; prepublishOnly runs it before the test + type gates)
 
@@ -27,6 +29,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync
 import { dirname, resolve, relative, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { buildId, heldId, HOLDER } from './contract/build-id.mjs'
 
 const repo = dirname(fileURLToPath(import.meta.url))
 const out = join(repo, 'dist')
@@ -38,6 +41,10 @@ const ENTRIES = [...new Set(Object.values(pkg.exports)
   .filter(p => /^\.\/dist\/.*\.js$/.test(p))
   .map(p => p.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')))]
 if (!ENTRIES.length) throw new Error('build: package.json exports name no ./dist/*.js entry')
+
+// a stale build id would ship an id that names another build
+const BUILD_ID = buildId()
+if (heldId() !== BUILD_ID) throw new Error(`build: ${HOLDER} is stale (the sources give ${BUILD_ID}) — run node contract/build-id.mjs`)
 
 rmSync(out, { recursive: true, force: true })
 
@@ -80,7 +87,8 @@ const smoke = `
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 const u = p => pathToFileURL(${JSON.stringify(out + sep)} + p).href
-const { $, value, batch, runtime } = await import(u('api/index.js'))
+const { $, value, batch, runtime, BUILD_ID } = await import(u('api/index.js'))
+assert.equal(BUILD_ID, ${JSON.stringify(BUILD_ID)}, 'the built entry exports the build id')
 const rows = $([{ v: 1 }, { v: 2 }, { v: 3 }])
 const big = rows.filter(r => r.v > 1)
 const n = big.length()

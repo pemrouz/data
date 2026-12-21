@@ -39,6 +39,9 @@ import type { RowBacking } from '../seam/backing.ts'
 export type { RowBacking, RowRead, Teller, RowNumber } from '../seam/backing.ts'
 // data 5 (data-sink.1 to .4): what a function sink is handed
 export type { Commit, DiffEntry } from '../seam/commit.ts'
+// data 5 (data-contract.1): the exact id of this build, a digest that moves
+// whenever the fold could change (contract/build-id.mjs writes it)
+export { BUILD_ID } from '../contract/build.ts'
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
 

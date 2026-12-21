@@ -1401,6 +1401,10 @@ export interface ContractManifest {
 
 export declare function exportContract(): ContractManifest
 
+// data 5: the exact id of this build, `sha256:` and a hex digest of every
+// source file the main entry runs; it moves whenever the fold could change.
+export declare const BUILD_ID: string
+
 // The default SourceBacking: SourceNode/Store behind the pluggable-source
 // boundary shape (load/apply/subscribe). Loosely typed at the sink edge.
 export declare class InMemoryBacking<T> {
