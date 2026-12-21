@@ -7,8 +7,8 @@
 // 4, 6 and 7). Both arguments are by reference: value is the handle the
 // sink was called on, and c is ONE object per view per commit, frozen, the
 // same for every function sink of that view in that commit (made the first
-// time one is called, kept by the view's batch object, weakly, so nothing
-// holds it past its commit unless a sink does).
+// time one is called, and kept in one slot with its batch until the next
+// one is made: commitOf).
 //
 // - c.diff: one entry per changed row, the row delta with delta.ts's fields
 //   and `version`, the version of its row after the commit
@@ -171,19 +171,22 @@ function versionsOf(n: DataNode<any>, keys: readonly RowKey[]): (number | undefi
 }
 
 // One commit object per batch object a view's sinks are given: the view's
-// own batch (or a numbered view's translated one). A tap gives its parent's
-// batch object on: its rows, order and versions are the parent's too.
-const made = new WeakMap<CommitBatch<any>, Commit<any>>()
+// own batch (or a numbered view's translated one). The effect phase runs
+// all of a view's sinks one after another with one batch object, so the
+// last one made is kept in one slot, with its batch: every function sink
+// of the view after the first finds it there. (A tap gives its parent's
+// batch object on, and gets its own object unless its sinks run next.)
+let lastBatch: CommitBatch<any> | null = null
+let lastMade: Commit<any> | null = null
 
 function commitOf<T>(n: DataNode<T>, batch: CommitBatch<T>): Commit<T> {
-  let c = made.get(batch) as Commit<T> | undefined
-  if (c === undefined) {
-    const rows = batch.rows
-    const keys: RowKey[] = new Array(rows.length)
-    for (let i = 0; i < rows.length; i++) keys[i] = rows[i].key
-    c = new Commit<T>(false, batch.origin, rows, batch.order, versionsOf(n, keys), batch, null)
-    made.set(batch, c)
-  }
+  if (batch === lastBatch) return lastMade as Commit<T>
+  const rows = batch.rows
+  const keys: RowKey[] = new Array(rows.length)
+  for (let i = 0; i < rows.length; i++) keys[i] = rows[i].key
+  const c = new Commit<T>(false, batch.origin, rows, batch.order, versionsOf(n, keys), batch, null)
+  lastBatch = batch
+  lastMade = c
   return c
 }
 
