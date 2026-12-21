@@ -7,8 +7,11 @@
 // is) and of a child, rowOf, each, snapshot() (its rows; { freeze: true }
 // freezes the container too), the handle's iterator, first()/last() and
 // connect(obj, prop). A write freezes nothing. A scalar's value is not a
-// row and is not frozen. Bytes cannot be frozen and stay as they are. A
-// part already frozen is taken as frozen deeply and not walked again.
+// row and is not frozen. Only plain data (arrays, objects whose prototype
+// is Object.prototype or null) is walked and frozen, children before their
+// parent; anything else (bytes, a class instance, a Date, a Map, a Set, a
+// data handle) is an opaque leaf, handed out as it is. A part already
+// frozen is taken as frozen deeply and not walked again.
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -100,4 +103,64 @@ test('a scalar is not a row: its value is not frozen; bytes stay as they are; a 
   const c: any = $({ k: shallow })
   void c.k[value]
   assert.ok(!Object.isFrozen(inner), 'a part already frozen is taken as frozen deeply')
+})
+
+test('only plain data is walked: a data handle, a class instance, a Date, a Map, a Set in a row are handed out as they are', () => {
+  class Svc {
+    count = 0
+    bump() {
+      this.count++
+    }
+  }
+  const inner: any = $({ q: { z: 1 } })
+  const svc = new Svc()
+  const m = new Map([[1, { deep: 1 }]])
+  const s = new Set([1])
+  const dt = new Date(0)
+  const bare = Object.assign(Object.create(null), { n: { y: 1 } })
+  const row = { h: inner, svc, m, s, dt, bare, l: [{ z: 1 }] }
+  const d: any = $({ a: row })
+  const got = d[value] // a handle in a row used to throw here (its ownKeys trap)
+  assert.strictEqual(got.a, row)
+  assert.ok(Object.isFrozen(row) && Object.isFrozen(row.l) && Object.isFrozen(row.l[0]))
+  assert.ok(Object.isFrozen(bare) && Object.isFrozen(bare.n), 'an object with no prototype is plain data')
+  assert.strictEqual(got.a.h, inner)
+  inner.set('q2', { z: 2 }) // the handle is untouched
+  assert.deepStrictEqual(inner[value].q2, { z: 2 })
+  for (const leaf of [svc, m, s, dt]) assert.ok(!Object.isFrozen(leaf), `${leaf.constructor.name} is an opaque leaf`)
+  svc.bump()
+  dt.setTime(5)
+  m.set(2, { deep: 2 })
+  s.add(2)
+  assert.strictEqual(svc.count, 1)
+  // through a sink's commit object too
+  const e: any = $({} as Record<string, unknown>)
+  const seen: unknown[] = []
+  e.sink((_v: unknown, c: any) => seen.push(...c.diff.map((x: any) => x.row)))
+  const r2 = { h: inner, svc: new Svc() }
+  e.set('k', r2)
+  assert.strictEqual(seen[0], r2)
+  assert.ok(Object.isFrozen(r2) && !Object.isFrozen(r2.svc))
+})
+
+test('children are frozen before their parent: a throw part-way leaves the row unfrozen, and the next read walks again; a cycle ends', () => {
+  const stubborn = new Proxy({}, { preventExtensions: () => false }) // refuses to be frozen
+  const row: any = { a: { x: 1 }, p: stubborn, later: { w: 1 } }
+  const d: any = $({ k: row })
+  assert.throws(() => d.k[value], TypeError)
+  // never a row taken as frozen while a part below it is not
+  assert.ok(!Object.isFrozen(row), 'the row above the throw is not frozen')
+  assert.ok(!Object.isFrozen(row.later))
+  assert.throws(() => d.k[value], TypeError) // walked again, not skipped
+  // a cycle: each part frozen once, and the walk ends
+  const c: any = { x: 1, n: { y: 1 } }
+  c.self = c
+  c.n.back = c
+  const e: any = $({ c })
+  assert.strictEqual(e.c[value], c)
+  assert.ok(Object.isFrozen(c) && Object.isFrozen(c.n))
+  const arr: any[] = [{ z: 1 }]
+  arr.push(arr)
+  const f: any = $({ arr: { arr } })
+  assert.ok(deep(f.arr[value].arr[0]) && Object.isFrozen(arr))
 })

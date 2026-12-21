@@ -1172,31 +1172,62 @@ export function leafAt(v: unknown, path: Path): unknown {
 // before: a write freezes nothing. Safe by the path-copy law: data never
 // changes a row in place (a write makes new objects along its path and
 // only reads the rest), so a frozen row never stops a later write, and a
-// row is never unfrozen. A part already frozen is taken as frozen deeply
-// (data freezes a part before its children, so a cycle ends there), so a
-// row handed out before costs one check. Bytes (a typed array, a DataView)
-// cannot be frozen and stay as they are; a Map's or a Set's entries are not
-// its properties and are not reached. Returns v.
+// row is never unfrozen.
+//
+// Only plain data is walked and frozen: an array, or an object whose
+// prototype is Object.prototype or null. Anything else in a row is an
+// opaque leaf, handed out as it is, neither walked nor frozen: a class
+// instance, a Date, a Map, a Set, bytes (a typed array, a DataView, an
+// ArrayBuffer, which cannot be frozen anyway), a function, and a data
+// handle (a Proxy with a null prototype, told apart by the node it
+// answers for its node key). (The builder's safe default; whether such
+// values stay opaque leaves is an open point for the owner: STATUS.md.)
+//
+// Children are frozen before their parent, so a part frozen by data is
+// frozen deeply, and a part found frozen is taken as frozen deeply and not
+// walked again (a row the app froze itself too); a row handed out before
+// costs one check. A throw part-way (a Proxy that refuses to be frozen)
+// leaves the parts above it unfrozen, so the next hand-out walks again
+// rather than taking a half-frozen row as frozen. A part met again while
+// it is on the path being walked is a cycle, and ends there. Returns v.
+const OBJECT_PROTO = Object.prototype
+const NODE_KEY = Symbol.for('data.v4.node')
+// the parts on the path being walked (empty between hand-outs)
+const walking: object[] = []
+
 export function handOut<V>(v: V): V {
-  if (v !== null && typeof v === 'object' && !Object.isFrozen(v)) freezeDeep(v as object)
+  if (v !== null && typeof v === 'object' && !Object.isFrozen(v) && plainData(v as object)) {
+    try {
+      freezeDeep(v as object)
+    } finally {
+      walking.length = 0
+    }
+  }
   return v
 }
 
+function plainData(o: object): boolean {
+  if (Array.isArray(o)) return true
+  const p = Object.getPrototypeOf(o)
+  return p === OBJECT_PROTO || (p === null && (o as Record<symbol, unknown>)[NODE_KEY] === undefined)
+}
+
 function freezeDeep(o: object): void {
-  if (ArrayBuffer.isView(o)) return
-  Object.freeze(o)
+  walking.push(o)
   if (Array.isArray(o)) {
     for (let i = 0; i < o.length; i++) {
       const x = o[i]
-      if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) freezeDeep(x)
+      if (x !== null && typeof x === 'object' && !Object.isFrozen(x) && plainData(x) && walking.indexOf(x) < 0) freezeDeep(x)
     }
-    return
+  } else {
+    const ks = Object.keys(o)
+    for (let i = 0; i < ks.length; i++) {
+      const x = (o as Record<string, unknown>)[ks[i]]
+      if (x !== null && typeof x === 'object' && !Object.isFrozen(x) && plainData(x) && walking.indexOf(x) < 0) freezeDeep(x)
+    }
   }
-  const ks = Object.keys(o)
-  for (let i = 0; i < ks.length; i++) {
-    const x = (o as Record<string, unknown>)[ks[i]]
-    if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) freezeDeep(x)
-  }
+  walking.pop()
+  Object.freeze(o)
 }
 
 // Would pathCopy(row, path, ·) keep every container on the way to the leaf
