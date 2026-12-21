@@ -242,3 +242,48 @@ test('sink(fn): refused on a scalar and on a child path, as the object form is; 
   assert.strictEqual(calls[1].value, m)
   same(runtime() instanceof Runtime, true)
 })
+
+test('sink(fn): text() is made once a commit, for every sink and every ask', () => {
+  const d: any = $({ a: { v: 1 } })
+  const a = record(d)
+  const b = record(d)
+  const real = JSON.stringify
+  let made = 0
+  JSON.stringify = function (this: unknown, ...args: any[]) {
+    made++
+    return (real as any).apply(this, args)
+  } as typeof JSON.stringify
+  try {
+    d.set('b', { v: 2 })
+    const t = a[1].c.text()
+    assert.strictEqual(a[1].c.text(), t)
+    assert.strictEqual(b[1].c.text(), t)
+    assert.strictEqual(b[1].c.text(), t)
+  } finally {
+    JSON.stringify = real
+  }
+  same(made, 1)
+})
+
+test('sink(fn): every row and prev c.diff hands out is frozen deeply, prevs of updates and removes too', () => {
+  const d: any = $({ a: { v: 1, n: { y: 1 } }, b: { v: 2, n: { y: 2 } }, c: { v: 3, n: { y: 3 } } })
+  const store = (k: string) => d[node].get(k)
+  const calls = record(d) // the first call's c.diff is never read: nothing handed out yet
+  const wasA = store('a')
+  const wasB = store('b')
+  const wasC = store('c')
+  batch(() => {
+    d.get('a').set('v', 5) // a field update: prev is the whole row before
+    d.set('b', { v: 6, n: { y: 6 } }) // a whole-row update
+    d.get('c').remove()
+  })
+  assert.ok(!Object.isFrozen(wasA) && !Object.isFrozen(wasB) && !Object.isFrozen(wasC), 'nothing frozen before c.diff is read')
+  const es = calls[1].c.diff
+  same(es.map((e: any) => [e.op, e.key]), [['update', 'a'], ['update', 'b'], ['remove', 'c']])
+  for (const e of es) {
+    assert.ok(Object.isFrozen(e.prev) && Object.isFrozen(e.prev.n), `${e.op} ${e.key}: prev frozen deeply`)
+    if (e.op !== 'remove') assert.ok(Object.isFrozen(e.row) && Object.isFrozen(e.row.n), `${e.op} ${e.key}: row frozen deeply`)
+  }
+  assert.strictEqual(es[0].prev, wasA)
+  assert.strictEqual(es[2].prev, wasC)
+})
