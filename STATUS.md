@@ -2685,6 +2685,135 @@ signal):
   or betweens of 1,000 rows (above; the 1.5 times bar not met), now that
   a disposed view keeps its last state. m5 watches it.
 
+### fero's slice 4, part 1: decided before the code
+
+fero's slice 4 ("the full API") needs one pre-release of data 5 with the
+items its ledger names (fero's spec/SURFACE.md 2.15). Part 1 is the sink
+and the small items: `data-sink.1` to `.4`, `data-fixes.1` to `.3` and
+`data-contract.1`. Part 2 (the lens, path subscriptions, two-level
+sources, views owned by their handle, the schedule version's merge) comes
+after. Each choice below could change what a test shows, so it is written
+here before its code.
+
+1. **One commit object, handed to a function sink** (`data-sink.1`).
+   `sink()` takes a function as well as today's object:
+   `h.sink((value, c) => …)`. data calls it once when it attaches, with
+   the view's rows so far (`c.first` is true), and then once in each
+   commit that changed the view, exactly when the object form's `init`
+   and `apply` are called (SCHEDULE clauses 4, 6 and 7, unchanged: inside
+   an open batch the attach waits for the batch's commit; on a disposed
+   view the first call gives its last state and no call follows). Both
+   arguments are by reference. `value` is the handle `sink` was called
+   on: the view itself, live, the same object at every call (part 2's
+   lens may change what a collection's value reads like). `c` is one
+   frozen object per view per commit, shared by every function sink of
+   that view. It holds:
+   - `c.first`: true on the first call only.
+   - `c.diff`: one entry per changed row: the commit's row delta, with
+     delta.ts's fields (`op`, `key`, `row`, `prev`, `path`, `deleted`),
+     and `version` (item 2). On the first call, one `add` a row, in the
+     view's order for a view with one, else in its keys' order as
+     `each()` gives them.
+   - `c.order`: the commit's order deltas, for a view with an order;
+     undefined when the commit moved nothing (always, on a view with no
+     order). On the first call of a view with an order, one
+     `orderInsert` a row, at ascending places.
+   - `c.origin`: the commit's origin (clause 6: a sink that writes
+     checks `c.origin === mine`); null on the first call.
+   - `c.recs()` and `c.text()` (`data-sink.2`): the commit's records in
+     data's native wire profile (`WireRecord`, as `wireSink` gives them,
+     in the order a replica applies them), and their JSON text. Each is
+     made the first time a sink asks for it, and every later ask in that
+     commit gets the same array or text. A record carries no version, as
+     the lane's does not: the version rides beside, in `c.diff`. The text
+     loses what JSON loses (clause 11).
+   `c.diff` and `c.order` are made the first time a sink reads them, once,
+   and frozen with their entries. The versions are read when the commit
+   object is made, while the commit's effects run, so they are the
+   versions after the commit even when a sink reads `c.diff` later.
+   A scalar view takes no sink, as today: `connect(anchor, fn)` is its
+   subscription. The object form `sink({ apply, init?, wantsOrder?,
+   origin? })` stays as it is: `wireSink`, `connectRecords` and the DOM
+   build on the same kernel entry, and data 4 code uses it. Whether it
+   goes at 5.0.0 ("one sink shape", fero's LAYERS D4, a break) is the
+   owner's.
+2. **A version on each diff entry** (`data-sink.4`). An entry's `version`
+   is the version of its row after the commit, read from the version
+   column of the source the row comes from (`DataNode.versionAt(key)`):
+   a source reads its own column; a view that keeps its first parent's
+   keys (filter, map, the compare filters, between, an order, limit,
+   reverse, tap, values, keys, a mirror) asks that parent; `union` asks
+   the first operand that holds the row, as its row is that operand's;
+   `intersect` and `except` ask their first operand; `group` and
+   `distinct`, whose keys are their own, give none; a backed source gives
+   its backing's version (one read by row number, the way `hasRow` reads).
+   A row with no version, or whose last change named none, gives
+   undefined. **A remove's version:** a whole-row remove still keeps no
+   version in the column (no tombstone), but the source keeps the
+   version the remove named until that commit's effects have run, so the
+   remove entry carries it (fero's client gives one today). A remove
+   that named none, and a row that leaves a view but stays in its source
+   (a filter's remove), carry the row's version as the column holds it.
+   A backed source's remove carries none. A disposed or cut-off view's
+   first call carries none: its rows are its last state, not the
+   source's now.
+3. **A row is frozen the first time it is handed out, and not before**
+   (`data-sink.3`). Rows and prevs of `c.diff`, and the rows of a first
+   call, are frozen deeply when `c.diff` is first read. A read freezes
+   the row it gives: `[value]` of a collection view (each row in it) and
+   of a child (the row, or the part of it the path names), `rowOf`,
+   `each`, `snapshot()` (its rows; `{ freeze: true }` still freezes the
+   container too), and so `first()`/`last()` and `connect(obj, prop)`,
+   which read through these. A write freezes nothing. A part already
+   frozen is taken as frozen deeply, so a row the app froze itself is not
+   walked again; bytes (a typed array, a DataView) cannot be frozen and
+   stay as they are, as in fero's client. A scalar's value is not a row
+   and is not frozen (a 3-argument `reduce` may change its accumulator in
+   place). Not frozen, listed for the owner with the object form: the
+   object form's `init` and `apply`, `wireSink`'s records, `connect`'s
+   records with `clone: false`, the DOM's row functions, and the rows an
+   operator's function is given (the ledger names readers and sinks).
+4. **The fixes.** `data-fixes.1` and `.2` were fixed in data 4 (68170b0,
+   5d593da) and this branch has them, with their red-then-green tests in
+   ops/misc.test.ts: two object rows with different content are two
+   values of `distinct()`, and each 3-argument `reduce` view folds its
+   own copy of an object start value. `distinct()` keys an object row by
+   its content, so two equal object rows are one value; the merge
+   contract's SameValueZero (fero's C10) may change that, with part 2.
+   `data-fixes.3`: since the npm build (7954f57) `sideEffects` lists
+   `./dist/ops/*.js` only, so a bundle of the SOURCE drops the operators
+   that only a bare import keeps (checked: esbuild 0.24 over
+   `api/index.ts` drops all eight `ops/*.ts` and `group`, `union` and
+   `median` then throw "has no implementation yet"). The fix lists the
+   source modules beside their built ones; a test checks that every
+   module an entry's cone imports bare is listed, in its source form and
+   its built form.
+5. **The build id** (`data-contract.1`). `BUILD_ID`, a text, from the
+   main entry: `sha256:` and the SHA-256, in hex, of every source file
+   in the main entry's static import cone (`api/index.ts` and every
+   module it reaches), each as its path and its text, CRLF read as LF,
+   in path order; the module that holds the id is left out. fero imports
+   that one entry, so its fold (`$()`, `lane()`, the store, the kernel,
+   the operators) is inside the cone. Any change to such a file moves the
+   id, a comment's too: a move with no change to the fold only makes
+   fero raise its fold version once more, while a missed move would let
+   two builds fold differently under one version. `node
+   contract/build-id.mjs` writes it into `contract/build.ts`; `npm test`
+   fails while it is stale, and `npm run build` refuses to build a stale
+   one. The name follows the ledger's words ("build id") and data's
+   `SCHEDULE_VERSION`.
+6. **No SCHEDULE clause changes.** The function sink is called where
+   clauses 4, 6 and 7 call a sink; the freeze makes clause 11's
+   "by-ref surfaces share IMMUTABLE references" hold by force; a version
+   is not a delta (clauses 1 and 8). So `SCHEDULE_VERSION` stays 6, and
+   `data-contract.2`'s order (one bump, with the merge, in both repos) is
+   left as it is.
+7. **What part 1 is judged by**, written before the runs: `npm test`
+   (the new tests among them), `npm run typecheck`, `npm run perf` (no
+   ceiling moved), `npm run build` and `npm run pack:check`. No new
+   speed bar: the commit object's cost and the freeze's are recorded,
+   not judged (bars are the owner's).
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
