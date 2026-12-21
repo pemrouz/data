@@ -10,7 +10,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { BUILD_ID } from '../api/index.ts'
 import { ROOT, MAIN, HOLDER, cone, buildId, heldId } from '../contract/build-id.mjs'
 
@@ -47,4 +48,35 @@ test('the id moves with any change to any file of the cone, and with nothing els
   // the holder is left out, and CRLF reads as LF
   assert.strictEqual(buildId(ROOT, (p: string) => (p === HOLDER ? read(p) + '\n// x\n' : read(p))), base)
   assert.strictEqual(buildId(ROOT, (p: string) => read(p).replace(/\n/g, '\r\n')), base)
+})
+
+// The modules Node loads when it runs the main entry, found by a resolve
+// hook in a process of its own, as paths from the root.
+function loaded(): string[] {
+  const entry = join(ROOT, MAIN)
+  const script = `
+import { registerHooks } from 'node:module'
+import { fileURLToPath } from 'node:url'
+const seen = new Set()
+registerHooks({
+  resolve(spec, ctx, next) {
+    const r = next(spec, ctx)
+    if (r.url.startsWith('file:')) seen.add(fileURLToPath(r.url))
+    return r
+  },
+})
+await import(${JSON.stringify(entry)})
+process.stdout.write(JSON.stringify([...seen]))
+`
+  const out = execFileSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', script], { encoding: 'utf8' })
+  return (JSON.parse(out) as string[])
+    .map((f) => relative(ROOT, f).split(sep).join('/'))
+    .filter((f) => !f.startsWith('..'))
+    .sort()
+}
+
+test('the cone is exactly the modules Node loads to run the main entry', () => {
+  const run = loaded()
+  assert.ok(run.length > 20 && run.includes('render/index.ts') && run.includes(HOLDER), `${run.length} modules loaded`)
+  assert.deepStrictEqual(cone(), run)
 })
