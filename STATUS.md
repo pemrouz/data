@@ -3085,6 +3085,41 @@ turn about, best of 25 rounds):
   made.
 - Tests: 773, up 13 from 760 *(counted)*.
 
+### What landed: one notice a row a take (fero's SURFACE 5.15)
+
+fero's V5-72: a kernel take hands up one notice a row its records
+reached, with the row's last version, the flags its records leave
+together and, while something listens, the row as the take leaves it
+beside the row as the last take left it; a row made and taken out
+within the take gets none. data's fold (seam/backed.ts) does not change:
+it reads no notice's version or change type, and it folds several
+notices of one row in order, so both tellings give a listener the same.
+No clause changed (`SCHEDULE_VERSION` 6).
+
+- **The contract.** B2 (BACKING.md, the `Teller` comment in
+  seam/backing.ts and types/public.d.ts, README) says one notice per row
+  the take changed, and that data folds several notices of one row the
+  same way (fero's main thread may tell two takes as one). B3 and B4 say
+  what bits 3 and 5 and the row before mean then. `BUILD_ID` made again.
+- **The reference backing** tells one notice a row by default
+  (`notices: 'row'`), the old way as an option (`'record'`), nothing for
+  a take whose rows were all made and taken out, and counts each take's
+  changing records by key (`changing`).
+- **C7** (conformance/notices.test.ts): two reference backings told each
+  way, the same writes, listeners and takes; every listener's output
+  equal exactly after every take (60 seeds of 40 takes, about 0.5 s).
+  Planted, each red: bit 2 on a take's first notice alone; a made and
+  removed row told as a remove; bit 3 kept past a changing record; a
+  row's bytes and version from its first record.
+- **C2** runs each run told both ways; told a notice a record its counts
+  are exactly those at `149fc47`.
+
+**Decided by the builder:** C2 runs both tellings, so data's fold of
+several notices of one row stays checked against a plain source; the
+one-notice-a-row runs get their own bit 5 floor, about half of what they
+give, as every floor here is; C7's floors are about half of what its
+fixed seeds give. Tests: 778, up 5 *(counted)*.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -3808,3 +3843,10 @@ million rows read at fero's batch line or over it.
   programs clean, the five perf gates green, the build and its smoke ok,
   the tarball 46 files. The site's honesty audit was not run (no
   Playwright here); `site/lib` and `site/gen` were made again.
+- 2026-12-23 — ONE NOTICE A ROW A TAKE (fero's SURFACE 5.15; see "data
+  5" above): B2 says a take tells one notice per row it changed, its
+  records folded, and that data folds several notices of one row the
+  same way; the reference backing tells one a row by default and one a
+  record as an option; C7 holds the two give every listener the same;
+  C2 runs both. data's fold did not change. No clause changed
+  (`SCHEDULE_VERSION` 6). Suite 778/778, the four type programs clean.
