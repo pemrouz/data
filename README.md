@@ -198,11 +198,11 @@ The backing implements three small interfaces, typed in
 - `RowRead`: one row as a read fills it: `num`, `key`, `ver`, and its bytes
   in `buf` at `[at, at + len)`.
 - `Teller`: how the backing tells a take: `begin(bytes)`, one
-  `notice(...)` per record (or one `again(...)` per row to read again),
+  `notice(...)` per row the take changed (or one `again(...)` per row to read again),
   then `end()`, or `abort(reason)` when it cannot finish.
 
 [BACKING.md](BACKING.md) is the design: what a backing promises (B1 to B7),
-what data does, and the checks that hold it (C1 to C6).
+what data does, and the checks that hold it (C1 to C7).
 
 **One commit object a commit.** `view.sink((value, c) => …)` is called
 once when it attaches, with the view's rows so far (`c.first` is true),

@@ -1305,8 +1305,12 @@ export interface RowBacking {
   listen(on: boolean, fields: readonly string[] | null): void // switches at the next take
 }
 
-// What the backing tells data, once per take: begin, one notice per record
-// applied (or one again per row changed), end. One take is one commit.
+// What the backing tells data, once per take: begin, one notice per row
+// the take changed, its records folded into it (or one again per row
+// changed), end. data folds several notices of one row in a take in order
+// the same way: one per record, as fero's kernel told a take before its
+// SURFACE 5.15, or one per take when the shell tells several takes as one
+// (BACKING.md B2). One take is one commit.
 // Never from inside a data call (a batch() or an effect), and one take at a
 // time on a runtime. Every begin is closed, on every path, by end or by
 // abort. end may throw clause 4's AggregateError when a view or a sink
@@ -1328,7 +1332,7 @@ export interface Teller {
     flags: number, // fero's SHAPES 10.6 field 1: bits 0-1 the type, 2 row before, 3 same, 5 out
     num: RowNumber,
     ver: number,
-    at: number, // the row after the record: [at, at + len); at -1: no bytes
+    at: number, // the row after its records: [at, at + len); at -1: no bytes
     len: number,
     pat: number, // the row before: [pat, pat + plen); pat -1: not given
     plen: number, // with the row before given: 0 means "no row before"

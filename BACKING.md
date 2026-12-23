@@ -26,7 +26,9 @@ shared cloud box are provisional.
 - A **take** hands `data` what changed in the backing since the last take
   (fero's SHAPES 10.1 call 2). Reads between two takes show the rows as the
   last take left them (fero's `row-store.3`).
-- A **notice** says that one record changed one row (fero's SHAPES 10.6).
+- A **notice** says what one take's records did to one row (fero's SHAPES
+  10.6): one notice a row a take *(changed 2026-12-23, at fero's SURFACE
+  5.15: a notice said what one record did, one a record)*.
   A **read-again** item says that a row changed in a window, once, with the
   bytes `data` was last told (fero's SHAPES 10.3 kind 8).
 - A **listener** of a source is anything that keeps up with its changes: a
@@ -102,7 +104,7 @@ interface RowBacking {
 interface Teller {           // data gives it to the backing through bind()
   begin(bytes: Uint8Array): void         // a take starts; offsets below are into `bytes`
   notice(flags: number, num: RowNumber, ver: number,
-         at: number, len: number,        // the row after the record; at -1: no bytes
+         at: number, len: number,        // the row after its records; at -1: no bytes
          pat: number, plen: number): void  // the row before; pat -1: not given
   again(num: RowNumber, pat: number, plen: number): void  // read-again; plen 0: no row before
   end(): void                            // the take ends: data commits it
@@ -124,8 +126,19 @@ reference backing, section 10, holds them all):
   whole and of one take. Nothing changes between `begin` and `end` but what
   the take tells.
 - **B2. One take, one commit.** The shell calls `begin`, then one `notice`
-  per record applied (or one `again` per row changed), then `end`, once per
-  take, and never from inside a `data` call. `data` turns the take into one
+  per row the take changed (or one `again` per row changed), then `end`, once per
+  take, and never from inside a `data` call. A row's one notice folds its
+  records: the last one's change type and version, bit 3 only if every
+  record left the row as it was, bit 5 if the row was there as `data` was
+  last told it and is not now, and the row's bytes as the take leaves it;
+  a row made and taken out again within the take gets no notice (and a
+  take whose rows were all so tells nothing). `data` folds several notices
+  of one row in a take in order, the same as one: one a record, as fero's
+  kernel told a take before its SURFACE 5.15, or one a take when the shell
+  tells several takes as one (below), so a listener sees the same either
+  way (C7) *(changed 2026-12-23, at fero's SURFACE 5.15: the shell told
+  one notice per record applied; the fold is the same, and the versions
+  `data` gives come from reads, never from a notice)*. `data` turns the take into one
   commit of its own (SCHEDULE clauses 1 and 3). Every `begin` is closed, on
   every path, by `end` or by `abort`: a take the shell cannot finish ends
   with `abort`, and the source is then broken (section 4). `end` may throw
@@ -182,16 +195,18 @@ reference backing, section 10, holds them all):
   2026-12-16, at fero's S6 review: telling the first take alone would
   leave reads ahead of what `data` was told)*.
 - **B3. Flags** are fero's SHAPES 10.6 field 1, as given: bits 0 and 1 the
-  change type, bit 2 the row before follows, bit 3 the record left the row
-  as it was, bit 4 the bytes hold only the listeners' fields, bit 5 the
-  record took the row out. Bits 6 and 7 are 0. Bit 4 is refused while
+  change type, bit 2 the row before follows, bit 3 the row's records left
+  it as it was, bit 4 the bytes hold only the listeners' fields, bit 5 the
+  row is taken out (told one notice a row: there as `data` was last told
+  it, and not now; told one a record: that record took it out). Bits 6 and 7 are 0. Bit 4 is refused while
   `data` asked for whole rows. A row's bytes are at least one byte (`len`,
   and `plen` unless it says "no row"), and every offset is inside the
   take's bytes *(added 2026-12-07)*.
 - **B4. The row before.** While `data` listens, a row's first notice in a
   take carries the row as `data` was last told it (bit 2, `pat`/`plen`). A
   row that was not there is said by `plen` 0: a value is never zero bytes
-  (fero's SHAPES 4 starts each with a tag byte). Later notices of the same
+  (fero's SHAPES 4 starts each with a tag byte). Told one notice a row,
+  every notice is a row's first, so each carries both. Later notices of the same
   row in one take carry none; `data` follows the row through its own batch.
 - **B5. The take that turns listening on.** The window before that take
   was made while nothing listened, so its notices have no bytes. That take
@@ -975,6 +990,34 @@ planted in a scratch copy (a reviewer shows it).
   takes, then a path subscription on a new key, then a take that takes
   that row out: the subscription must be told of it).
 
+- **C7. One notice a row** *(added 2026-12-23, at fero's SURFACE 5.15)*.
+  Two reference backings get the same writes in the same takes, with the
+  same numbering and options, one telling each take one notice a row (its
+  default, B2) and one a notice a record (`notices: 'record'`), each under
+  a backed source on a Runtime of its own, with the same listeners made
+  and disposed at the same moments (object and function sinks, a sorted
+  view, a field aggregate, a count, filters and a filter's sink). After
+  every take, every listener's output on the two must be equal exactly:
+  each sink's deltas (op, key, row, row before; a function sink's
+  `c.diff` with each version, and `c.order`), every view's `[value]`, a
+  sorted view's keys in order, and `versionOf` of every key. The seeds
+  take listening off and on (lean takes in each of B7's modes, B5's
+  read-again takes after them), tell rows in number order, number keys by
+  a seeded permutation, give freed numbers to new keys and overflow; the
+  writes put several records on one row in most takes, and make rows and
+  take them out again, take rows out and make them again, and set rows
+  back to their bytes before. Plants, each red: bit 2 dropped on every
+  notice but a take's first (B4 breaks the source); a row made and taken
+  out told as a remove (B3 breaks it); bit 3 kept from a row's first
+  record when a later one changed it; a row's bytes and version from its
+  first record. C2 runs each of its runs both ways too: told a notice a
+  record its counts are those it gave before one notice a row came, and
+  its floors are the same; told one notice a row it tells fewer notices
+  with bit 3 or 5, so those two runs' floors for bit 5 are about half of
+  what they give, as every floor there is, and its update of equal content
+  is allowed on a key two or more changing records touched, as counted by
+  the backing (a row's records fold into one notice now).
+
 *Changed 2026-12-07, after step 3's review, each change stricter.*
 
 - **The reference backing** gains two options. `lean: 'told' | 'unnamed'
@@ -1088,3 +1131,10 @@ one flag read per record, the records applied while it was off would
 otherwise come as lean notices in a take `data` listens to. And B6's
 converse: a key keeps its place within a take, so a key removed and added
 again in one take comes back at the same row number.
+
+*(Added 2026-12-23, at fero's SURFACE 5.15.)* fero's kernel now tells one
+notice a row a take (its owner's answer to V5-72), with bit 2 and the row
+before on each while `data` listens, and no notice for a row made and taken
+out again in the take; B2 says so. `data` asks nothing new of it: its fold
+is the one it had, and C7 holds that a take told either way gives every
+listener the same.
