@@ -40,8 +40,12 @@
                                                                                                   
  
 
-// What the backing tells data, once per take: begin, one notice per record
-// applied (or one again per row changed), end. Never from inside a data call.
+// What the backing tells data, once per take: begin, one notice per row
+// the take changed, its records folded into it (or one again per row
+// changed), end. data folds several notices of one row in a take in order
+// the same way: one per record, as fero's kernel told a take before its
+// SURFACE 5.15, or one per take when the shell tells several takes as one
+// (BACKING.md B2). Never from inside a data call.
 // Every begin is closed, on every path, by end or by abort (B2). end may
 // throw clause 4's AggregateError when a view or a sink threw: the commit
 // has then completed, and the source stays usable — unless the
@@ -61,7 +65,7 @@
                   
                    
                 
-                                                                            
+                                                                             
                 
                                                                         
                                                                        
@@ -73,7 +77,7 @@
 
 // A notice's flags: fero's SHAPES 10.6 field 1 (BACKING.md B3).
 export const TYPE_MASK = 0b11 // bits 0 and 1: the change type, 0 update, 1 insert, 2 remove
-export const BEFORE = 1 << 2 // bit 2: the row before follows (a row's first notice in a take)
-export const SAME = 1 << 3 // bit 3: the record left the row as it was; no bytes follow
+export const BEFORE = 1 << 2 // bit 2: the row before follows (a row's first notice in a take; told one a row, every notice)
+export const SAME = 1 << 3 // bit 3: the row's records left it as it was; no bytes follow
 export const FIELDS = 1 << 4 // bit 4: the bytes hold only the listeners' fields (fero's proposal; not built)
-export const OUT = 1 << 5 // bit 5: the record took the row out (a whole remove); no bytes follow
+export const OUT = 1 << 5 // bit 5: the row is taken out (a whole remove; told one a row, there before and not now); no bytes follow
