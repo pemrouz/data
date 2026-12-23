@@ -9,15 +9,26 @@
 //   last take left them. Writes go into an open window and change only the
 //   LIVE rows; the TAKEN rows, which reads see, change at take().
 // - B2. take() tells the bound Teller: begin(bytes), then one notice per
-//   record of the window (or one again per row it changed), then end(), or
-//   abort() if a notice threw. An empty window tells nothing.
+//   row the window's records reached (or one again per row it changed),
+//   then end(), or abort() if a notice threw. A row's one notice folds its
+//   records as fero's kernel does since its SURFACE 5.15: the last record's
+//   change type and version, bit 3 only when every record left the row as
+//   it was, bit 5 when the row was there as the take before left it and is
+//   not now, and no notice at all for a row there neither before nor now.
+//   With { notices: 'record' } it tells one notice per record of the
+//   window instead, as fero's kernel did before; data folds both the same
+//   (C7). An empty window tells nothing, and so does a window whose rows
+//   were all made and taken out again (its rows are no item: no notice).
 // - B3. A notice's flags are fero's SHAPES 10.6 field 1: bits 0 and 1 the
 //   change type (0 update, 1 insert, 2 remove), bit 2 the row before
 //   follows, bit 3 the record left the row as it was, bit 5 the record took
 //   the row out. Bit 4 is never set (fero's proposal, not built).
 // - B4. While data listens, a row's first notice in a take carries the row
-//   as the take before left it (plen 0: no row before). Later notices of
-//   the same row in the take carry none.
+//   as the take before left it (plen 0: no row before), and its bytes as
+//   the take leaves them unless bit 3 or 5 is set. With one notice a row,
+//   every notice is a row's first; with { notices: 'record' } later
+//   notices of the same row in the take carry no row before, and each
+//   carries the row after its own record.
 // - B5. listen(on, fields) switches at the next take. A take whose window
 //   was open while data did not listen, at any moment since the take
 //   before (the take that turns listening on, or one after listening went
@@ -124,6 +135,11 @@ export interface RefBackingOpts {
   // notices for the others (ROWSTORE part 5's overflow; B5); 0, the
   // default: never
   readonly overflow?: number
+  // how many notices a row gets in a take (B2): 'row' (the default) one,
+  // folding its records, as fero's kernel tells a take since its SURFACE
+  // 5.15; 'record' one per record, as it told one before (C7 holds both
+  // give every listener the same)
+  readonly notices?: 'row' | 'record'
 }
 
 // One record of the open window.
@@ -145,6 +161,36 @@ export interface TakeReport {
 
 const BLOCK = 64 // a seeded permutation numbers keys in blocks of 64 numbers
 
+// A row's one notice in a take (B2, one notice a row): its last record's
+// change type, version and row after; bit 3 only if every record left the
+// row as it was; bit 5 if the row was there as the take before left it and
+// is not there now. null: there neither before nor now, so no notice.
+interface Folded {
+  readonly type: 0 | 1 | 2
+  readonly same: boolean
+  readonly out: boolean
+  readonly ver: number
+  readonly after: Uint8Array | null
+}
+
+// The window's records folded into one notice a row, in the order the rows
+// first changed (the window's order).
+function fold(win: readonly Rec[], before: ReadonlyMap<number, Uint8Array | null>): Map<number, Folded | null> {
+  const last = new Map<number, Rec>()
+  const same = new Map<number, boolean>()
+  for (const r of win) {
+    last.set(r.num, r)
+    same.set(r.num, (same.get(r.num) ?? true) && r.same)
+  }
+  const out = new Map<number, Folded | null>()
+  for (const [num, r] of last) {
+    const was = before.get(num) != null
+    const is = r.after !== null
+    out.set(num, !was && !is ? null : { type: r.type, same: same.get(num) as boolean, out: was && !is, ver: r.ver, after: r.after })
+  }
+  return out
+}
+
 // An overflowing take tells a row as a read-again item when this is true:
 // by the row's text key and the count of takes with rows, so the same rows
 // on every numbering, and other rows from one such take to the next.
@@ -160,6 +206,10 @@ export class RefBacking implements RowBacking {
   // every call data makes, counted (the one-read pins and C6 read these)
   readonly calls = { bind: 0, size: 0, find: 0, read: 0, numOf: 0, keyOf: 0, pass: 0, listen: 0 }
   readonly listens: { on: boolean; fields: readonly string[] | null }[] = []
+  // the last take's records that changed their row (no bit 3), by text key,
+  // however the take told them: with one notice a row, a row's changing
+  // records fold into one notice (C2's second difference reads these)
+  readonly changing = new Map<string, number>()
 
   private teller: Teller | null = null
   private readonly rand: Rand | null
@@ -171,6 +221,7 @@ export class RefBacking implements RowBacking {
   private readonly byNumber: boolean
   private readonly lean: 'told' | 'unnamed' | 'silent'
   private readonly overflow: number
+  private readonly each: 'row' | 'record'
   private takesWithRows = 0
   // numbers whose remove a take has told, in that order: a new key takes
   // the first (reuse only)
@@ -206,6 +257,7 @@ export class RefBacking implements RowBacking {
     this.byNumber = opts.tell === 'number'
     this.lean = opts.lean ?? 'told'
     this.overflow = opts.overflow ?? 0
+    this.each = opts.notices ?? 'row'
     this.takeBuf = this.alloc(256)
     this.readBuf = this.alloc(256)
     if (opts.rows) {
@@ -329,6 +381,11 @@ export class RefBacking implements RowBacking {
     // a stable sort: one row's records keep their order
     const win = this.byNumber ? this.window.slice().sort((a, b) => a.num - b.num) : this.window
     this.window = []
+    this.changing.clear()
+    for (const r of win) {
+      const k = this.numKey[r.num] as string
+      if (!r.same) this.changing.set(k, (this.changing.get(k) ?? 0) + 1)
+    }
     const listenNow = this.wantOn
     const again = listenNow && this.offInWindow
     this.on = listenNow
@@ -361,6 +418,19 @@ export class RefBacking implements RowBacking {
     else if (again) {
       kind = 'again' // B5: the window was open while data did not listen
       for (const num of before.keys()) againItem(num)
+    } else if (listenNow && this.each === 'row') {
+      kind = 'notices'
+      for (const [num, f] of fold(win, before)) {
+        if (readAgain(num)) {
+          againItem(num) // an overflow: the row once, read again
+          continue
+        }
+        if (f === null) continue // made and taken out again: no notice
+        const flags = f.type | BEFORE | (f.same ? SAME : 0) | (f.out ? OUT : 0)
+        const [at, len] = f.same || f.out ? [-1, 0] : this.put(f.after)
+        const [pat, plen] = this.put(before.get(num) as Uint8Array | null)
+        items.push(() => t().notice(flags, num as RowNumber, f.ver, at, len, pat, plen))
+      }
     } else if (listenNow) {
       kind = 'notices'
       const told = new Set<number>()
@@ -378,7 +448,17 @@ export class RefBacking implements RowBacking {
       }
     } else {
       kind = 'lean' // B7: lean notices, or begin and end alone, or nothing
-      if (this.lean === 'told') {
+      if (this.lean === 'told' && this.each === 'row') {
+        for (const [num, f] of fold(win, before)) {
+          if (readAgain(num)) {
+            againItem(num) // an overflow while nothing listens: data reads none of it
+            continue
+          }
+          if (f === null) continue
+          const flags = f.type | (f.same ? SAME : 0) | (f.out ? OUT : 0)
+          items.push(() => t().notice(flags, num as RowNumber, f.ver, -1, 0, -1, 0))
+        }
+      } else if (this.lean === 'told') {
         const told = new Set<number>()
         for (const r of win) {
           const first = !told.has(r.num)
@@ -404,7 +484,10 @@ export class RefBacking implements RowBacking {
       if (this.reuse && !has) this.freed.add(num)
     }
 
-    const told = kind !== 'none' && !(kind === 'lean' && this.lean === 'silent')
+    // a take with rows but no item (each row made and taken out again, told
+    // one notice a row) tells nothing, as fero's kernel gives no kind 7
+    // item for it; a lean take told 'unnamed' is begin and end alone
+    const told = kind !== 'none' && (items.length > 0 || (kind === 'lean' && this.lean === 'unnamed')) && !(kind === 'lean' && this.lean === 'silent')
     if (this.teller !== null && told) {
       this.telling = true
       try {

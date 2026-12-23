@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
-import { RefBacking } from './backing-ref.ts'
+import { RefBacking, type RefBackingOpts } from './backing-ref.ts'
 import type { RowNumber, RowRead, Teller } from '../seam/backing.ts'
 import { BEFORE, SAME, OUT, TYPE_MASK } from '../seam/backing.ts'
 import { decodeValue } from '../seam/value.ts'
@@ -56,8 +56,8 @@ const read = (b: RefBacking, key: string): unknown => {
   return b.find(key, out) ? decodeValue(out.buf, out.at, out.len) : 'no row'
 }
 
-function listening(): { b: RefBacking; t: Recorder } {
-  const b = new RefBacking()
+function listening(opts: RefBackingOpts = {}): { b: RefBacking; t: Recorder } {
+  const b = new RefBacking(opts)
   const t = new Recorder()
   b.bind(t)
   b.listen(true, null)
@@ -102,15 +102,13 @@ test('ref backing B1: a read reuses one buffer at a moving offset; a take during
   assert.throws(() => b.pass(rr(), () => b.take()), /a take during a pass/)
 })
 
-test('ref backing B3/B4: flags, bytes and the row before follow data\'s laws', () => {
-  const { b, t } = listening()
+// Two takes' writes, told one notice a row (the default, as fero's kernel
+// tells a take since its SURFACE 5.15) and one notice a record (as it told
+// one before).
+const b34 = (b: RefBacking): void => {
   b.set('a', { x: 1, y: { z: 2 } })
   b.insert('n', 7)
   b.take()
-  assert.deepStrictEqual(t.last, [
-    { kind: 'notice', type: 0, flags: BEFORE, num: 0, ver: 1, row: { x: 1, y: { z: 2 } }, prev: 'absent' },
-    { kind: 'notice', type: 1, flags: 1 | BEFORE, num: 1, ver: 2, row: 7, prev: 'absent' },
-  ])
   b.write('a', ['x'], 1) // the leaf is already 1: same
   b.write('a', ['w'], undefined) // undefined over an absent field: same (clause 10c)
   b.remove('a', ['q']) // a field remove that finds nothing: same
@@ -122,6 +120,31 @@ test('ref backing B3/B4: flags, bytes and the row before follow data\'s laws', (
   b.remove('ghost') // a row never there: no record
   b.remove('n') // a row no longer there: no record
   b.take()
+}
+
+test('ref backing B3/B4, one notice a row: a row\'s records fold into one notice, its last record\'s type and version, bit 2 on each', () => {
+  const { b, t } = listening()
+  b34(b)
+  assert.deepStrictEqual(t.takes[0], [
+    { kind: 'notice', type: 0, flags: BEFORE, num: 0, ver: 1, row: { x: 1, y: { z: 2 } }, prev: 'absent' },
+    { kind: 'notice', type: 1, flags: 1 | BEFORE, num: 1, ver: 2, row: 7, prev: 'absent' },
+  ])
+  assert.deepStrictEqual(t.last, [
+    // a: three records left it as it was, three changed it: no bit 3; the last, a field remove, gives type 2 and version 9
+    { kind: 'notice', type: 2, flags: 2 | BEFORE, num: 0, ver: 9, row: { y: { z: 3 } }, prev: { x: 1, y: { z: 2 } } },
+    // n: left as it was, then taken out: bit 5, no bytes
+    { kind: 'notice', type: 2, flags: 2 | BEFORE | OUT, num: 1, ver: 10, row: 'none', prev: 7 },
+  ])
+  assert.strictEqual(b.nextVersion, 11)
+})
+
+test('ref backing B3/B4, a notice a record: flags, bytes and the row before follow data\'s laws', () => {
+  const { b, t } = listening({ notices: 'record' })
+  b34(b)
+  assert.deepStrictEqual(t.takes[0], [
+    { kind: 'notice', type: 0, flags: BEFORE, num: 0, ver: 1, row: { x: 1, y: { z: 2 } }, prev: 'absent' },
+    { kind: 'notice', type: 1, flags: 1 | BEFORE, num: 1, ver: 2, row: 7, prev: 'absent' },
+  ])
   assert.deepStrictEqual(t.last, [
     { kind: 'notice', type: 0, flags: BEFORE | SAME, num: 0, ver: 3, row: 'none', prev: { x: 1, y: { z: 2 } } },
     { kind: 'notice', type: 0, flags: SAME, num: 0, ver: 4, row: 'none', prev: 'none' },
@@ -194,8 +217,39 @@ test('ref backing: a seeded numbering gives the same rows other numbers; a pass 
   assert.strictEqual(new Set(keys.map((k) => s1.numOf(k))).size, keys.length)
 })
 
-test('ref backing B4: two records on one row in a take — only the first carries the row before', () => {
+test('ref backing B4, one notice a row: a row written, taken out and made again is one notice; one made and taken out is none', () => {
   const { b, t } = listening()
+  b.set('a', { v: 1 })
+  b.take()
+  b.write('a', ['v'], 2)
+  b.remove('a')
+  b.set('a', { v: 3 })
+  b.set('m', 1)
+  b.remove('m')
+  assert.deepStrictEqual(b.take(), { kind: 'notices', items: 1, again: 0 })
+  assert.deepStrictEqual(t.last.map((n) => [n.flags, n.row, n.prev]), [[BEFORE, { v: 3 }, { v: 1 }]])
+  // a take whose rows were all made and taken out again tells nothing: no item, as fero's kernel gives none
+  const told = t.takes.length
+  b.set('m', 2)
+  b.write('m', ['x'], 1)
+  b.remove('m')
+  assert.deepStrictEqual(b.take(), { kind: 'notices', items: 0, again: 0 })
+  assert.strictEqual(t.takes.length, told)
+  assert.strictEqual(read(b, 'm'), 'no row')
+  // a row set back to its bytes before, by two changing records, still has bytes; only every record the same gives bit 3
+  b.write('a', ['v'], 4)
+  b.write('a', ['v'], 3)
+  b.write('a', ['v'], 3)
+  b.take()
+  assert.deepStrictEqual(t.last.map((n) => [n.flags, n.row, n.prev]), [[BEFORE, { v: 3 }, { v: 3 }]])
+  b.write('a', ['v'], 3)
+  b.remove('a', ['w'])
+  b.take()
+  assert.deepStrictEqual(t.last.map((n) => [n.flags, n.ver, n.row, n.prev]), [[2 | BEFORE | SAME, b.nextVersion - 1, 'none', { v: 3 }]])
+})
+
+test('ref backing B4, a notice a record: two records on one row in a take — only the first carries the row before', () => {
+  const { b, t } = listening({ notices: 'record' })
   b.set('a', { v: 1 })
   b.take()
   b.write('a', ['v'], 2)
