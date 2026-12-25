@@ -316,6 +316,35 @@ test("bytesPerRow: the review's shapes are within 25 % of the measured heap", as
   j.end()
 })
 
+// ── a long array ──────────────────────────────────────────────────────────────
+
+// A call walks PARTS parts at most: 100 rows, each an array of one item at
+// index 10^7, took 22 to 28 s a call when every hole was walked. The line,
+// fixed before any run: each of three calls under 250 ms, and the count at
+// or above the heap measured (a sparse array is counted as if dense).
+test('bytesPerRow: rows of a sparse array of length 10^7 + 1 take one call under 250 ms, three times, counted at or above the heap', async (t) => {
+  const make = (): any => {
+    const o: Record<string, unknown> = {}
+    for (let i = 0; i < 100; i++) {
+      const a: number[] = []
+      a[10_000_000] = i
+      o[key(i)] = { a }
+    }
+    return $(o, { runtime: new Runtime() })
+  }
+  const d = make()
+  for (let r = 0; r < 3; r++) {
+    const t0 = performance.now()
+    const b = bytesPerRow(d) as number
+    const ms = performance.now() - t0
+    t.diagnostic(`call ${r + 1}: ${b} B a row, ${ms.toFixed(1)} ms`)
+    assert.ok(ms < 250, `call ${r + 1} took ${ms.toFixed(1)} ms, the line is 250`)
+  }
+  const x = await measure(make)
+  t.diagnostic(`report ${x.report} B, measured ${x.measured.toFixed(1)} B a row`)
+  assert.ok(x.report >= x.measured, `bytesPerRow gave ${x.report} B a row, the heap holds ${x.measured.toFixed(1)}`)
+})
+
 // ── no rows, and what is refused ─────────────────────────────────────────────
 
 test('bytesPerRow: a source with no row gives undefined, one emptied by removes too', () => {

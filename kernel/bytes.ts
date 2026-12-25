@@ -29,7 +29,11 @@
 // every part of the store is drawn from and two calls on the same rows read
 // the same rows; a draw on a removed row's slot is skipped. What a sample of
 // a fixed size cannot see: rows in a run of slots no draw meets (the same
-// slots at every call). The tables are worked out from their lengths; the key Map's
+// slots at every call). A call walks PARTS parts at most (a value walked or
+// a key listed), each row read an equal share: a long array is walked in
+// part and scaled, the rows past the parts are not walked, and the rows are
+// walked in an order that spreads every prefix over the store (walk()).
+// The tables are worked out from their lengths; the key Map's
 // room, which V8 does not tell, from the two numbers the store keeps for it
 // (store.ts, room and gone). It reads; it changes nothing (an adopted
 // object's key list is made once, as the first each() makes it).
@@ -38,6 +42,7 @@ import type { RowKey } from '../contract/delta.ts'
 import type { SourceNode } from './node.ts'
 
 export const SAMPLE = 1024 // rows walked at most
+export const PARTS = 131_072 // parts a call walks at most (2^17): values walked and keys listed
 const DEEP = 64 // parts deeper than this are not counted (sameContent stops there too)
 export const SEED = 0x2545f491 // the draws' generator, the same at every call
 const WIDE = /[^\0-\xff]/ // a character V8 cannot keep in one byte
@@ -132,42 +137,82 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
     held = len // every slot keeps its key until the slots are compacted
     tables = mapBytes(st.room) + 2 * arrayBytes(len)
   }
-  let rows = 0
+  let mean = 0
   try {
-    rows = walk(read)
+    mean = walk(read)
   } finally {
     ROWS.fill(undefined, 0, read)
     doubles = null
   }
   if (st.vers !== null) tables += st.vers.byteLength
   if (src.order !== null) tables += arrayBytes(src.order.length)
-  return Math.ceil((live * (rows / read) + held * (keys / read) + tables) / live)
+  return Math.ceil((live * mean + held * (keys / read) + tables) / live)
 }
 
 const ROWS: unknown[] = [] // the rows a call reads, emptied at its end
 let doubles: Set<string> | null = null // the field names seen holding a number V8 boxes
 let fresh = false // a name joined doubles while the row was walked
+let left = 0 // the parts the row being walked may still walk
+let spent = 0 // the parts the call has spent: values walked and keys listed
+export const last = { rows: 0, parts: 0 } // what the last call walked: rows, parts
 
-// The bytes of the rows in ROWS. A name that joins doubles counts every
-// number under it boxed from then on, so the rows walked before the last
-// row in which a name joined are walked again, every name known.
+// The bytes of the rows in ROWS, over the rows walked (the call's mean).
+// A call spends PARTS parts at most, each row an equal share; it stops
+// walking rows once they are spent, so it walks the rows in an order whose
+// every prefix is spread over the store: the draws' runs in bit-reversed
+// order. A name that joins doubles counts every number under it boxed from
+// then on, so the rows walked before the last row in which a name joined
+// are walked again, every name known.
 function walk(read: number): number {
+  const share = Math.max(1, Math.floor(PARTS / read))
+  let bits = 0
+  while (1 << bits < read) bits++
   doubles = null
+  spent = 0
   let rows = 0
-  let upTo = -1 // the last row in which a name joined doubles
+  let walked = 0
+  let upTo = -1 // the place in the order of the last row in which a name joined doubles
   let before = 0 // the rows' bytes up to it
-  for (let i = 0; i < read; i++) {
+  for (let t = 0; t < 1 << bits; t++) {
+    const i = reversed(t, bits)
+    if (i >= read) continue
+    if (walked > 0 && spent >= PARTS) break
     fresh = false
-    rows += valueBytes(ROWS[i], 0)
+    rows += rowBytes(ROWS[i], share)
+    walked++
     if (fresh) {
-      upTo = i
+      upTo = t
       before = rows
     }
   }
-  if (upTo < 0) return rows
-  let again = 0
-  for (let i = 0; i <= upTo; i++) again += valueBytes(ROWS[i], 0)
-  return rows - before + again
+  if (upTo >= 0) {
+    let again = 0
+    for (let t = 0; t <= upTo; t++) {
+      const i = reversed(t, bits)
+      if (i < read) again += rowBytes(ROWS[i], share)
+    }
+    rows += again - before
+  }
+  last.rows = walked
+  last.parts = spent
+  return rows / walked
+}
+
+function rowBytes(v: unknown, share: number): number {
+  left = share - 1
+  const b = valueBytes(v, 0)
+  spent += share - left
+  return b
+}
+
+// t's low `bits` bits in reverse order
+function reversed(t: number, bits: number): number {
+  let r = 0
+  for (let b = 0; b < bits; b++) {
+    r = (r << 1) | (t & 1)
+    t >>= 1
+  }
+  return r
 }
 
 // ── what V8 keeps for a value (bytes) ────────────────────────────────────────
@@ -209,65 +254,123 @@ function keyBytes(k: RowKey): number {
 function partBytes(o: object, depth: number): number {
   if (depth > DEEP) return 0
   if (ArrayBuffer.isView(o)) return bufferBytes(o.byteLength)
-  if (Array.isArray(o)) {
-    const n = o.length
-    let items = 0 // what the items reach
-    let boxes = 0 // the numbers V8 boxes, unless every item is a number and the array can grow
-    let numbers = true
-    for (let i = 0; i < n; i++) {
-      const x = o[i]
-      if (typeof x === 'number') {
-        if (!small(x)) boxes += 16
-      } else {
-        numbers = false
-        items += valueBytes(x, depth)
-      }
-    }
-    // V8 keeps an array of numbers only unboxed while it can grow: frozen,
-    // sealed or not extensible (data freezes the rows it hands out, and
-    // decodeValue every array it makes), each number it boxes is a box, as
-    // in an array that holds anything else
-    return arrayBytes(n) + items + (boxes === 0 || (numbers && Object.isExtensible(o)) ? 0 : boxes)
-  }
+  if (Array.isArray(o)) return o.length > left ? strideBytes(o, depth) : itemsBytes(o, depth)
   const p = Object.getPrototypeOf(o)
   // a class's instance, a Date, a Map, a data handle: not walked
   if (p !== OBJECT_PROTO && (p !== null || (o as Record<symbol, unknown>)[NODE_KEY] !== undefined)) return 56
-  let f = 0
+  let f = 0 // fields walked
+  let all = 0 // keys listed
   let fields = 0
   for (const k in o) {
-    if (f === 0) {
+    if (all++ === 0) {
       const c = k.charCodeAt(0)
       if (c >= 48 && c <= 57) return indexedBytes(o as Record<string, unknown>, depth) // V8 lists index keys first
     }
+    if (left <= 0 && f > 0) continue
+    left--
     f++
     const v = (o as Record<string, unknown>)[k]
     fields += typeof v === 'number' ? numberField(k, v) : valueBytes(v, depth)
   }
-  return fieldsBytes(f) + fields
+  spent += all
+  return fieldsBytes(all) + (f === all ? fields : (fields * all) / f)
+}
+
+// An array's items, every one while the row's parts last; an item that
+// would walk past them, and the items after it, at the mean of those
+// walked. A sparse array is counted as if dense: far over, the safe side.
+function itemsBytes(a: readonly unknown[], depth: number): number {
+  const n = a.length
+  let items = 0 // what the items reach
+  let boxes = 0 // the numbers V8 boxes, unless every item is a number and the array can grow
+  let numbers = true
+  for (let i = 0; i < n; i++) {
+    const x = a[i]
+    left--
+    if (typeof x === 'number') {
+      if (!small(x)) boxes += 16
+    } else {
+      numbers = false
+      if (left <= 0 && i > 0 && typeof x === 'object' && x !== null) {
+        items = (items * n) / i
+        boxes = (boxes * n) / i
+        break
+      }
+      items += valueBytes(x, depth)
+    }
+  }
+  return arrayBytes(n) + items + boxed(a, numbers, boxes)
+}
+
+// More items than the row's parts left: the first, then as many more as the
+// parts left fit at the first one's cost, spread evenly over the rest,
+// scaled to all the items.
+function strideBytes(a: readonly unknown[], depth: number): number {
+  const n = a.length
+  if (n === 0) return arrayBytes(0)
+  let items = 0
+  let boxes = 0
+  let numbers = true
+  const x0 = a[0]
+  const had = left--
+  if (typeof x0 === 'number') {
+    if (!small(x0)) boxes = 16
+  } else {
+    numbers = false
+    items = valueBytes(x0, depth)
+  }
+  const rest = n - 1
+  const k = left > 0 ? Math.min(rest, Math.floor(left / (had - left))) : 0
+  let t = 0
+  for (; t < k; t++) {
+    const x = a[1 + Math.floor((t * rest) / k)]
+    left--
+    if (typeof x === 'number') {
+      if (!small(x)) boxes += 16
+    } else {
+      numbers = false
+      if (left <= 0 && typeof x === 'object' && x !== null) break
+      items += valueBytes(x, depth)
+    }
+  }
+  return arrayBytes(n) + (items * n) / (t + 1) + boxed(a, numbers, (boxes * n) / (t + 1))
+}
+
+// V8 keeps an array of numbers only unboxed while it can grow: frozen,
+// sealed or not extensible (data freezes the rows it hands out, and
+// decodeValue every array it makes), each number it boxes is a box, as in
+// an array that holds anything else.
+function boxed(a: readonly unknown[], numbers: boolean, boxes: number): number {
+  return boxes === 0 || (numbers && Object.isExtensible(a)) ? 0 : boxes
 }
 
 // An object whose first key starts with a digit. Its index keys ('0',
 // '2021': a whole number below 2^32 - 1, written as one) live apart from
 // its fields, in V8's elements store, which V8 lists first, in ascending
-// order; its other keys are its fields.
+// order; its other keys are its fields. Every key is listed (the store's
+// room needs them all); the values are walked while the row's parts last.
 function indexedBytes(o: Record<string, unknown>, depth: number): number {
-  let f = 0 // keys
+  let f = 0 // values walked
+  let all = 0 // keys listed
   let m = 0 // index keys among them, all first
   let room = 0 // the elements store's room, -1 once it is a dictionary
   let vals = 0
   let idx = true
   for (const k in o) {
+    all++
+    if (idx) {
+      if (isIndex(k)) room = elementAt(room, +k, m++)
+      else idx = false
+    }
+    if (left <= 0 && f > 0) continue
+    left--
     f++
     const v = o[k]
-    if (idx && isIndex(k)) {
-      room = elementAt(room, +k, m++)
-      vals += typeof v === 'number' ? (small(v) ? 0 : 16) : valueBytes(v, depth) // the store holds any value: a number boxed
-    } else {
-      idx = false
-      vals += typeof v === 'number' ? numberField(k, v) : valueBytes(v, depth)
-    }
+    if (idx) vals += typeof v === 'number' ? (small(v) ? 0 : 16) : valueBytes(v, depth) // the store holds any value: a number boxed
+    else vals += typeof v === 'number' ? numberField(k, v) : valueBytes(v, depth)
   }
-  return fieldsBytes(f - m) + (m === 0 ? 0 : room < 0 ? dictBytes(m) : 16 + 8 * room) + vals
+  spent += all
+  return fieldsBytes(all - m) + (m === 0 ? 0 : room < 0 ? dictBytes(m) : 16 + 8 * room) + (f === all ? vals : (vals * all) / f)
 }
 
 // A number in an object's field. V8 keeps a field's numbers as its hidden
