@@ -207,10 +207,75 @@ function partBytes(o: object, depth: number): number {
   let f = 0
   let fields = 0
   for (const k in o) {
+    if (f === 0) {
+      const c = k.charCodeAt(0)
+      if (c >= 48 && c <= 57) return indexedBytes(o as Record<string, unknown>, depth) // V8 lists index keys first
+    }
     f++
     fields += valueBytes((o as Record<string, unknown>)[k], depth)
   }
   return fieldsBytes(f) + fields
+}
+
+// An object whose first key starts with a digit. Its index keys ('0',
+// '2021': a whole number below 2^32 - 1, written as one) live apart from
+// its fields, in V8's elements store, which V8 lists first, in ascending
+// order; its other keys are its fields.
+function indexedBytes(o: Record<string, unknown>, depth: number): number {
+  let f = 0 // keys
+  let m = 0 // index keys among them, all first
+  let room = 0 // the elements store's room, -1 once it is a dictionary
+  let vals = 0
+  let idx = true
+  for (const k in o) {
+    f++
+    const v = o[k]
+    if (idx && isIndex(k)) {
+      room = elementAt(room, +k, m++)
+      vals += typeof v === 'number' ? (small(v) ? 0 : 16) : valueBytes(v, depth) // the store holds any value: a number boxed
+    } else {
+      idx = false
+      vals += valueBytes(v, depth)
+    }
+  }
+  return fieldsBytes(f - m) + (m === 0 ? 0 : room < 0 ? dictBytes(m) : 16 + 8 * room) + vals
+}
+
+// Is k an index key: a whole number below 2^32 - 1, written as one (no
+// sign, no leading zero)?
+function isIndex(k: string): boolean {
+  const c = k.charCodeAt(0) - 48
+  if (c < 0 || c > 9) return false
+  const n = k.length
+  if (n === 1) return true
+  if (c === 0 || n > 10) return false
+  for (let i = 1; i < n; i++) {
+    const d = k.charCodeAt(i) - 48
+    if (d < 0 || d > 9) return false
+  }
+  return n < 10 || +k <= 4294967294
+}
+
+// The elements store after index i is added, the keys coming in ascending
+// order (as data's and fero's codecs make an object), `had` keys in it
+// before: its room, or -1 once it is a dictionary, for good. An index past
+// the room grows it as push grows an array, to i + 1 + (i + 1) / 2 + 16,
+// unless the index is 1,024 or more past the room, or the new room would
+// pass 5,000 and a dictionary of the keys so far would take a third of it
+// or less (V8's ShouldConvertToSlowElements, for an object just made).
+// Read on Node 22: { '0': 1 } 208 B, { '100': 1 } 1,408, { '1000': 1 }
+// 12,208, { '1100': 1 } 200 (a dictionary).
+function elementAt(room: number, i: number, had: number): number {
+  if (room < 0 || i < room) return room
+  if (i - room >= 1024) return -1
+  const next = i + 1 + ((i + 1) >> 1) + 16
+  return next > 5000 && 9 * pow2(had + (had >> 1)) <= next ? -1 : next
+}
+
+// A NumberDictionary of m keys: a FixedArray of 4 slots and 3 an entry, for
+// room of the power of two at or above 1.5 m (at least 4).
+function dictBytes(m: number): number {
+  return 16 + 8 * (4 + 3 * pow2(m + (m >> 1)))
 }
 
 // An object of f fields, made empty and filled a field at a time: 4 fields

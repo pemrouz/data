@@ -291,6 +291,19 @@ test("bytesPerRow: the review's shapes are within 25 % of the measured heap", as
   j.within('32 doubles, frozen (decoded), 10^4 rows', await measure(() => rowsBy(10_000, (i) => made({ v: doubles(i) }))))
   j.within('32 doubles, not frozen, 10^4 rows', await measure(() => rowsBy(10_000, (i) => ({ v: doubles(i) }))))
   j.within('32 small integers, frozen (decoded), 10^4 rows', await measure(() => rowsBy(10_000, (i) => made({ v: doubles(i).map(Math.floor) }))))
+  // Index keys live in V8's elements store, apart from the fields: a
+  // FixedArray grown as push grows one, or a dictionary when a key is far
+  // past its room (0.49 to 0.59 before).
+  j.within("index keys '2021' and '2022', 10^5 rows", await measure(() => rowsBy(100_000, (i) => made({ n: i, s: { '2021': 5, '2022': 7 } }))))
+  j.within('one index key of its own a row, String(i), 10^5 rows', await measure(() => rowsBy(100_000, (i) => made({ n: i, s: { [String(i)]: 1 } }))))
+  const keyed = (n: number, step: number, v: (k: number) => unknown): Record<string, unknown> => {
+    const o: Record<string, unknown> = {}
+    for (let k = 0; k < n; k++) o[String(step * k)] = v(k)
+    return o
+  }
+  j.within('ten dense index keys of doubles, 10^5 rows', await measure(() => rowsBy(100_000, (i) => made({ n: i, s: keyed(10, 1, (k) => k + 0.5) }))))
+  j.within('forty index keys three apart, of texts, 10^4 rows', await measure(() => rowsBy(10_000, (i) => made({ n: i, s: keyed(40, 3, (k) => 'v' + k) }))))
+  j.within('index keys beside named fields, 10^5 rows', await measure(() => rowsBy(100_000, (i) => made({ '0': i, '1': 'x' + i, a: 1, b: 'y' }))))
   j.end()
 })
 
