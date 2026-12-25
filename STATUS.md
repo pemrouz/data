@@ -3804,6 +3804,519 @@ step's):
   yours.
 - Nothing is published (`5.0.0-pre.0`), as before.
 
+### fero's slice 4, part 2: the lens, decided before the code
+
+The lens is D2 (fero's LENS 4.5), ledger rules `data-lens.1` ("The
+handle is the lens: each step down a path is a callable made on use,
+with at() and get(), and a parent keeps no child handle for its life")
+and `data-lens.2` ("The handle's read verbs are get, connect with
+disconnect, changes and past; the older verbs here and asOf are gone,
+and tap is no longer a sink"), with data's half of `data-views.1` ("A
+view belongs to the handle or the handler call it was made in, and ends
+when that ends; no sink of it is called after"). It stands on D1
+(above): each lens step's `connect` goes through D1's `connectKey`.
+
+The design record is fero's: its DECISIONS V5-12 to V5-16, LENS,
+CONNECT, READS, LAYERS 3.7, ANYPATH, and the prototypes E-55 (the lens,
+on data's engine) and E-56 (`connect` on it). Where the record decides,
+the line is named. Where it does not, the choice is the owner's: it is
+asked in item 6 (L1 to L11), and the frame says what is built if the
+recommended pick is taken. Each choice could change what a test shows,
+so it is written before the code. Nothing here is built yet.
+
+**1. Every public verb and form, under D2.** "Kept" means the same
+meaning, now on a lens where today it is on a handle.
+
+The handle and its steps:
+
+| Today | Under D2 | Record |
+|---|---|---|
+| `$(value)`, `$(array)`, `$(value, { runtime, name })`; `$(handle)` refused | kept; each gives a root lens. `$(lens)` is refused as `$(handle)` is | data-lens.1 |
+| `backed(backing, { runtime, name })`, `handleFor(node)` | kept; each gives a root lens | data-lens.1 |
+| a property step `d.k` | kept, as a lens made on use that keeps nothing, so `d.k !== d.k` | data-lens.1; LENS 2.1 |
+| a reserved name read as a property (`d.filter`, `d.get`) gives the verb | changed: a name is a key until it is called. `d.filter` is the key `filter`; `d.filter(fn)` is the operator | LENS 2.1 |
+| `get(k)`, the key step | gone: `d.at(k)` or `d[k]`. `get(k)` throws, naming `at()` | V5-13 (REJECTED: `get` as the key step); CONNECT 5.2 |
+| `at(...keys)` | new | data-lens.1; LENS 2.1 |
+| `get()` | new: reads once and holds nothing | data-lens.1; V5-12 pick 11; V5-13 pick 1. A value or a promise: L1 |
+| `then` (a child handle today) | changed: reads `undefined` | V5-12 pick 11; LENS 2.1 |
+| `toJSON` (today `JSON.stringify(d)` gives the rows) | changed: reads `undefined`, and `JSON.stringify` skips a lens | LENS 2.1 (the seven probe names) |
+| `typeof d` is `'object'` | changed: `'function'` | LENS 2.1 |
+| `String(d)` gives `[data <op>#<id> .<path>]` | kept, and the same text through Node's inspector | the record's `Lens(shop.r1.set)` names fero's resource; data has none (item 2) |
+| `[value]`, `[node]` | the record does not say | L2 |
+| `snapshot()`, `each(fn)`, `rowCount()`, `first()`, `last()`, `mirror()` and a mirror's `set(view)`, `dispose()` | the record does not say for data (fero's `dispose` and `f.snapshot` go, CONNECT 2.1) | L2 |
+| `in`, `Object.keys`, spread and `for…of` read the rows | the record does not say | L2 |
+| operators (RESERVED's 34 names but `tap`) on a root handle; on a child "child handles are addresses, not views" | kept on a root lens (a source or a view), each giving the view's root lens; still refused at a path | ANYPATH 3, row 14; operators at a partition wait for D3 (LENS 4.5) |
+
+Writes:
+
+| Today | Under D2 | Record |
+|---|---|---|
+| `set(k, v)` on a root or a child, `update(v)` on a child | typed code writes with `set` (V5-12 pick 6), `lens.set(v)` at a path (LENS 2.5); which other spellings stay is open | L3 |
+| `remove()` at a path | kept | LENS 2.5; V5-15 pick 3 |
+| `raf()` at a path; `insert(v, at)`, `patch(pairs)`, `ingest(…)`, `promote()` on a source's root | the record does not say | L3 |
+| assignment and `delete` throw | the record keeps assignment for untyped code (V5-12 pick 6), for fero's lens; data never had it | L3 |
+
+Reads and links:
+
+| Today | Under D2 | Record |
+|---|---|---|
+| `sink(fn)` (part 1) | renamed `connect(fn)`: `fn(value, c)` with part 1's commit object. This answers part 1's open point "the function form on `sink` and not on `tap`" | V5-13 pick 1; CONNECT 8.4 (D4's one sink shape) |
+| `tap(fn)`, both forms | gone: no longer a sink. `connect(fn)` does both jobs (`c.diff` and `c.recs()` in place of the records), and `tapHasParam` goes with it | data-lens.2; V5-13 (`here` and `tap` become `connect`); LENS 4.5 D4 |
+| (none) `connect()`; `for await (const [value, c] of lens.connect())` | new | V5-13 pick 1; CONNECT 5.3 |
+| (none) `disconnect()` | new: bound, safe twice | V5-13 pick 2 |
+| `connect(records)`, `connect(anchor, fn)`, `connect(obj, prop)` | the record drops fero's weak `connect(target, fn \| 'prop')` (V5-13 pick 2); data's three are strong, and the record does not say | L7 |
+| `sink({ apply, init, wantsOrder, origin })` | part 1's open point (whether the object form goes at 5.0.0) | L7 |
+| (none) `changes()`, `past(pos)` | the ledger names them; what they are in data alone is open | data-lens.2; CONNECT 8.4; L9 |
+
+Free functions and the other entries:
+
+| Today | Under D2 | Record |
+|---|---|---|
+| `rowOf(target, key)`, `versionOf(target, key)` | kept, the target a root lens; `rowOf` reads as `target.at(key).get()` does; `versionOf` refuses a path lens as it refuses a child handle | the record does not say: L2 |
+| `batch`, `runtime`, `ingest`, `lane`, `wireSink`, `mount`, `fromAsync`, `exportContract`, `InMemoryBacking`, `HOT`, `materialize`, `domLinks`, `liveLists`, `BUILD_ID`, `value`, `node`, `DataNode`, `Runtime`, `onCleanup` | kept; those that take a handle take a root lens | no line needed: no meaning changes |
+| render's `text(view, fn)`, `bind(view, fn)`, `list(view, rowFn)`, `el` props and children, `component`, `boundary`, `render`, `HTML`, `SVG`, `normChildren`; JSX `h`, `Fragment`, `For`, `ErrorBoundary`, `jsx`, `jsxs`, `jsxDEV` | kept; each takes a lens where it takes a handle. When a binding on a path runs is open | L10 |
+| devtools `inspect`, `graph`, `trace`, `profile`, `cascades`, `resolveNode`, `fromDOM`, `rowElements`, `highlight`, `mountPanel` | kept; each takes a lens where it takes a handle | no line needed |
+| compat's v2 records (`connect(records)`, `materialize`) | kept as the permanent profile | L7 |
+
+**2. The lens itself** (data alone, no network).
+
+- **A step.** A property read on a lens gives a new lens one key down:
+  a `Proxy` over a new function, one shared handler (E-55's
+  `proto/lens.mjs`). A lens holds its node, its source and its path, and
+  nothing else: no child map, no method cache (data-lens.1; E-55 claim 2:
+  0 to 0.3 B kept a key on the prototype, against 318 B one step deep and
+  990 to 1,333 B two deep on data's handle today). Two reads of `d.k`
+  give two lenses at one address. Where data compares handles by
+  identity today (render's `vnodeEq`), it compares node and path.
+- **`at(...keys)`** gives the same lens as the property steps, all keys
+  at once. A number key becomes its text, as a property step's does, so
+  `d.at(1)`, `d[1]` and `d['1']` are one address; on an array-born
+  source that text is the minted key 1, as `coerceKey` does today. Any
+  other key type (a symbol, a bigint, an object, `NaN` or an infinity)
+  throws (LENS 2.1; fero's SURFACE 2.5, lens.4 to .6). `__proto__` is L11.
+  data has no `f`, so the record's no-`Proxy` `f.at(…)` has no twin:
+  hot code keeps a lens (LENS 2.1, "keep a lens you use often") or reads
+  with `rowOf`. No new free `at()` is proposed.
+- **A name is a key until it is called** (LENS 2.1). A call on a lens
+  takes its last step as the verb, on the lens above it: `d.a.set(5)` is
+  `set` on `d.a`, and `d.a.set.set(5)` writes the field named `set`. A
+  verb that is not offered where it is called throws, naming where it is
+  offered (as today's texts do). A call on a root lens (`d()`) throws.
+- **The seven probe names read `undefined`**: `then`, `toJSON`,
+  `constructor`, `$$typeof`, `asymmetricMatch`, `nodeType`, `subscribe`
+  (V5-12 pick 11; LENS 2.1). So `await d` gives the lens back, and an
+  `async` helper, `Promise.all` or `Promise.resolve` never reads through
+  it. A key with one of these names takes `at`: `d.at('then')` is the
+  lens at the key `then`, and every verb works on it.
+- **Symbols are not steps.** A symbol read is data's own: `[node]`, the
+  inspector, `Symbol.toPrimitive` (for `String(d)` and template texts)
+  and, by L2, `[value]`. Every other symbol reads `undefined`, so a lens
+  is not iterable and not an async iterable (the loop is over
+  `connect()`).
+- **What a user sees.** `typeof d` is `'function'`. `String(d)` and
+  `console.log(d)` give today's text, `[data <op>#<id> .<path>]`: the
+  inspector is needed, since a function target would print as a
+  function, and data has no resource name for the record's
+  `Lens(shop.r1.set)` form. `JSON.stringify(d)` gives `undefined`, and a lens
+  inside an object is dropped; `structuredClone(d)` throws, as for any
+  function (LENS 2.1). Today `JSON.stringify(d)` gives the rows: code that
+  did that reads `get()` first.
+- **Writes on a path.** By L3's pick: `set(v)`, `remove()` and `raf()`
+  at a path below a source's root, each turning into the write the
+  handle makes today (`write(key, path, v)`, clause 10's deep-path law
+  unchanged); `insert`, `patch`, `ingest` and `promote` on a source's
+  root, source-only as today (they stay on the `Writes<T>` side of the
+  types). `set(v)` on a root throws, as today's root `update` does (V5-15
+  pick 3: the root stays refused). On a backed source every write verb
+  throws, as today.
+- **Operators on a lens.** Callable on a root lens: a source's or a
+  view's. Each makes the view as today (registry dispatch, dedup by the
+  operator's `dedupKey`, `makeAll`) and gives the view's root lens. At a
+  path an operator throws, as today (ANYPATH 3, row 14), naming D3 for
+  partitions. Since a lens keeps nothing, the dedup cache moves from the
+  handle onto the node: two lenses of one node share it, so the same
+  operator with the same arguments on either gives one view. A path lens
+  passed as an operator's argument is a reactive argument, as a child
+  handle is today, told from a user's function by data's private symbol,
+  not by `typeof`.
+
+**3. Read verbs.**
+
+- **`get()`** reads the value at the lens now and holds nothing. On a
+  source's root it gives what `[value]` gives today: a fresh container,
+  each row frozen as it is handed out (part 1's `handOut`). On a view's
+  root the same; on a scalar view its value; at a path the value there,
+  frozen; on a backed source a new frozen value, one backing call. Inside
+  a batch it reads the batch's writes (clause 2a) and a view's pull
+  (clause 2b); a disposed or cut-off view gives its last state (2b). That
+  is ANYPATH's data rule for a read once: the value at the path after
+  every write so far, at whatever level the write was. `get()` takes no
+  argument in data (fero's `fresh`, `when` and `version: true` need a
+  leader, a wait or a frame's version), and any argument throws, so a
+  `get(key)` slip is loud (CONNECT 5.2). A value or a promise: L1.
+- **`connect(fn)`** calls `fn(value, c)` with the state and then once in
+  each commit that changes it (V5-13 pick 1). On a root (a source or a
+  collection view) it is part 1's `sink(fn)`, renamed: `value` is the
+  lens it was called on, the same object at each commit (CONNECT 2.1,
+  "one live view"), and `c` part 1's commit object (`c.first`, `c.diff`
+  with each entry's `version`, `c.order`, `c.origin`, `c.recs()`,
+  `c.text()`). At a path, and on a scalar view, `value` is the value
+  there, frozen, a new object at each write (CONNECT 2.1); a path link
+  attaches through D1's `connectKey` on the node (a source's, or a view's:
+  any node can own an index), so a commit visits only the readers of the
+  keys it touches. It is called by data's rule (V5-15 pick 1; ANYPATH
+  P1): a write at or below the lens, when the value there is not the one
+  it last gave (`Object.is`; a write clause 8 drops sends nothing); a
+  write above it, only when the lens's value changed (a new object
+  counts); a write beside it, never. What `c` holds there: L5. When the
+  first call comes: L4. A link has no declared origin, as part 1's
+  function form has none: it reads `c.origin` itself (clause 6).
+- **`connect(target, fn)`.** The record's form is fero's weak one, and
+  it goes (V5-13 pick 2; CONNECT 2.1's "Gone"). data's own
+  `connect(anchor, fn)` is strong, and its anchor does nothing:
+  recommended to go (L7), since `connect(fn)` with `c.recs()` does its
+  job; `connect(obj, prop)` and `connect(records)` are L7 too.
+- **`connect()`** with no function, and **`for await (const [value, c]
+  of lens.connect())`**: each turn the newest state, with `c.diff` merged
+  since the last turn (one change a row, the first `prev` kept), and no
+  `recs()` or `text()` on a turn; `break` ends the link; a handle made
+  with a function is not a loop (CONNECT 5.3; E-56 probe 2). The
+  handle's words: L6.
+- **`disconnect()`** is bound and safe twice; every end removes the
+  other ends' listeners (V5-13 pick 2, rule 1; CONNECT 2.3). Which other
+  ends data has (`signal`, `until`, a scope): L6. The count with a linger
+  ends fero's subscription upstream (CONNECT 2.1, `h.disconnect`'s row);
+  data has no upstream, so it has neither. No weak links, no net: the
+  collector never ends a link (V5-13 pick 2), which keeps data's
+  sentence "GC timing can never change observable results"
+  (kernel/scope.ts) as it is. A view's rows do not go when a link ends
+  (its source holds them), so the record's `ended` guard on a
+  partition's value (V5-13 pick 5) has nothing to guard in the `value`
+  a root link gives `fn`: it is the lens, still an address after the
+  end. The handle's own `h.value` is L6.
+- **`changes()` and `past(pos)`**: data keeps no log, and positions come
+  from fero's frame (CONNECT 8.4; V5-12 pick 8, E-54). What they are in
+  data alone: L9.
+- **What replaces `tap` and `sink`**: `connect(fn)`, decided (above).
+  The object form of `sink` and today's three other `connect` forms: L7.
+  `[value]`, `each`, `snapshot`, `rowCount`, `first`, `last`, `mirror`,
+  `raf`, `rowOf`, `versionOf`: L2 and L3 (recommended: each kept as it
+  is; `first()` and `last()` give a lens at the edge key, made when
+  called).
+
+**4. Views owned** (data's half of `data-views.1`).
+
+- **A lens owns nothing and ends nothing**: it keeps nothing
+  (data-lens.1), so a view made on a lens cannot belong to the lens, nor
+  to its root lens. It belongs to the scope current when it is made, as
+  every node does today (`DataNode`'s constructor joins
+  `currentScope()`): a render mount, a component, and by L8's pick a
+  scope the app makes. A link made by `connect` joins that scope too.
+  Outside any scope a view lives until its own `dispose()` or its
+  source's (L2 keeps `dispose()`).
+- **When it ends, and no sink after.** A scope's end disposes what it
+  owns, in order, and completes past a throw (one AggregateError,
+  kernel/scope.ts). Each dispose cuts off every view whose rows come
+  from it (SCHEDULE clauses 2b, 4 and 7, VERSION 6): held, settled in no
+  later commit nor in the one in flight if it has not settled there, its
+  functions never called again, its reads its last state, and an attach
+  on it told nothing after its first state. So no sink of an ended view
+  is called after the end, by the clauses as they stand: the build adds
+  no rule, only the tests that show it holds for every way a lens makes
+  a view.
+- **A handler's call** (fero's half; SURFACE 2.7's `ctx.signal`) is
+  fero's: under L8's pick fero runs each call in a scope of data's and
+  ends it with the call.
+- **The check** is E-55 claim 26's shape on data's own engine: views and
+  links made in scopes ended at random points (between commits, inside a
+  batch, inside an effect, inside a take): 0 calls after the end (E-55:
+  59,958 view sinks; E-56 probe 4: 59,941), with the first build's leak
+  planted (E-55's `viewleak`: 22,539 calls after the end) turning it red.
+
+**5. SCHEDULE.** Under the recommended picks the lens changes no
+numbered clause, and SCHEDULE_VERSION stays 6:
+
+- Clause 2 (reads): `get()` reads as `[value]` does today.
+- Clause 4 (effects last, isolated, and the cut-off): a link is an
+  effect, as a sink is. The clause's words "tap fns" name a verb that
+  goes; the rule is unchanged.
+- Clause 6 (origins): `connect(fn)` declares none, as part 1's function
+  form; the object form keeps its own (L7).
+- Clause 7 (snapshot then deltas): `connect(fn)` is attached as sinks
+  are (`attachSettled`): its first call at once between commits, at the
+  batch's commit inside a batch, with the current commit inside an
+  effect (L4's pick (a)).
+- Clauses 8, 10 and 11: `c.diff` is the batch's; writes through a lens
+  are today's writes; rows handed out are frozen as part 1 does. Clause
+  11's words "sink()" stay true while the object form keeps its name
+  (L7).
+- Clauses 1, 3, 5 and 9 are not touched.
+
+A pick that changes a clause rides `data-contract.2` ("SCHEDULE_VERSION
+5 is published first, and the merge contract then raises the schedule
+version again, in both repos together"): L4's (b) changes clause 7, and
+L11's (b) may touch clause 10. Clause 4's and 11's stale words, if any,
+are fixed in that same bump, not before. `schedule.test.ts` changes its
+spellings only (item 7): every assert stays, and fero's `test:contract`
+keeps riding it.
+
+`RESERVED` (contract/index.ts) is not a clause, but its meaning changes:
+today it lists the names a property read gives as built-ins and
+operators; under D2 no name hides a key, so it lists the names a call
+takes as a verb or an operator. Its members follow the picks (`tap`
+goes; `update` goes with L3's (a); `sink` stays while the object form
+does, L7; `at` comes), and both `Reserved` unions with it.
+`exportContract()`'s shape is unchanged, so `SCHEMA_VERSION` stays.
+
+**6. Questions for the owner.** Each is asked once, with its options,
+their cost and a pick. The build takes the pick unless the owner
+answers otherwise.
+
+- **L1. What `get()` gives in data.** The record has `await
+  lens.get()` (V5-12 pick 11), for fero, where a read may take a trip;
+  data has none. (a) The value now, as `[value]` gives it. `await
+  lens.get()` still works, so code written for fero's lens runs. Cost:
+  data's type says `T` where fero's says `Promise<T>`, and an `await` on
+  a row whose `then` is a function calls it. (b) A promise of the value.
+  Cost: a microtask a read, and render, `rowOf` and the tests read in
+  sync through something else. **Pick (a)**: a read in data is always
+  here, and a promise adds a turn and gives nothing.
+- **L2. The forms the record does not name**: `[value]`, `[node]`,
+  `snapshot()`, `each(fn)`, `rowCount()`, `first()`, `last()`,
+  `mirror()` and a mirror's `set(view)`, `dispose()`, `rowOf`,
+  `versionOf`, `handleFor`; and the traps that read rows (`in`,
+  `Object.keys`, spread, `for…of`). (a) Each kept as it is, on a lens
+  where it is on a handle today; the traps go, since a lens is an
+  address (`'k' in d` is false, `Object.keys(d)` is empty, spreading
+  throws). Cost: `snapshot()`, `[value]` and `get()` are three spellings
+  of one read. (b) As (a), but `snapshot()` and `[value]` go. Cost: about
+  1,400 uses in tests, render, devtools and fero's world monitor change,
+  and render needs a private read. (c) As (a), with the traps kept. Cost:
+  a lens reads rows through `in` and `Object.keys`, which an address
+  should not. **Pick (a)**: each has users (fero's client uses `each`,
+  its server `[node]` and `dispose()`, its world monitor `[value]`), and
+  `get()` is still the read the record names.
+- **L3. Which writes stay.** LENS 2.5 keeps `lens.set(v)` and
+  `remove()` at a path and drops `f.data.set(k, v)` as a third spelling.
+  (a) `set(v)`, `remove()` and `raf()` at a path; `insert`, `patch`,
+  `ingest`, `promote` on a source's root; `set(k, v)` and `update(v)` go
+  (`d.at(k).set(v)`, `d.k.set(v)`); assignment and `delete` keep
+  throwing. Cost: every `set(k, v)` and `update(v)` line changes (the
+  first-app example, README, most tests). (b) As (a), with `set(k, v)`
+  kept beside `set(v)`. Cost: two spellings, and `set`'s second argument
+  can never be options, as it is on fero's lens (`set(v, { if })`). (c)
+  As (a), and assignment writes (V5-12 pick 6's untyped spelling). Cost:
+  a new way to write, which cannot be typed (LENS 2.1). **Pick (a)**: one
+  spelling a write, as LENS 2.5 chose, and the second argument stays free.
+- **L4. When `connect(fn)` first calls `fn`.** The record's rule is a
+  microtask after `connect()` returns, so `fn` can end its own link
+  (V5-13 pick 2, rule 3; E-56 probe 4: 17 of 17 lifetime cases). (a) At
+  once, inside `connect()` (at the batch's commit inside a batch), as
+  data's sinks are told today. No clause change. Cost: inside the first
+  call a `const h = d.connect(…)` is not set yet, so code ends its link
+  from a later call. (b) A microtask after `connect()` returns. Cost:
+  clause 7 changes, so it rides `data-contract.2`, which waits for the
+  owner to publish SCHEDULE_VERSION 5's work; commits made before the
+  microtask fold into the first call. **Pick (a)** for this step: no
+  clause change; a move to (b) goes with the one bump.
+- **L5. What `c` holds where the lens is one value** (a path, or a
+  scalar view). V5-15 pick 1 sets when a call comes, not what `c` holds.
+  (a) `c.first`, `c.origin`, and `c.diff` with one entry: the row's key,
+  `value` and `prev` read at the lens's path, the row's `version`;
+  `c.recs()` and `c.text()` the records relative to the lens, as
+  `connect([], …)` at a path gives them today. Cost: one entry made a
+  call. (b) `c.first` and `c.origin` only. Cost: a reader that wants the
+  value before keeps it itself. **Pick (a)**: one shape of `c`
+  everywhere, and `prev` is what a field's reader wants.
+- **L6. The link in data: its handle and its ends.** fero's handle has
+  `value`, `ready`, `closed`, `cursor`, `disconnect` and the loop; its
+  ends are `disconnect()`, `{ signal }`, `{ until }`, `break` and the
+  count (CONNECT 2.1 and 2.3). (a) `connect()` gives `{ value,
+  disconnect }` and is a loop; `value` throws after the end (V5-16 pick
+  1); a link ends at `disconnect()`, `{ signal }` (one listener a signal,
+  a set of links), `break`, or the end of the scope it was made in (as
+  today). (b) As (a), plus `ready`, `closed` and `{ until }` with
+  CONNECT 2.3's shape check. Cost: three more words that data alone
+  barely needs: its state is always here, and only a broken backed
+  source fails a link. (c) As (a), without `connect()` with no function.
+  Cost: no loop in data. **Pick (a)**.
+- **L7. Today's other `connect` forms, and the object form of `sink`.**
+  `connect(records)` (compat's permanent v2 profile), `connect(anchor,
+  fn)` (v2 records at a path; the anchor does nothing), `connect(obj,
+  prop)` (fero's world monitor and its perf addon use it; LENS 4.5's own
+  example for data alone); `sink({ apply, init, wantsOrder, origin })`,
+  part 1's open point. (a) Keep `connect(records)` and `connect(obj,
+  prop)`; drop `connect(anchor, fn)` (`connect(fn)` with `c.recs()` does
+  its job); the object form stays `sink(obj)` until part 1's point is
+  answered. (b) Keep all three. Cost: `connect` has six forms. (c) Drop
+  all three. Cost: compat's profile and fero's monitor need another way.
+  **Pick (a)**.
+- **L8. What owns a view made on a lens.** Today a view joins the scope
+  current when it is made (a render mount, a component) and ends with
+  it; elsewhere it lives until its own `dispose()` or its source's; data
+  exports no way to make a scope. (a) As today. Cost: outside render,
+  app code ends each view by hand, and fero's handler run tracks the
+  views it makes. (b) As today, plus one public call that runs a
+  function in a new scope and gives back its end (its name is the
+  owner's); fero runs a handler's call in one. Cost: one new public
+  name. (c) A view ends when its last link ends. Cost: a view with no
+  link has no owner, and a new rule for how long a view lives. **Pick
+  (b)**: it gives data alone what `data-views.1` says, with the kernel's
+  scopes as they are.
+- **L9. `changes()` and `past(pos)` in data.** (a) Not on data's lens:
+  a call throws, naming that data keeps no log; `data-lens.2` would read
+  "get and connect with disconnect; changes and past where a log is".
+  Cost: the ledger row's words change. (b) In data's types, filled only
+  by a source whose backing gives a log, refused elsewhere. Cost: the
+  types offer verbs that throw on every plain source. (c) A log in data.
+  Cost: memory a write, and what V5-12 pick 8 kept out of data. **Pick
+  (a)**: nothing calls them on data's lens (fero's lens is its own), and
+  since a name is a key until it is called, adding them later breaks
+  nothing.
+- **L10. DOM bindings on a path lens.** Today `text()`, `bind()` and an
+  element prop given a path read again in every commit of the source,
+  and call their function each time (D1's review: 10,000 such bindings
+  at about 1,950 times a bare write). (a) Read through the path's link:
+  run only in a commit that changes the value there (data's rule).
+  Cost: a binding's function is called fewer times, which changes
+  render's promise "recompute on the view's commit". (b) As today. Cost:
+  the bindings' cost stays. **Pick (a)**.
+- **L11. A key named `__proto__`.** fero's leader refuses it, at `at()`
+  too (V5-15 pick 6); data keeps it as an own field today, and ANYPATH
+  lists it among data's own path holes, for data's owner. (a) As today:
+  the lens passes it like any key. (b) Refused by `at()` and as a step.
+  Cost: a write that works today throws, and maybe a clause 10 change
+  (`data-contract.2`). **Pick (a)**: the lens changes no write; data's
+  holes stay their own list.
+
+Not asked, since a pick above settles it or no meaning changes: the
+texts of the errors follow data's form (`data: …`, naming the way) and
+are listed for the owner at the review; the shipped type names `Data`,
+`ReadonlyData`, `OrderedData` and `Mirror` stay, now typing a lens.
+
+**7. The plan of the build.** Each sub-step is one commit or a few, and
+each is green alone: `npm test`, `npm run typecheck`, `npm run perf`
+(m7 from B2), `node contract/build-id.mjs --check`, and fero's suites
+against this tree for each change to the api, kernel or seam. The base
+is 8e86153. A bug fix found on the way ships with the test that catches
+it, red on the code before.
+
+- **B1. Readings before any code.** Today's handle with m7's method
+  (below): a step's cost, bytes kept a key one and two deep, a kept
+  handle's verb, a write through steps. They are the "today" column,
+  written down before the lens exists. m1 to m6 are read on the base
+  beside each sub-step's tip, taking turns, not once here.
+- **B2. The lens beside the handle** (api/lens.ts, not exported yet):
+  steps, `at()`, the probe names, symbols, printing, `get()`, the writes
+  (L3), operators on a root and the dedup cache on the node; m7 joins
+  `npm run perf`. Tests:
+  conformance/lens.test.ts, seeded, over a plain source, an array-born
+  one and a backed one: random paths one to four deep, reads and writes
+  through the lens on one runtime and through today's handle on a twin,
+  equal after every write, inside batches and takes too; plus each item
+  of item 2 by hand. Plants that must turn it red: a step that keeps its
+  child (m7's bytes line); `at()` keeping a number a number (the
+  array-born seeds); a symbol let through `at()`; `then` or `toJSON` as a
+  step (the `await` and JSON cases); `get(k)` as a key step; an
+  operator allowed at a path; a write's path one step short at depth 2.
+- **B3. The read verbs**: `connect(fn)` on a root (part 1's sink code),
+  at a path and on a scalar (D1's `connectKey`, data's rule), `connect()`
+  and the loop, `disconnect`, `{ signal }`, the scope end (L4 to L7).
+  Tests: seeded links at every depth over seeded writes at every depth,
+  against a model that folds today's `connect([], …)` records and states
+  the rule outright (above, at, below, beside); E-56's 17 lifetime cases;
+  every end twice and in each order. Plants: a link told of a write
+  beside it; one told of a write above that left its value the same
+  object; `disconnect()` twice throwing or leaving a listener; a
+  listener a link on one signal (counted); a `break` that leaves the
+  link live; a path link's value not frozen.
+- **B4. Views owned** (L8): the seeded check of item 4, and the scope
+  call with its types if L8's (b) is taken. Plant: a view that does not
+  join its scope (E-55's `viewleak`).
+- **B5. A lens told apart where a handle is today**, both forms
+  accepted, no behaviour change: render's `isView`, `nodeOf`,
+  `readerOf`, `vnodeEq`, `staticProp`, `bindAttr`, its `raf(target)` and
+  the `on…` listener check; render/builders.ts' `isViewLike` and
+  `isPropsObject`; jsx's `isViewLike` and its function child (a render
+  prop); devtools' `resolveNode`; ops/reactive.ts' `reactiveArg`; the
+  api's `operatorCall`, `rowOf`, `setRowOfArg` and `$`'s refusal. Each
+  checks data's private symbol before any `typeof … === 'function'`.
+  Tests: a lens given to each. Plant: the `on…` check before the brand,
+  which binds a lens as a listener.
+- **B6. The switch** (breaking): `$()`, `backed()`, `handleFor()` and
+  the operators give lenses; the handle goes, and its code moves to the
+  test side (conformance/model/handle.ts, out of the main entry's cone)
+  as B2's and B3's model; `tap`, `sink(fn)`, `get(k)` and the forms L2,
+  L3 and L7 drop go. With it, in the same commit: every test moved to
+  the lens's spellings (schedule.test.ts's asserts unchanged); m5's
+  `tap(() => {})` below each view becomes `values()`, also a view whose
+  rows are its parent's, so the copy counts stay exact, and the base is
+  read again on that shape; m6 makes each reader's lens and each
+  writer's leaf lens before it times, so it times the index and not the
+  steps; `RESERVED` and both `Reserved` unions; the shipped types
+  (public.d.ts, jsx-runtime.d.ts and devtools.d.ts where they name a
+  handle, surface.ts, the `check.public.*` fixtures: a typed lens after
+  E-55 claim 5's sketch, its lines that must not compile as biting
+  negatives; still four programs); compat with no code change
+  (`connect(records)` reaches `V2RecordSink` as today); README,
+  the repo's guide, STATUS.md; the site's sections (eight of them use the
+  handle), `site/lib` and
+  `site/gen` made again (tracked while the repo's Actions are locked),
+  the audit at 0 problems where a browser can run it; examples/first-app
+  (`get(key).set`, `get(key).remove()`, `set(key, row)`, `[value]`) and
+  its check ending `ok first-app`; BUILD_ID; `npm run pack:check` (one
+  module more: 48 files, 41 of them `dist` modules).
+- **B7. DOM bindings on a path** (L10's (a)): `text()`, `bind()` and
+  element props given a path read through its link. Tests: a binding's
+  function counted against a model of data's rule. Plant: the binding
+  told in every commit.
+
+**Speed lines**, fixed now from the record's numbers. Method (E-55's
+`bench/step.mjs`): keys spread as row (j × 7919) mod N, 200,000 ops a
+way, the median of 5 rounds, the ways interleaved, a full GC before each
+round; a step's share is (two steps and a read, less the direct read) /
+2. The direct read is the source node's `get(k)` and the field read,
+with no handle; the direct write the node's `write` the verb turns into.
+Judged in a new gate, perf/m7-lens.ts, beside the six:
+
+| Line | Bar | From |
+|---|---|---|
+| bytes kept a key, 100,000 keys stepped and read, one and two deep | ≤ 16 B (prototype 0 to 0.3; today 318, and 990 to 1,333) | E-55 claim 2 |
+| a step's share, one key again and again, at 10^3, 10^5, 10^6 rows | ≤ 150 ns (prototype 49 to 99) | E-55 claim 1 |
+| a step's share, keys spread, at 10^3 and 10^5 | ≤ 150 ns (54 to 67; 95 to 236, median 116) | E-55 claim 1 |
+| a step's share, keys spread, at 10^6 | recorded, not judged (162 to 222, median 205: the record's one missed cell) | V5-12 pick 10; its amendment |
+| `d.at(k1, k2).get()` over the direct read, keys spread at 10^3 and 10^5 | ≤ 300 ns, the bar of the two steps it stands for (data's `at` passes the root's `Proxy`; the record's −79 to +33 is the no-`Proxy` `f.at`) | E-55 claim 1 |
+| a kept lens's `get()` and `set(v)` over the direct call | ≤ 200 ns (−63 to +24) | E-55 claim 1 |
+| a write through two steps over the direct write | ≤ +1.0 µs (+0.18 to +0.73) | E-55 claim 3 |
+| a write through a kept lens over the direct write, at 10^3 and 10^5 (10^6 recorded: the record's edge) | ≤ +0.3 µs (−0.03 to +0.42) | E-55 claim 3 |
+| `connect(fn)` on a root: a commit's delivery | within 1.10 times part 1's `sink(fn)`, the same code. Against no sink it is recorded: part 1 reads about 0.3 µs over an object sink (its open point on read costs), where the record's bar is 198 ns | E-55 claim 10 (92 to 198 ns; data's own delivery 63 to 122); part 1's finding |
+| a link at a path: a commit that changes its row | ≤ 198 ns over D1's reader of that key, with `c` made only when read | E-55 claim 10 |
+| 10,000 path links on 100,000 rows over none | ≤ 1.3 (m6's bar, on the lens form) | data-paths.1; E-55 claim 8 |
+| (B7) 10,000 DOM bindings on paths of one source over none | ≤ 1.3 (today about 1,950) | D1's review |
+| m1 to m6 | not slower: each passes with no ceiling moved, and base against tip, three rounds each taking turns, the tip's median within 1.10 times the base's for each judged number, a second set of three deciding any number over (both written down) | D1's readings (rounds taking turns, a second set); the 1.10 is fixed here |
+
+A bar missed after real speed work is not moved: the readings are
+written down, and a looser bar is the owner's (as D1's frame said).
+
+**What fero changes** (in fero's own step, its pin moved after AD, as
+SURFACE 6 says; data's tree is linked for the suite runs):
+
+- client/src/data.ts: `d.sink((_v, c) => …)` becomes `d.connect((_v, c)
+  => …)`; it sees the same calls under L4's (a). `d.each`, `rowOf`,
+  `versionOf`, `lane(d)`, `$({}, { runtime, name })`, `Commit` and
+  `HotRecord` are unchanged under L2's (a). Its own `freeze` stays.
+- server/backing.ts: `backed(b, { runtime, name }) as Data` with
+  `ReadonlyData` stays (the name now types a lens); `d[node].broken` and
+  `.disposed` stay (`[node]` is a symbol, not a step); `dispose()` at
+  close stays (L2's (a)). The data an app gets through `data(name)` is a
+  lens: its `get(k)` becomes `at(k)`.
+- server/test/backing.test.ts, world/outputs.ts (`connect(anchor, 'v')`,
+  `[value]`, `dispose()`, the operators) and perf/addon/server.ts
+  (`sum().connect(box, 'v')`, `$`, `rowOf`): unchanged under the picks,
+  but for any `get(k)`.
+- fero's own lens (client/src/lens.ts) is fero's, and its `test:contract`
+  keeps riding conformance/schedule.test.ts.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
