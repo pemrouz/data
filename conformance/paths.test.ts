@@ -724,3 +724,258 @@ test('paths: the index filter, grown and made again, never hides a reader', () =
     }
   }
 })
+
+// ── single cases the seeded run does not draw (D1's review) ─────────────────
+
+// A reference backing with faults to arm: the bytes of a take's row for a
+// key in badIn refused by the decoder (tag 0xEE, as seam/backed.test.ts's
+// faultable does); find() throwing for a key in findThrows; numOf()
+// counted, and throwing once numOfThrows is set; hook run once after the
+// next notice (a call from inside a take).
+function rigged(rows: Record<string, unknown>) {
+  const ref = new RefBacking({ rows })
+  const rig = { badIn: new Set<string>(), findThrows: new Set<string>(), numOfThrows: false, numOfCalls: 0, hook: null as (() => void) | null }
+  let bytes: Uint8Array | null = null
+  const backing: RowBacking = {
+    bind: (t: Teller) =>
+      ref.bind({
+        begin: (b) => {
+          bytes = b
+          t.begin(b)
+        },
+        notice: (flags, num, ver, at, len, pat, plen) => {
+          if (at >= 0 && rig.badIn.has(ref.keyOf(num) as string)) (bytes as Uint8Array)[at] = 0xee
+          t.notice(flags, num, ver, at, len, pat, plen)
+          const f = rig.hook
+          rig.hook = null
+          f?.()
+        },
+        again: (...a) => t.again(...a),
+        end: () => t.end(),
+        abort: (r) => t.abort(r),
+      }),
+    size: () => ref.size(),
+    find: (k, o) => {
+      if (rig.findThrows.has(k)) throw new Error(`find(${k}) refused by the test`)
+      return ref.find(k, o)
+    },
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => {
+      rig.numOfCalls++
+      if (rig.numOfThrows) throw new Error(`numOf(${k}) refused by the test`)
+      return ref.numOf(k)
+    },
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  return { ref, backing, rig }
+}
+
+const NOT_A_VALUE = /the backing gave a row whose bytes are not a value \(BACKING\.md section 4\)/
+
+// X. A source disposed by its own reader: the readers and sinks after it in
+// that commit are told nothing, as when each reader was an effect (the
+// source's dispose marked them all dead). Plant: PathIndex.dropAll leaves
+// its readers alive (r2 and r3 told).
+test('paths: a source disposed by its own reader tells no reader or sink after it, in that commit or later', () => {
+  for (const form of ['public', 'kernel'] as const) {
+    const rt = new Runtime()
+    const s = $({ a: { n: 1 }, b: { n: 1 } }, { runtime: rt })
+    const log: string[] = []
+    const on = (key: string, name: string, then?: () => void): void => {
+      const fn = () => {
+        log.push(name)
+        then?.()
+      }
+      if (form === 'public') s.get(key).connect({}, fn, { initial: false })
+      else connectKey(s[node], key, { origin: null, apply: fn })
+    }
+    on('a', 'r1', () => s.dispose())
+    on('a', 'r2')
+    on('b', 'r3')
+    s.sink({ apply: () => log.push('sink') })
+    rt.batch(() => {
+      s.get('a').set('n', 2)
+      s.get('b').set('n', 2)
+    })
+    assert.deepEqual(log, ['r1'], `${form}: no one after the reader that disposed the source`)
+    s.get('a').set('n', 3) // a disposed plain source still takes writes, and tells no one
+    s.get('b').set('n', 3)
+    assert.deepEqual(log, ['r1'], `${form}: nor later`)
+    assert.equal(s[node].paths, null)
+  }
+})
+
+// Y. A backed source broken in the middle of its effect phase, by a read in
+// a reader's delivery: the readers and the sink after it are told nothing,
+// and the flush names the fault. Plant: no broke check before a reader in
+// Runtime.withPaths's merge (r2 and r3 told).
+test('paths: a backed source broken by a read inside a reader\'s delivery tells no reader or sink after it', () => {
+  const rt = new Runtime()
+  const { ref, backing, rig } = rigged({ a: { n: 1 }, b: { n: 1 }, z: { n: 0 } })
+  const B = backed(backing, { runtime: rt })
+  const log: string[] = []
+  B.get('a').connect({}, () => {
+    log.push('r1')
+    rig.findThrows.add('z')
+    try {
+      void B.get('z')[value]
+    } catch {
+      log.push('r1: the read threw')
+    }
+  }, { initial: false })
+  B.get('a').connect({}, () => log.push('r2'), { initial: false })
+  B.sink({ apply: () => log.push('sink') })
+  B.get('b').connect({}, () => log.push('r3'), { initial: false })
+  ref.write('z', ['n'], 1)
+  ref.take() // a priming take, of a row no reader holds
+  log.push('primed')
+  ref.write('a', ['n'], 2)
+  ref.write('b', ['n'], 2)
+  let threw: unknown = null
+  try {
+    ref.take()
+  } catch (e) {
+    threw = e
+  }
+  assert.deepEqual(log, ['sink', 'primed', 'r1', 'r1: the read threw'])
+  assert.ok(threw instanceof AggregateError, 'the flush throws')
+  assert.ok(threw.errors.some((e: any) => /find\(\) threw/.test(e.message) && e === B[node].fault), 'naming the fault')
+  assert.equal(B[node].broken, true)
+})
+
+// Z. The early pass: a reader's delta, its rows made, is made before any
+// attach of the commit runs, so bad bytes in its row break the source
+// before the attaches deferred into the take run, and both are refused.
+// Plant: no collect in Runtime.commitOnce's early pass (both attach).
+test('paths: bad bytes in a held row break a backed source before the attaches deferred into its take run', () => {
+  const rt = new Runtime()
+  const { ref, backing, rig } = rigged({ a: { n: 1 }, b: { n: 1 } })
+  const B = backed(backing, { runtime: rt })
+  const log: string[] = []
+  B.get('a').connect({}, () => log.push('r1'), { initial: false })
+  ref.write('b', ['n'], 2)
+  ref.take() // a priming take (the first after listening turns on is read again, with no notice)
+  let sinkMade = false
+  let readerMade = false
+  rig.hook = () => {
+    // from inside the take: both wait for its commit (clause 7)
+    B.sink({ apply: () => log.push('sink') })
+    sinkMade = true
+    B.get('b').connect({}, () => log.push('r2'), { initial: false })
+    readerMade = true
+  }
+  ref.write('a', ['n'], 2)
+  rig.badIn.add('a')
+  let threw: unknown = null
+  try {
+    ref.take()
+  } catch (e) {
+    threw = e
+  }
+  assert.ok(sinkMade && readerMade, 'both were asked for inside the take')
+  assert.deepEqual(log, [])
+  assert.equal(B[node].broken, true)
+  assert.ok(threw instanceof AggregateError, 'the flush throws')
+  assert.ok(threw.errors.some((e: any) => e === B[node].fault && NOT_A_VALUE.test(e.message)), 'the fault, named')
+  assert.equal(B[node].effects.length, 0, 'the sink was refused')
+  assert.equal(B[node].paths?.readers, 1, 'the reader on b was refused')
+  // each refusal throws the fault itself in the commit it broke in, so the
+  // flush names it once (BACKING.md section 4)
+  assert.deepEqual(threw.errors, [B[node].fault], 'the fault, once')
+})
+
+// A slot whose last reader went is taken out of the index. Plant: a plain
+// node's slot left filed after its last reader (9,999 slots).
+test('paths: 10,000 readers on distinct keys, all but one disposed, leave one slot filed', () => {
+  const rt = new Runtime()
+  const rows: Record<string, { n: number }> = {}
+  for (let i = 0; i < 10_000; i++) rows['k' + i] = { n: i }
+  const s = $(rows, { runtime: rt })
+  const subs: SubscriptionHandle[] = []
+  for (let i = 0; i < 10_000; i++) subs.push(s.get('k' + i).connect({}, () => {}, { initial: false }))
+  assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [10_000, 10_000])
+  for (let i = 0; i < 10_000; i++) if (i !== 4321) subs[i].dispose()
+  assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [1, 1])
+  let told = 0
+  connectKey(s[node], 'k4321', { origin: null, apply: () => told++ })
+  assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [2, 1], 'a second reader of the key shares its slot')
+  for (let i = 0; i < 10_000; i++) s.get('k' + i).set('n', -i)
+  assert.equal(told, 1)
+  subs[4321].dispose()
+  assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [1, 1])
+})
+
+// One change in what is met (STATUS.md, D1's "What landed", decided before
+// the code in the frame's item 5, as BACKING.md section 4 says a fault is
+// met "wherever data meets" it): a backed source whose only listeners are
+// path readers makes the rows of the keys they hold, and no other, so bad
+// bytes in a row no reader holds are not met. A source with an effect
+// beside them makes every row of the batch, and breaks, as before. Plant:
+// the index makes every row of the batch (the source breaks).
+test('paths: bad bytes in a row no reader holds are not met while only path readers listen; with a sink beside them the source breaks', () => {
+  for (const withSink of [false, true]) {
+    const rt = new Runtime()
+    const { ref, backing, rig } = rigged({ a: { n: 1 }, c: { n: 1 } })
+    const B = backed(backing, { runtime: rt })
+    const log: string[] = []
+    B.get('a').connect({}, (r: any) => log.push('a ' + JSON.stringify(r)), { initial: false })
+    if (withSink) B.sink({ apply: (b: any) => log.push('sink ' + b.rows.map((d: any) => d.key).join()) })
+    ref.write('a', ['n'], 2) // a priming take
+    ref.write('c', ['n'], 2)
+    ref.take()
+    const primed = withSink ? ['a {"type":"update","key":[],"value":{"n":2}}', 'sink a,c'] : ['a {"type":"update","key":[],"value":{"n":2}}']
+    assert.deepEqual(log, primed)
+    ref.write('c', ['n'], 3)
+    rig.badIn.add('c')
+    let threw: unknown = null
+    try {
+      ref.take()
+    } catch (e) {
+      threw = e
+    }
+    assert.deepEqual(log, primed, 'nothing told')
+    if (!withSink) {
+      assert.equal(threw, null)
+      assert.equal(B[node].broken, false, 'the source stays usable')
+      rig.badIn.clear()
+      assert.deepEqual(B.get('c')[value], { n: 3 }, 'its row, read from the backing')
+      ref.write('a', ['n'], 4)
+      ref.take()
+      assert.deepEqual(log.slice(primed.length), ['a {"type":"update","key":[],"value":{"n":4}}'])
+    } else {
+      assert.ok(threw instanceof AggregateError)
+      assert.ok(threw.errors.some((e: any) => e === B[node].fault && NOT_A_VALUE.test(e.message)))
+      assert.equal(B[node].broken, true)
+    }
+  }
+})
+
+// A path reader on a backed source costs one numOf() for each new key as it
+// attaches, with initial: false too (BACKING.md section 5 item 2: a text
+// key coming in is turned into a row number through the backing); a second
+// reader of a key costs none. numOf() that throws there breaks the source,
+// and the connect throws. Plants: numOf for every reader (the count); its
+// throw swallowed, the key left waiting (no throw, the source not broken).
+test('paths: a path reader on a backed source costs one numOf() a new key at its attach; one that throws breaks the source', () => {
+  const rt = new Runtime()
+  const { ref, backing, rig } = rigged({ a: { n: 1 }, b: { n: 1 } })
+  const B = backed(backing, { runtime: rt })
+  const n0 = rig.numOfCalls
+  const told: string[] = []
+  B.get('a').connect({}, () => told.push('a1'), { initial: false })
+  assert.equal(rig.numOfCalls - n0, 1, 'one numOf() for a new key')
+  B.get('a').connect({}, () => told.push('a2'), { initial: false })
+  assert.equal(rig.numOfCalls - n0, 1, 'none for a second reader of it')
+  B.get('nope').connect({}, () => told.push('nope'), { initial: false })
+  assert.equal(rig.numOfCalls - n0, 2, 'one for a key with no row')
+  ref.write('a', ['n'], 2)
+  ref.set('nope', { n: 0 })
+  ref.take()
+  assert.deepEqual(told, ['a1', 'a2', 'nope'])
+  rig.numOfThrows = true
+  assert.throws(() => B.get('b').connect({}, () => told.push('b'), { initial: false }), /numOf\(\) threw .*numOf\(b\) refused by the test/)
+  assert.equal(B[node].broken, true)
+  assert.throws(() => B.get('a')[value], /is broken, since/)
+})
