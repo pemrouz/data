@@ -24,18 +24,20 @@
 // 2. the deliveries, counted (machine-independent): each write to a row
 //    with a reader tells that reader once, and no write tells another.
 //
-// Methodology: one process; a full GC before each sample (--expose-gc);
-// each K warmed, then its writes a sample fixed once from a timed probe, at
-// about 100 ms of writes (at least 1,000, at most 100,000, a whole number
-// of reader spacings); values monotonic, so every write is real; the write
-// cursor of each source runs on across samples, over every row in turn.
+// Methodology: one process; a full GC before each sample (--expose-gc),
+// then 200 ms for the collector's own threads to finish (settled, below);
+// every K warmed (100 ms of writes each), then each K's writes a sample
+// fixed once from a timed probe of 50 ms or more, at about 100 ms of writes
+// (at least 1,000, at most 100,000, a whole number of reader spacings);
+// values monotonic, so every write is real; the write cursor of each source
+// runs on across samples, over every row in turn.
 //
-// Readings (the 4-core box, under its perf lock; ns a write, the median of
-// 9 runs; STATUS.md has every run):
-//   base (the old walk, data-5 at 089fbe0, 2026-12-25): K = 0 2,579;
-//     K = 10 2,865; K = 100 7,303; K = 1,000 36,121; K = 10,000 469,021;
-//     K = 100,000 4,972,940. K = 10,000 over K = 0: 166.9 (lowest 118.2,
-//     highest 218.9): FAIL, as the old walk must.
+// Readings (the 4-core box, under its perf lock, 2026-12-25; ns a write,
+// the median of 9 runs; STATUS.md has every run):
+//   base (the old walk, data-5 at 089fbe0): K = 0 2,532; K = 10 2,683;
+//     K = 100 6,580; K = 1,000 36,889; K = 10,000 490,878; K = 100,000
+//     5,355,761. K = 10,000 over K = 0: 196.7 (lowest 135.0, highest
+//     234.6), and 186.7 on a second run: FAIL, as the old walk must.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m6-paths.ts
 
@@ -49,6 +51,17 @@ if (typeof global.gc !== 'function') {
 const gc = () => {
   global.gc()
   global.gc()
+}
+// A full GC, then a pause: after a full collection of this heap (six
+// sources of 100,000 rows and their handles, about 1.2 GB) the collector
+// keeps working on its own threads, and a sample timed at once meets it
+// (one source's 30 samples of 40,000 writes: 2,025 to 3,760 ns a write,
+// quartiles 2,498 and 3,326, at once; 1,636 to 2,468, quartiles 1,936 and
+// 2,206, after 200 ms).
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const settled = async () => {
+  gc()
+  await sleep(200)
 }
 const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
 
@@ -71,6 +84,7 @@ const seed = (): Record<string, unknown> => {
 type Case = {
   K: number
   spacing: number // rows between two readers (N when K = 0: none is met)
+  unit: number // a sample's writes are a whole number of these: the spacing (1 when K = 0)
   s: any
   told: number // deliveries, all readers
   cursor: number // the next row written
@@ -83,7 +97,7 @@ type Case = {
 function make(K: number): Case {
   const s = $(seed(), { runtime: new Runtime() })
   s.promote()
-  const c: Case = { K, spacing: K === 0 ? N : N / K, s, told: 0, cursor: 0, written: 0, v: 1e9, W: 0, ns: [] }
+  const c: Case = { K, spacing: K === 0 ? N : N / K, unit: K === 0 ? 1 : N / K, s, told: 0, cursor: 0, written: 0, v: 1e9, W: 0, ns: [] }
   const fn = () => {
     c.told++
   }
@@ -113,14 +127,27 @@ function writes(c: Case, w: number): number {
 // when i is a multiple of the spacing (N is a multiple of every spacing)
 const due = (c: Case) => (c.K === 0 ? 0 : Math.ceil(c.written / c.spacing))
 
+// Writes in whole spacings until at least ms of them have run; their ns a
+// write.
+function timed(c: Case, ms: number): number {
+  const chunk = c.unit * Math.max(1, Math.ceil(1000 / c.unit))
+  let t = 0
+  let w = 0
+  while (t < ms * 1e6) {
+    t += writes(c, chunk) * chunk
+    w += chunk
+  }
+  return t / w
+}
+
 const cases = KS.map(make)
+for (const c of cases) timed(c, 100) // every K warmed first, so each probe meets the same code
 for (const c of cases) {
-  writes(c, c.spacing * Math.max(1, Math.ceil(1000 / c.spacing))) // warm
-  gc()
-  const probe = writes(c, c.spacing * Math.max(1, Math.ceil(1000 / c.spacing)))
+  await settled()
+  const probe = timed(c, 50)
   let W = Math.round(TARGET_NS / probe)
   W = Math.min(100_000, Math.max(1_000, W))
-  W = Math.max(c.spacing, W - (W % c.spacing))
+  W = Math.max(c.unit, W - (W % c.unit))
   c.W = W
 }
 
@@ -129,7 +156,7 @@ const ratioAll: number[] = []
 for (let r = 0; r < RUNS; r++) {
   for (let j = 0; j < cases.length; j++) {
     const c = cases[(j + r) % cases.length] // the Ks take turns, so drift meets each alike
-    gc()
+    await settled()
     c.ns.push(writes(c, c.W))
   }
   const at = (K: number) => cases[KS.indexOf(K)].ns[r]
