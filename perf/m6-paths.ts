@@ -62,7 +62,10 @@
 //     10,000 490,878; K = 100,000 5,355,761. K = 10,000 over K = 0: 196.7
 //     (lowest 135.0, highest 234.6), and 186.7 on a second run: FAIL, as
 //     the old walk must.
-//   D1 and its review's fixes: STATUS.md, "The review of D1, fixed".
+//   D1 and its review's fixes: STATUS.md, "The review of D1, fixed: as
+//     built". By this method, at the review's tip, seven runs: medians
+//     1.282, 1.151, 1.063, 1.164, 0.965, 0.805 and 0.945 (inside npm run
+//     perf), each PASS; single runs 0.6 to 2.7. The count line 0.0248.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m6-paths.ts
 

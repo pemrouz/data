@@ -3321,16 +3321,25 @@ shipped types did not change, fero's pin did not move.
   text-keyed delta a key, its rows made, in the early pass beside
   `translateEarly`. A path reader is a whole-row listener (`relisten`).
 - **Not moved**, as item 1 decided: the DOM's `text()` and `bind()` on a
-  child handle and a reactive argument given as one; `tap`, compat's
-  `connectRecords` and `V2RecordSink`; `sink`, `wireSink` and `connect`
-  on views.
+  child handle (D2's, below the review); `tap`, compat's `connectRecords`
+  and `V2RecordSink`, which are whole-view subscriptions, not path
+  readers; `sink`, `wireSink` and `connect` on views. A reactive argument
+  given as a child handle was left too; the review moved it (below).
 - **One change in what is met** (item 5 said so): a numbered source's
   rows are made only for the keys a reader holds. Before, the
   translator made every row of the batch for the path readers, so a
   fault in the bytes of a row no one reads broke the source in that
   commit; now, with only path readers listening, that commit does not
   meet it. A source with an effect
-  still makes every row of the batch, as before.
+  still makes every row of the batch, as before. This was decided in
+  item 5 before the code, and it follows BACKING.md section 4 (a fault is
+  met wherever data meets one: with only path readers listening, data
+  no longer meets that row). And a path reader on a backed source costs
+  one `numOf()` as it attaches, for a key no reader holds yet, with
+  `initial: false` too; a `numOf` that throws there makes the connect
+  throw and breaks the source. BACKING.md section 5 item 2 allows it (a
+  text key coming in is turned into a row number through the backing,
+  `numOf`). Both are pinned since the review (below).
 
 **Tests.** conformance/paths.test.ts: 50 seeds of 110 steps, two worlds
 (the index, and a copy of the old walk) with one log each, equal after
@@ -3373,17 +3382,18 @@ base is data-5 at 089fbe0 with the gates of 0441699 and b728977)
   over the bar. With the first two fixes and no wait after the GC: 0.997
   (0.730 to 1.485), 1.150 (0.670 to 2.035) and 1.544 (0.978 to 2.320).
   While it was built: 1.679, 1.399, 1.836 and 1.086 before the bit
-  filter, 1.236 and 1.765 after it. Whether the new sampling stands is
-  the owner's (below).
+  filter, 1.236 and 1.765 after it. Whether the new sampling stands was
+  left to the owner here; the review answered it by the project's rule
+  (below, item 1): changes 1 and 2 stand, change 3 does not decide.
 - **The cost on one source** (a scratch reading, not a gate: one source
   of 100,000 rows, 15 pairs of samples, 10,000 readers attached and
   disposed between them, so the heap's layout is the same): 1.161, 1.299
   and 1.110 with the readers on every tenth row; 1.204 with them on keys
   never written (nothing told); 1.170 and 1.038 for `connectKey`'s
   readers on keys never written; 0.998 at K = 10; 1.111 at K = 1,000.
-  Single samples range from 0.5 to 2.7 on this box, so the index's own
-  cost at K = 10,000 is somewhere about 5 to 25 %, and most of it does not
-  come from the readers told.
+  Single samples range from 0.5 to 2.7 on this box. What the index costs
+  a write was read again in the review, on a small heap (below, "The
+  review of D1, fixed: as built").
 - **m3's lane at 10^6 keys** (ceiling 3.162): best rounds 1.576, 1.621,
   1.569 and 1.590 µs/rec, against the base's 1.509, 1.581 and 1.566.
   frame-16 at 10^4: best 0.333, 0.380, 0.384, 0.369 (base 0.389, 0.432);
@@ -3423,7 +3433,8 @@ in the commit; the batch's adds still file its waiting keys); an index
 dropped while its readers are told gives up its lists for new ones, the
 runtime telling on from those it holds, each reader checked dead; every
 effect takes a stamp as it connects, on any node; the test's floors at
-about half of what its seeds give; m6's three sampling fixes (b728977);
+about half of what its seeds give; m6's three sampling fixes (b728977;
+the review kept the first two, and the third no longer decides);
 m6 joins `npm run perf` with the index, not before.
 
 **For the owner:**
@@ -3433,10 +3444,13 @@ m6 joins `npm run perf` with the index, not before.
   in two runs of three (1.113 to 1.361), and without the wait after the
   GC in one of three (0.997 to 1.544). Either way the margin is thin on
   this box, so `npm run perf` may fail now and then on m6 alone. The bar
-  is not moved; a looser bar is yours.
+  is not moved; a looser bar is yours. *(Answered in the review, item 1
+  below: changes 1 and 2 stand, change 3 does not decide.)*
 - The DOM's `text()` and `bind()` on a child handle, and a reactive
   argument given as one, still read their value in every commit of their
   node (item 1): moving them changes when a binding's function runs.
+  *(The review moved the reactive argument, item 3 below; the DOM's
+  bindings are D2's.)*
 - A fault in a numbered row no reader holds is no longer met in its
   commit when only path readers listen (above).
 
@@ -3528,9 +3542,267 @@ written here first, before the code or the run it decides (2026-12-25).
    source the reader costs one `numOf()` as it attaches (as a path reader
    does), and a take that does not touch its row no longer reads the row.
    What stays: 1,000 child-handle arguments that all move in one commit
-   still queue one write each, so the cap still counts 1,000 and throws.
+   still queue one write each, so the cap still counts them and throws
+   *(counted after the code: each counts twice, its queued write and the
+   commit it makes, so 500 pass and 501 throw; open points, below)*.
    That is a limit that stays (open points, below), not a fault of the
    index.
+
+### The review of D1, fixed: as built
+
+Built as decided above, on 36532f5, 2026-12-25: the method and the count
+line (74b5036, d4fe3e9), the reactive argument (3b2822b, debc822), the
+tests (2f5c87b), the comments (e9cde46), four speed cuts (c25979c,
+4fb73c1, b4dd45d, dea843e) and the site's engine (dc8dc77). No SCHEDULE
+clause changed (`SCHEDULE_VERSION` stays 6), no public verb, the shipped
+types did not change, fero's pin did not move.
+
+- **m6's method** (items 1 and 2). The judged runs take a full GC before
+  each sample and nothing more; changes 1 and 2 stay. `M6_SETTLED=1`
+  prints a second reading of 9 more runs with the 200 ms pause, marked
+  as not judged. The count line runs after the timed part. The index
+  counts its Map lookups (`lookups`) and the readers it visits in the
+  slots it finds (`visited`): two integer adds on the path the filter
+  already let through. The line stops as soon as the count passes what
+  the bound allows for all the writes (the count only grows, and a walk
+  of every reader would take hours). It reads 2,482 lookups and 0
+  readers visited over 100,000 writes, 0.0248 a write, in every run (the
+  keys and the hash are fixed, so it does not move), against 0.024
+  expected. Planted, it goes red: a filter that is off passes the bound
+  after 6,251 writes; a walk of every reader at the first write (100,000
+  visits) *(checked)*.
+- **The reactive argument** (item 3). `bindParam` files a child handle of
+  a source in the source's index (`connectKey` on its row key) and keeps
+  the value last handed on, skipping `onChange` when the new one is the
+  same. ops imports no api, so the api tells it which arguments are
+  child handles (`setRowOfArg`, set once at the api's load). Tests in
+  ops/reactive.test.ts, each seen red on 36532f5 *(checked)*: 1,000 views
+  `t.gt('n', s.get('k' + i).get('n'))` over a source of 2,000 rows, a
+  write to a row none reads and a write to an argument's row that leaves
+  its value, alone and in batches, the views' rows checked after each
+  (the cap's error before), and, white-box, the arguments readers in the
+  index, not effects (red on the index alone); 1,000 views on 1,000
+  fields of one row and a write to another field (the cap's error
+  before; red on the skip alone, with the index kept); a backed source
+  whose take does not touch the argument's row does not read it (read at
+  every take before; red on the index alone, with the skip kept); a
+  `between` whose bounds are asked again with the same value while its
+  first write waits makes 3 commits, not 4 (the one trace that moves,
+  item 3). One more pins that the param
+  write is queued at the argument's place among the source's effects; it
+  passes before and after. Three tests that counted a node's effects to
+  see an argument's subscription come and go count its path readers too
+  (`PathIndex.readers`). *Decided:* conformance/born.test.ts runs 40
+  seeds, not 30. With no param write for a value that did not move,
+  fewer views made in a batch keep a birth (born 1,355 to 1,186 at 30
+  seeds, dedupBorn 58 to 44), so two floors (1,200 and 50) were missed;
+  the floors stay and the run grows until it meets them again (born
+  1,578, dedupBorn 55; about 2.6 s).
+- **Tests the review found missing** (conformance/paths.test.ts), each a
+  case of its own, not seeded, each seen red on its plant in a scratch
+  copy, the plant put back after *(checked)*:
+  - X, a source disposed by its own reader (r1 on 'a' disposes it; r2 on
+    'a', r3 on 'b' and a sink after it are told nothing, then or later,
+    through the public connect and `connectKey`). Plant: `dropAll` leaves
+    its readers alive.
+  - Y, a backed source broken mid-phase (r1's delivery reads a row whose
+    `find()` throws; r2, a sink and r3 after it are told nothing, the
+    take's flush names the fault). Plant: no broke check before a reader
+    in `withPaths`'s merge.
+  - Z, the early pass (a reader on 'a', a take whose bytes for 'a' are
+    bad, a sink and a reader on 'b' asked for inside the take: both
+    attaches refused, the flush's errors exactly the fault). Plant: no
+    collect in the early pass.
+  - A slot left filed (10,000 readers on distinct keys, all but one
+    disposed: one slot). Plant: a plain slot left filed after its last
+    reader.
+  - A fault in a row no reader holds (a priming take, then bad bytes for
+    a row no reader holds: the source stays usable and nothing is told;
+    with a sink beside the readers it breaks, as before). Plant: the
+    index makes every row of the batch.
+  - `numOf` at a path attach (one call a new key, with `initial: false`
+    too, none for a second reader of the key; one that throws makes the
+    connect throw and breaks the source). Plants: `numOf` for every
+    reader; its throw swallowed, the key left waiting.
+  - With C3, below: readers of 3, 5, 32, 33 and 100 keys in one batch,
+    attached from the last key to the first with sinks between, told in
+    attach order. Plants: a wrong insertion sort (the seeded test goes
+    red too); an index sort the wrong way round (only this test: the
+    seeded run never tells more than 32 readers in one commit).
+  A first take after listening turns on is told as read-again items with
+  no notice (the reference backing reads again after any moment of not
+  listening), so the cases that need a notice take a priming take first.
+- **Comments** (e9cde46): the merge is in `Runtime.withPaths`, which
+  commitOnce's effect phase calls; the hit check against the key cache is
+  a guard only (it cannot fire while the backing keeps B6 and the source
+  listens); a raw `connectKey` with a NaN key finds the Store's row at
+  NaN, both Maps comparing by SameValueZero, and `get()` never makes such
+  a key; textkeys.ts's long line rewrapped.
+
+**Speed** (the 4-core box, the exclusive perf lock, each cut against the
+tree just before it, the two trees in one process taking turns unless
+said, both orders; other work may have run on the box beside it)
+*(measured)*:
+
+- **C2, connectPath's delivery** (c25979c): a path step that is the same
+  value passes without `String()`, and the relative key is built in one
+  loop, an empty array when there is none. The reader's apply alone,
+  1,000,000 calls a sample, 31 rounds: a row reader told a field write
+  42.4 to 40.8 ns a call, and 42.6 to 41.5 the other way round (noise); a
+  reader at `['d']` told a write at `['d', 'x']` 61.4 to 48.5, and 65.4 to
+  52.3 (about 13 ns, a fifth).
+- **C3, a commit's readers put in stamp order** (4fb73c1): an insertion
+  sort in place for 32 readers or fewer, the index sort above that (so a
+  big batch is not quadratic; *Decided*). Batches of four rows over 1,000
+  rows with a reader on every row, attached in reverse: 2,347 to 2,082 ns
+  a batch (post over pre 0.880 and 0.913).
+- **C1 with C4** (b4dd45d): the effect phase asks the filter
+  (`PathIndex.mayHold`) for a plain node's one-row batch with no effect
+  and skips `withPaths` when no reader holds the row; only a numbered node
+  keeps `PathIndex.for`. One write a commit over 1,000 rows, post over
+  pre, four pairs each: one never-told reader 0.964, 0.976, 0.940, 0.978;
+  1,000 never told 0.920, 1.039, 0.959, 0.940; 10,000 never told 0.975,
+  0.944, 0.941, 1.002; no reader (the control) 1.004, 1.009, 0.966, 1.036.
+  Below the control in 11 of 12, about 30 ns a write, so kept (the review
+  asked for it only if it reads faster).
+- **The heap a reader holds** (dea843e): the reader is its own handle
+  (no handle object, closure or context), keeps its entry and not the
+  entry's function, and connectPath's entry is one `PathRecords` object
+  with its delivery a shared method (before, a closure holding
+  connectPath's whole context). heapUsed after full GCs, 100,000 readers
+  on a source of 100,000 rows, the child handles made first, two runs
+  each: a second reader of a key 240.0 to 120.0 bytes, a first reader
+  855.0 to 462.9 (it holds its slot, its Map entry and the first
+  connect's method cache on the child handle besides). Time over 1,000
+  rows: 1,000 never told 0.941; a reader on every row 0.948 and 1.000; at
+  a path below the row 1.071 and 1.004 (noise).
+- **What a write costs with readers, read again** (in place of "about 5 to
+  25 %" above). On a small heap: one source of 1,000 rows, one write a
+  commit over every row, samples of 100,000 writes in pairs on that
+  source, one with the readers (attached before it and disposed after it)
+  and one without, a full GC before each, the pair's order taking turns; a
+  reading is the median of the pairs' differences, in ns a write, over 31
+  or 61 pairs (single pairs spread about ±500 ns, so a reading is good to
+  some tens of ns). Before the cuts (e9cde46) and at the tip, taking
+  turns: one never-told reader 39, 67, 100, 83 and 130 before, -7, 22, 51,
+  52 and 35 at the tip (C4's skip: about 85 to about 35); 1,000 never-told
+  readers 112, 66, 117, 97 and 112 before, 164, 183, 104, 118 and 65 at
+  the tip (about 110 either way); 100 readers on every tenth row, told one
+  write in ten, 162 and 136 before, 85 and 74 at the tip. A write with no
+  reader is about 950 to 1,320 ns here. The review read about 45 and 130
+  ns for the first two. On m6's heap (one source of 100,000 rows, 15
+  pairs, K = 10,000, with over without): readers on every tenth row 1.129
+  before (single pairs 0.790 to 1.991) and 1.133 at the tip (0.614 to
+  2.052); readers never told 1.125 before (0.852 to 1.502) and 0.994 at
+  the tip (0.679 to 1.551). So at K = 10,000 what is left is mostly the
+  deliveries.
+
+**Readings at the tip** (dc8dc77's engine, which is dea843e's) *(measured)*:
+
+- **m6 by the frame's method, every run** (K = 10,000 over K = 0, the
+  median of 9 runs, bar 1.3): 1.282 (0.861 to 2.180; runs 2.180, 2.179,
+  1.159, 0.861, 1.948, 1.305, 1.194, 1.282, 1.237); 1.151 (0.861 to 1.962;
+  1.151, 1.385, 0.950, 1.147, 1.296, 1.962, 0.861, 1.813, 0.966); 1.063
+  (0.764 to 2.245; 0.764, 1.377, 1.063, 0.918, 0.802, 1.387, 2.245, 0.930,
+  1.171); 1.164 (0.947 to 2.092; 1.522, 1.164, 1.906, 1.160, 2.092, 1.130,
+  1.412, 0.947, 0.980); 0.965 (0.700 to 2.714; 0.938, 0.868, 0.965, 1.398,
+  0.700, 0.917, 2.714, 2.182, 1.324); 0.805 (0.607 to 1.697; 0.921, 0.610,
+  0.688, 0.805, 0.607, 0.756, 1.697, 1.059, 1.120); 0.945 inside the final
+  `npm run perf` (0.745 to 1.535; 0.769, 1.535, 0.959, 0.944, 1.102,
+  0.945, 0.934, 1.334, 0.745). PASS each time; one median in seven, 1.282,
+  is close to the bar. The first run at d4fe3e9, before the speed cuts,
+  read 0.943 (0.608 to 1.885). The 200 ms pause's line (not judged), in
+  the sixth run: 1.035 (0.638 to 1.641; 0.638, 1.008, 1.451, 1.014, 1.515,
+  0.969, 1.641, 1.035, 1.091). The count line 0.0248 in every run;
+  deliveries exact in every run. ns a write in one run (the third): K = 0
+  3,071, 10 3,722, 100 3,423, 1,000 3,249, 10,000 3,921, 100,000 6,911
+  (the box read slower this afternoon than when D1 was built: K = 0 was
+  2,095 then).
+- **m1 to m5, base against the tip**, three rounds taking turns (base is
+  089fbe0's code, run with 0441699's gates, which add only m6 and m3's
+  million-key lane to it), and a second set of three rounds with D1 as
+  reviewed (36532f5) as a third tree, for m1, m3, m4 and m5:
+  - m1 ratio: base 1.612, 1.744, 1.521, tip 1.967, 1.890, 1.613; second
+    set base 1.795, 1.847, 1.284, 36532f5 1.170, 1.281, 1.891, tip 1.627,
+    1.619, 1.501 (the first set's gap is not there in the second: noise).
+  - m2 brush (ms a step): base 0.186, 0.220, 0.201, tip 0.178, 0.184,
+    0.186; batch (ms a commit) base 0.058, 0.046, 0.039, tip 0.037,
+    0.040, 0.048.
+  - m3, best rounds in µs a record: frame-16 base 0.403, 0.339, 0.341, tip
+    0.394, 0.385, 0.347; with versions base 0.440, 0.344, 0.528, tip
+    0.520, 0.570, 0.533; at 10^6 keys (ceiling 3.162) base 1.588, 1.421,
+    1.451, tip 1.538, 1.655, 1.630. Second set, frame-16 base 0.362,
+    0.331, 0.331, 36532f5 0.365, 0.361, 0.470, tip 0.372, 0.372, 0.428;
+    with versions base 0.510, 0.358, 0.504, 36532f5 0.495, 0.520, 0.543,
+    tip 0.479, 0.506, 0.519; at 10^6 keys base 1.588, 1.372, 1.390,
+    36532f5 1.546, 1.591, 1.609, tip 1.545, 1.605, 1.648. At 10^6 keys D1
+    reads up to about a tenth above the base in most rounds (D1's own
+    readings, above, gave 2 to 4 %); the review did not move it (36532f5
+    and the tip agree), and it is far under its ceiling.
+  - m4, the median and the best round (gated on the best): B3 base
+    1.730/1.104, 1.844/1.149, 1.741/1.296, tip 2.356/1.073, 2.045/0.556,
+    2.011/1.480; second set base 1.613/1.269, 2.110/1.338, 2.174/1.279,
+    36532f5 2.440/1.173, 2.026/1.168, 1.652/1.328, tip 2.249/1.064,
+    1.781/1.049, 1.930/1.201. B4 base 0.931/0.704, 1.446/0.536,
+    1.326/0.409, tip 1.403/0.288, 1.274/0.413, 1.711/0.414. B5 base
+    0.730/0.531, 1.482/0.552, 1.046/0.596, tip 1.626/0.486, 1.392/0.559,
+    1.528/0.600. B1 and B2 by bytes, unchanged.
+  - m5, D1 to D4 in ms: base 185.2, 98.3, 173.8, 41.9; 156.5, 97.0,
+    151.7, 32.2; 160.0, 99.4, 154.3, 45.3; tip 167.2, 112.5, 159.0, 39.9;
+    164.6, 106.1, 164.6, 33.5; 167.1, 116.1, 167.2, 35.7. Second set:
+    base 162.8, 99.9, 156.1, 39.5; 163.9, 109.2, 154.0, 42.1; 168.8, 93.2,
+    155.7, 34.9; 36532f5 166.9, 100.6, 159.7, 36.3; 162.9, 113.0, 155.8,
+    36.7; 174.9, 106.9, 141.4, 35.2; tip 156.1, 102.9, 171.4, 37.5; 172.1,
+    98.7, 172.9, 34.7; 159.7, 92.0, 151.5, 34.4 (D2's gap in the first set
+    is not there in the second: noise). Copies exact in every run.
+  Every gate passed in every run; no ceiling moved.
+
+**Judged by:** `npm test` 792/792; the four type programs clean;
+`npm run perf` six gates PASS, no ceiling moved (m6 above, m1 1.721, m3
+at 10^6 keys 1.388, m5 copies exact); `node contract/build-id.mjs --check`
+ok; `npm run build` (40 modules, gates and smoke ok) *(checked)*. fero's
+TypeScript suites (client, server and server/derive tests, at fero
+f3dae5b9, `data` linked to this tree): 794/794 *(counted)*. The site's
+honesty audit was not run (no browser here); `site/lib` and `site/gen`
+were made again (dc8dc77).
+
+**Left open after the review** (limits that stay, and what is not this
+step's):
+
+- **Reactive arguments that all move in one commit.** Each moved
+  argument queues one write of its param source, and the queue runs one
+  write a commit, so each counts twice against the cascade cap (1,000
+  commits and queued writes, counted together): 500 child-handle
+  arguments that all move in one commit pass, 501 throw the cap's error
+  *(checked: a batch that moves every argument's row)*. Before the review
+  every commit of the source queued one write a view, moved or not (a
+  write that moves nothing makes no commit, so it counted once), and
+  about 1,000 views made every write throw. A limit that stays; a cap
+  that counts a param write apart would change SCHEDULE clause 5's cap,
+  which is the owner's.
+- **The DOM's `text()` and `bind()` on a child handle** still read their
+  value again in every commit of their source: the reviewer read 10,000
+  such bindings at about 1,950 times a bare write. Moving them changes
+  when a binding's function runs. That is D2's next step: the lens's
+  `connect` is called in a commit only for its path, and D2's frame says
+  how render's bindings read through it.
+- `tap`, compat's `connectRecords` and `V2RecordSink` are whole-view
+  subscriptions, not path readers: they stay effects.
+
+**For the owner:**
+
+- The one trace the reactive argument's move changes (item 3): a
+  `between` whose bounds are a child handle, its row written again while
+  its first bounds write waits, makes one commit fewer, so `seq` (an
+  `onCommit` hook's, a WireBatch's) is one lower after it. Every view and
+  sink is told the same.
+- m6's margin. By the frame's method the bar passed in every run here
+  (0.805 to 1.282), but single runs range from 0.6 to 2.7 and one median
+  in seven read 1.282 against 1.3, so `npm run perf` may fail on m6's
+  timed line now and then on this box. The count line does not depend on
+  the clock. The bar is not moved; a looser bar or another method is
+  yours.
+- Nothing is published (`5.0.0-pre.0`), as before.
 
 ### Next
 
@@ -3640,7 +3912,7 @@ which fero copies or keeps out until its shape rule.
   built (2026-12-25, "What landed: path subscriptions found by key"
   above). On fero's prototype, 10,000 path lenses cost 1.09 to 1.52
   times no lens; before D1 it was about 120 times (fero's LAYERS 3.7),
-  and m6 now reads 1.1 to 1.3. D1's index keys by whatever key a source
+  and m6 now reads 0.8 to 1.3 (its review, above). D1's index keys by whatever key a source
   uses: text on a client, the backing's number on a server. m3 gained
   its case at a million keys with D1 (fero's review, 2026-11-30). **D2**
   (the handle becomes the lens, data-lens.1 and .2) is still due before
