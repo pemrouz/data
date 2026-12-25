@@ -5452,6 +5452,506 @@ headless Chrome, reads 256 attested elements and 0 problems with
 - **fero's pin move**: fero's client and two of its server tests move
   with the switch (the patches); fero moves its pin when the owner says.
 
+### fero's slice 4, part 2: sources in two levels, decided before the code
+
+Sources in two levels are D3 (fero's LENS 4.5; TRANSFORMS 9.1: "two-level
+stores and operators at a partition; whole-resource views at depth 2
+keyed, tied and paged by (partition, row)"), ledger rules `data-store.6`
+("A source can hold rows in two levels, partition then row, and an
+operator can run inside one partition") and `data-store.7` ("A view over
+a whole two-level source keys, breaks ties and pages by the pair of
+partition and row, by their text keys, never by a row number"). It
+stands on D1 (a row's link is a reader in the path index) and on D2
+after its switch (B6): the handle is gone and every step is a lens, so
+this frame speaks of lenses only.
+
+The design record is fero's: its DECISIONS V5-12 (pick 4: `{ before }`
+goes for `depth: 1 | 2`, and the first key is always the partition; pick
+9: D3 comes after D1 and D2), V5-14 pick 6, V5-15 (picks 3, 5 and 7) and
+V5-86 (the lens's picks, L1 to L11); LENS 1.1 and 4.5; ANYPATH;
+TRANSFORMS 4 and 9.1; the prototypes E-55 (claim 19, `depth: 2` on
+today's data) and E-57 (XB-6 and XB-7, ties and pages by the pair); and
+fero's spec at its pin: SURFACE 7.2 item 19 and 7.3 item 22, SHAPES 5.1
+and its call 6, ROWSTORE 7. Where the record decides, the line is named.
+Where it does not, the choice is the owner's: it is asked in item 5 (P1
+to P7), and the frame says what is built if the pick is taken. Nothing
+here is built yet.
+
+**1. A two-level source.**
+
+*Making one.* `$(value, { depth: 2 })` and `backed(backing, { depth: 2
+})` (P1; the word is the record's: LENS 1.1's `fero('chat', { server:
+true, depth: 2 })`, V5-12 pick 4). The value is `{ [partition]: { [row]:
+row } }`. The depth is fixed when the source is made. 1 stays the
+default, and nothing at depth 1 changes but one field of the commit
+object (item 3 (e)). The record's partition function (V5-12 pick 4:
+built later) is not part of D3.
+
+*Rows and keys.* A row sits at two keys, its partition's and its own.
+Both are text, and every string is legal in each, NUL and `__proto__`
+among them (clause 11; L11 kept `__proto__` a key). Nothing at depth 2
+is array-born: an array value, or a partition that is an array or not a
+plain object, is refused when the source is made, naming it, and `at()`
+makes a number step text, as on an object-born source today. A
+partition is its rows: one with no row is not there, so `{ p: {} }`
+makes nothing, and a partition's last remove takes the partition with
+it.
+
+*Each level of the lens.* Steps are D2's: `d.p` or `d.at(p)` is a
+partition, `d.p.r`, `d.at(p, r)` or `d.at(p).at(r)` a row, `d.at(p, r,
+...path)` below it, and a name is a key until it is called.
+
+| Lens | `get()` | Writes | `connect` | Operators |
+|---|---|---|---|---|
+| the root `d` | every row, as `{ [p]: { [r]: row } }`, frozen | `set`, `remove` and `raf` refused, as at depth 1; `ingest` and the lane with keys `[p, r, ...path]` (below); `promote()` does nothing (the index is made with the source); `insert` and `patch` refused, naming a partition's (P5) | `connect(fn)` as at depth 1, `fn(value, c)`, each `c.diff` entry with its `partition` (item 3 (e)); `connect(records)` keyed `[p, r, ...path]`; `connect(obj, prop)` the nested value; `sink(obj)` and `c.recs()` as P3 says | every operator, over every row (item 2) |
+| a partition `d.at(p)` | `{ [r]: row }`, or `undefined` when it has no row | `set(rows)`: each row given set, every other row of the partition removed, one batch; `remove()`: every row of it, one batch (V5-15 pick 3); `raf()`: a writer of `set(rows)`; `patch(pairs)` (P5) | a collection link, `fn(value, c)`, its `c` holding only this partition's rows (V5-15 pick 7: "a depth-2 commit cut to the link's rows"); records keyed `[r, ...path]`, relative to the lens as D2's are | every operator, inside the partition (item 2). Today this throws "operators on a partition come with D3" |
+| a row `d.at(p, r)` | the row | `set(v)`, `remove()`, `raf()`, as at depth 1 | a path link, D1's, by data's rule (V5-15 pick 1) | none, as at a depth-1 row |
+| below a row | the value there | as at depth 1 (clause 10) | a path link | none |
+
+`connect()`'s loop, `{ signal }` and `disconnect()` are D2's at every
+level. The other reads L2 kept: `[value]` is `get()`; `snapshot()` is a
+Map by partition of Maps by row key (at a partition, the Map by row
+key); `each(fn)` calls `fn(key, row, partition)` (P2) in pair order
+(item 2); `rowCount()` counts every row at the root and the partition's
+at a partition; `first()` and `last()` are as at depth 1. `scope(fn)`
+(B4) is unchanged: a view made at a partition joins the scope it is made
+in.
+
+*Versions.* One version a row (V5-15 pick 5): the version column by row,
+as at depth 1, and `c.diff` gives each row's version as part 1 does. A
+partition has no version: `versionOf` at a partition throws, naming the
+row's form. A commit's position inside one partition (`c.version`, V5-13
+pick 4) is fero's log, not data's.
+
+*`rowOf` and `versionOf`* (P4): `rowOf(target, ...keys)` takes the keys
+that reach a row from the target, two from a depth-2 root or a view over
+every row, one from a partition lens or a depth-1 target. It reads as
+`target.at(...keys).get()` does and keeps nothing. `versionOf` is the
+same.
+
+*`bytesPerRow`* (`data-store.9`, built at depth 1; T8 builds it at depth
+2): at depth 2, the store's bytes, the partition index among
+them, over its rows. A partition lens is refused: its rows share one
+store.
+
+*Ingest and the lane.* A record's key is a path, `[p, r, ...path]`
+(fero's `record-key.1`: a row key's first step is its partition; SHAPES
+5.1: fero's decoder joins the row key's steps and the field path, as it
+does now). An update needs two steps at least; one step is refused for
+that record (`onReject`), since fero's leader sends a partition's write
+as row records (V5-15 pick 3). A remove of `[p]` removes every row of p,
+of `[p, r]` the row, of a longer key a field (clause 10). An insert
+names `[p]` with the row key in `at`, or `[p, r]`: depth 1's rule one
+step down. Versions ride beside, one a record, as now. `ingest()`'s v2
+profile takes the same paths; its native profile is P3's.
+
+*`exportContract()`* is unchanged: no operator and no reserved name
+comes (`depth` is an option, not a verb), and under P3's pick
+`SCHEMA_VERSION` stays 3.
+
+**2. Operators.**
+
+*Inside one partition* (`data-store.6`): `d.at(p).filter(fn)`,
+`d.at(p).az('at')`, `d.at(p).sum('n')`. A partition lens's operator is
+made over the partition's node (item 3 (c)), a collection whose rows are
+the partition's, so every operator's code runs over it as over a
+depth-1 source: the row operators, the orders and between, the set
+operators, the buckets, the aggregates and quantiles, reduce, distinct,
+keys and values, to and mirror. It sees only its partition's rows: the
+source hands a partition node no other partition's delta. Operators run
+on a root and a partition only (ANYPATH 3, row 14): a row, a field and a
+view's partition take none, and a view's partition lens (`v.at(p)`)
+reads and links.
+
+*Over the whole source* (`data-store.7`): `d.filter(fn)`, `d.za('at',
+10)` run over every row, each row keyed by its pair. What goes out is
+P2's: under its pick, the row key with its partition beside it, never
+the key data keeps inside (item 3 (a)) and never a row number. A view
+over every row keeps its source's two levels for reads and links
+(`v.at(p)`, `v.at(p, r)`); an ordered one's value is its rows in order,
+as at depth 1.
+
+*Ties and order.* An ordered view breaks a tie by the pair's texts, the
+partition's first and then the row's, each in UTF-16 code units
+(JavaScript's `<`): never by a row number, by arrival, or by the row key
+alone (E-57 XB-6: 400,000 checks, 0 mismatches; its plant, ties by the
+row key only, failed 1,000 of 1,000). That pair order is every other
+order at depth 2 too: `limit(n)`, `reverse()`, and every output with no
+order of its own (`each()`, `[value]`, `to()`, a bucket's rows, the
+rows of a commit). So the whole family of a depth-2 source, plain or
+backed, has no arrival order (data's `noArrival`), as a backed source's
+family has none now (BACKING.md section 5 item 5). Why: a client's plain
+source and a server's backed one then give every output in one order,
+where arrival order would differ from server to server, and today's
+machinery for nodes with no arrival order carries it unchanged. Cost: an
+output with no order of its own is sorted where it is given out (data
+5's backing readings above: a backed filter view's `each()` at 10^5
+rows, 53 to 62 ms against 3.2 to 4.5 plain), and a partition's outputs
+sort only its rows. A DOM `list()` over an unordered view of the family
+is refused, as over a backed source's, naming `az` and `za`; its row
+function is `(row, key, partition)` under P2.
+
+*Pages.* N4's `az/za(field, n, { after })` is not built in data. When
+it is, a cursor over every row at depth 2 is (value, partition, row),
+and inside a partition (value, row) (TRANSFORMS 4; XB-7: 984,927 rows,
+each seen once across cuts). D3 fixes the tie order pages will stand on,
+and nothing else of pages.
+
+*Set operators* take operands of one family (views of one source, its
+partitions among them): their keys are of one domain, so the union of
+two partitions' views is keyed by pair. An operand of another source,
+or of a depth-1 source, is refused, as two key domains are now
+(ops/setops.ts).
+
+*A backed source of depth 2* keys its rows by its backing's row
+numbers, one a pair (fero's row store numbers a place, and a key
+removed and added again in one take keeps its number, so one take never
+names a key at two numbers: SHAPES' row number, data's B6). data's key
+cache by number holds both texts, each partition's text kept once, and a
+key is read only for a row a take makes a delta for, or a read needs,
+as now. No number leaves data (ROWSTORE 7): every key that goes out is
+the pair of texts, and every order is pair order. A partition node's
+first state is one pass over its partition (fero's call 6, form 3), not
+over every row. The backing's forms for pairs are P6's.
+
+*The order of the build* (item 6): a partition's node and the operators
+inside it first (T3), since they give out only row keys; then views over
+every row (T4), which give out pairs.
+
+**3. The kernel.**
+
+*(a) One store a source.* E-55 claim 19 made each partition a data
+source: a one-row partition then cost +887 to +1,196 B over flat with
+PA-17's index, and the fold 1.10 to 1.53 times; partitions of 100 rows
+and more passed (0.78 to 1.10 times, and less memory than the index). A
+plain two-level `Map` was the cheapest store at every size, so the cost
+is a data source a partition, not two levels. A store a partition would
+keep most of it: a store's own Maps and arrays for each partition. So D3
+makes one store a source. Its rows are keyed inside by one key a pair,
+and PA-17's index sits in the store: a Map from a partition's text to
+the set of its rows' keys (the record's two-level Map, as the index),
+kept in the same step as the row on every write. That is flat with the
+index, the bar's own base, at no more bytes a partition. The index gives
+a partition's rows (a first state, `set(rows)`'s removals, a partition
+node's making) with no walk of every row (claim 19: flat with no index
+walks every row, 30 to 40 ms at 10^6 rows). The version column, the
+slots and compaction stay as they are. A depth-2 source is filled by one
+walk of its value when it is made (no adopted lane), so `promote()` has
+nothing to do; the making is recorded (the speed lines).
+
+On a plain source the key inside is the pair joined so that no two pairs
+share one: each NUL in a part becomes NUL then U+0001, and the two parts
+join with two NULs. So `a/b`,`c` and `a`,`b/c` are two keys, and so are
+`a\0`,`b` and `a`,`\0b`. NUL is the smallest code unit, so joined keys
+sort as their pairs do (partition, then row), and a tie or a sort over a
+plain family compares two strings. The joined key stays inside data.
+Clause 11's "no separator assumption may leak into key handling" holds:
+v2's bug was a join with no escape, which made two keys one; this join
+is undone exactly and never seen, its plant is that bug (T2), and the
+clause's NUL case runs at depth 2. On a backed source the key inside is
+the backing's row number (item 2).
+
+Why not numbers on a plain source too: a pair number would save the
+joined strings (claim 19's two-level Map keyed rows by their row key
+alone), but numbers are given again to other pairs, and a disposed view
+over a plain source keeps its last state readable (clause 2b), which
+numbers given again would break unless every copy kept its keys' texts.
+The joined key keeps every clause as it is. T1 records the bytes a row
+against a source keyed by row text alone; if they matter, numbers are a
+later step.
+
+*(b) The family's keys.* Every node whose rows come from a depth-2
+source keys them as its source does (`domain`, set once when the node is
+made, as a numbered node's is) and has no arrival order (`noArrival`).
+So today's machinery for numbered nodes carries the family: every
+subscription goes through `outward()` and the node's translator, every
+read through kernel/textkeys.ts's helpers, every user function that
+takes a key is wrapped (`textKeyed`), and outputs with no order of their
+own come in key order. What changes: a domain gives a key two texts, its
+partition's and its row's (today one); the translator writes both where
+it writes one; key order is pair order (on a plain family the key inside
+itself, on a backed one the two texts); a key coming in is a pair.
+`backedOf()` stays "only a backed source is its own domain": a plain
+depth-2 source's domain is a small object beside it that listens to
+nothing.
+
+*(c) Partition nodes.* An operator or a collection link at a partition
+needs a node whose rows are that partition's. It is made on first use,
+one for each partition of a source (found from the source's index), and
+dropped with its last child and effect. Its rows are its source's
+(`readsThrough()`), so a disposed one keeps a copy as a filter does
+(clause 2b). It is not among the source's children: at each commit the
+source hands each delta to the node of its partition, if there is one,
+by one lookup a delta (the partition of a joined key is found by a scan
+to its separator; of a backed key, from the key cache). So a commit
+settles only the touched partitions' nodes, and a source with no
+partition node pays one check a commit. Every walk that follows children
+(dispose and the cut-off, `cutBelow`, `cutWith`, `cutOff`; heights;
+births, `rebirth()`; the dedup cache) meets a source's partition nodes
+as it meets its children. A partition node is at height 1, its views
+above it, so clause 3's order holds, and a partition's link is an effect
+of its node (clause 4). This is the build's main risk, a walk that
+misses a partition node, and T3 checks every walk, seeded.
+
+*(d) D1's index.* A path link at or below a row (`connectKey`) is filed
+by the row's key inside; one at a pair with no row waits by its two
+texts, as a numbered node's key with no row waits by its text, and is
+filed when the row comes. A partition's link is not in the path index:
+it is an effect of the partition node. `bytesPerRow` counts the store,
+its index among it (T8).
+
+*(e) The commit's batch.* Inside, a batch keys its deltas by the
+family's keys, and delta.ts is unchanged: one key a delta and at most
+one delta a key (clause 8), so at most one a row. Outward, the commit
+object's entries gain `partition`, on `c.diff` and on `c.order`, at
+every depth, at depth 1 the row's own key (V5-15 pick 7, "`partition` on
+every diff entry"; ANYPATH T7). A partition node's batch holds only its
+partition's deltas, so its link's `c` is cut to its rows (pick 7). The
+native record forms are P3's.
+
+*(f) SCHEDULE.* No numbered clause changes, and SCHEDULE_VERSION stays
+6. Clause 1: `set(rows)` and a partition's `remove()` are one batch of
+row writes. Clause 2: reads as at depth 1, 2b's two cases as they are (a
+plain family's disposed view keeps its last state readable, a backed
+one's throws). Clause 3: a partition node is a view at height 1. Clause
+4: a partition's link is an effect of its node, and an operator at a
+partition that throws is isolated as any view is. Clauses 5, 6 and 9 are
+not touched. Clause 7: a partition's link attaches through
+`attachSettled`, as every link does. Clause 8: "per key" is per row, the
+pair. Clause 10: paths below a row are as now; a write at a partition is
+a partition's write (item 1), never clause 10's whole-row write. Clause
+11: each part is an arbitrary string, but the clause's sentence names one
+key a row (P7). A clause change, if the owner wants one, rides
+`data-contract.2`.
+
+**4. What fero changes** (in fero's own step, its pin moved after AD, as
+SURFACE 6 says):
+
+- client/src/data.ts: a resource of depth 2 gets `$({}, { runtime: rt,
+  name: 'fero', depth: 2 })`. Its `Store` takes pairs: `row(p, r)` and
+  `version(p, r)` through `rowOf(d, p, r)` and `versionOf(d, p, r)`
+  (P4), `changed()` keyed by each entry's `partition` and `key` (P2), and
+  `keys()` from `d.each((key, _row, partition) => …)`. A resource of
+  depth 1 is as now.
+- client/src/fold.ts: `checkKey` takes a row key of two steps at depth 2
+  (it throws `Unfoldable` now), and an `Entry`'s `partition` is data's,
+  at depth 1 the row's own key, as fold.ts makes it now. The lane's
+  records are `[p, r, ...path]`, the decoder's two lists joined, as now.
+- client/src/key.ts: `depthOf` is unchanged. What still waits on fero's
+  settings record: which user resources have depth 2 (SURFACE 7.2 item
+  19, 7.3 item 22). Until slice 2's settings record tells a client a
+  resource's depth, only `#groups` and the tests' `DEEP` names are held
+  at depth 2, and no app reaches a room; with D3 those rows are held in
+  two levels in data, not at depth 1.
+- server/backing.ts: a resource of depth 2 gets `backed(b, { runtime,
+  name, depth: 2 })`, and its backing gives P6's pair forms:
+  `rowText(steps, num)` takes two steps at depth 2 (it throws on any
+  count but one now), a row is found by pair, a number gives its
+  partition and its row key, and a partition's rows come from call 6's
+  form 3, a pass over one partition.
+- A7 and A13 wait on AD (SURFACE 6), of which D3 is a piece.
+
+**5. Questions for the owner.** Each with its options, their cost and a
+pick. The build takes the pick unless the owner answers otherwise.
+
+- **P1. How a two-level source is made.** (a) The option `depth: 2` on
+  `$()` and `backed()`, fero's word (LENS 1.1, V5-12 pick 4). Cost:
+  `$()`'s and `backed()`'s types gain an overload whose lens has two key
+  levels. (b) A call of its own, such as `$.two(value)`. Cost: a second
+  name for one idea. (c) The depth read from the value. Cost: `{ p: { r:
+  row } }` is also a depth-1 source of object rows, so it cannot be
+  told. **Pick (a).**
+- **P2. How a pair goes out.** (A) In two places: the row key where a
+  key goes now, and its partition beside it: `partition` on every
+  `c.diff` and `c.order` entry; the argument after the key in a user
+  function (`filter((row, key, partition) => …)`, `map`, `reduce`,
+  `group`, `each((key, row, partition) => …)`, `list`'s row function);
+  the first step of a path (records, `at()`); the first level of a
+  nested value (`get()`, `snapshot()`, `to()`). A key as a value
+  (`keys()`) is the row key, filed under its partition. Cost: a function
+  passed bare gets one more argument at depth 2 (`map(JSON.stringify)`
+  would take the partition as its indent), and a whole key is read from
+  two places. (B) One frozen pair `[partition, row]` in place of the
+  key, the same object while the row lives. Cost: a key at depth 2 is
+  no longer text, `String(key)` gives `p,r` (the joined-text bug class
+  clause 11 names), and an array is kept a row. (C) data's joined key
+  given out, with a call to split it. Cost: an encoding fixed for good
+  that users must never build by hand, and fero's keys, lists of steps,
+  turned both ways. **Pick (A)**: it is the record's own form wherever
+  the record speaks: `partition` beside `key` on each diff entry (V5-15
+  pick 7; ANYPATH's `d.partition, d.key`), a key as a list of steps
+  (SHAPES 5.1), `chat.data[room][id]` (LENS 1.1).
+- **P3. The native record forms over pairs.** The native wire records
+  (`WireRecord`) and the object sink's batch (delta.ts) name one key a
+  row, and a depth-2 row's key is a pair. (a) Wherever such a record or
+  batch would name a depth-2 row by its key, `c.recs()`, `c.text()`,
+  `wireSink` and `sink(obj)` throw, naming `connect(records)` and
+  `c.diff`, until `data-contract.2` puts the partition in the contract.
+  Cost: those forms wait at depth 2; fero's client reads `c.diff` only.
+  (b) The partition in `WireRecord` and in delta.ts's row deltas now,
+  `SCHEMA_VERSION` 4. Cost: a contract change before the merge contract,
+  which `data-contract.2` makes once, in both repos. (c) Over every row, the
+  partition as the record's key and the row key as its path's first
+  step. Cost: no change of shape, but a row's add reads as an update at
+  a path, and an ordered view's records, which name places of rows, are
+  still refused. **Pick (a).**
+- **P4. `rowOf` and `versionOf` at depth 2.** (a) `rowOf(target,
+  ...keys)`, the keys that reach a row from the target (two from a
+  depth-2 root, one from a partition lens), any other count refused;
+  `versionOf` the same. Cost: overloads by depth in the types. (b) One
+  key argument, the pair as an array, `rowOf(d, [p, r])`. Cost: an array
+  as a key, a new form. (c) Only through a partition lens, `rowOf(d.at(p),
+  r)`. Cost: a lens made for each read (a D2 step, 50 to 100 ns).
+  **Pick (a)**, which takes (c)'s form too, since a partition lens is a
+  target.
+- **P5. The writes the record does not name at depth 2.** The record
+  gives a partition `set(rows)` and `remove()` and refuses the root
+  (V5-15 pick 3). (a) `patch([[row, value], …])` at a partition (those
+  rows set, no other removed); `raf()` at a partition a writer of
+  `set(rows)`; `insert` refused (a depth-2 row's key is text, so none is
+  minted); at the root `ingest`, the lane and `promote()` only. Cost:
+  rows of many partitions in one commit are written in `batch(() => …)`
+  over partition lenses. (b) As (a), with `patch` at the root taking
+  `[[p, r], value]`. Cost: P2's (B) pair form in one verb. **Pick (a).**
+- **P6. The backing's interface at depth 2** (`RowBacking`, `RowRead`
+  and `Teller` are exported types). (a) The same three for a backing
+  made with `depth: 2`, with pair members: `RowRead.part` beside `key`,
+  `find(part, key, out)`, `numOf(part, key)`, `partOf(num)` beside
+  `keyOf(num)`, and `pass(out, visit, part)` for one partition (fero's
+  call 6, form 3); the `Teller` unchanged, since a notice names a number.
+  Cost: members a depth-1 backing leaves out. (b) Three more interfaces
+  for depth 2. Cost: twice the surface, and C5's check (`RowNumber` in
+  the three backing interfaces only) grows to six. (c) The backing gives
+  fero's row-key list bytes as one key, and data reads them. Cost: data
+  learns fero's key encoding. **Pick (a).**
+- **P7. SCHEDULE's words at depth 2.** No clause needs a new rule (item 3
+  (f)), but clause 11's "Row KEYS are arbitrary unicode strings
+  (object-born) or minted ints (array-born)" names one key a row, and
+  clause 8's "per key" means a row's whole key. (a) No clause text
+  changes in D3; at `data-contract.2`'s bump clause 11 gains one
+  sentence: a depth-2 row's key is a pair, partition then row, each an
+  arbitrary string, with its NUL case at depth 2 (pinned by T2 before
+  then). Cost: until that bump the clause's words fall short of depth 2.
+  (b) The sentence now, SCHEDULE_VERSION 7 in both repos. Cost: a bump
+  of its own, where `data-contract.2` plans one for the merge contract.
+  (c) No sentence; the tests pin it. Cost: the law does not say what a
+  key is. **Pick (a).**
+
+**6. The plan of the build.** Each sub-step is one commit or a few, and
+each is green alone: `npm test`, `npm run typecheck`, `npm run perf`
+(the new gate from T2), `node contract/build-id.mjs --check`, and fero's
+suites against this tree for each change to the api, kernel or seam.
+The base is D2's tip once its switch (B6) has landed. A bug fix found on
+the way ships with the test that catches it, red on the code before.
+
+The tests' models: **M1**, a depth-1 source whose keys are the pair as
+JSON text (`JSON.stringify([p, r])`: one key a pair, and no two pairs
+one), every output read back to pairs and put in pair order, an ordered
+view's by the model's own sort (the view's comparator, then the pair);
+**M2**, one plain source a partition (claim 19's way), for everything
+inside a partition. Keys are drawn from a small alphabet with `/`, NUL,
+U+0001, `__proto__`, an emoji (two code units) and digits, the same row
+keys in several partitions, and a partition key that is the start of
+another.
+
+- **T1. Readings before any code.** Claim 19's ways on data at the base:
+  flat (one source keyed `p/r`), flat with PA-17's index (kept by the
+  bench on every fold, as E-55's was), a source a partition, and a plain
+  two-level `Map` as a floor; the fold, bytes a partition, a partition's
+  first state and a row write, over claim 19's grid; and bytes a row of
+  a source keyed by row text alone. They go into a new gate,
+  perf/m8-two.ts, which the depth-2 way joins at T2.
+- **T2. The store and the source** (kernel, not exported yet): making,
+  the joined key and the partition index, every write at every level
+  (`set(rows)` and a partition's `remove()` one batch each), reads,
+  versions, the family's domain with its two texts and pair order,
+  `noArrival`. Tests: conformance/two.test.ts, seeded, against M1 and M2,
+  after writes and inside batches and effects: every read at every
+  level, and `c.diff` of every commit (each entry's `partition`, `key`
+  and version); clause 11's NUL case at depth 2. Plants that must turn it
+  red: the join without its escape (two pairs one key: `a/b`,`c` and
+  `a`,`b/c` joined with `/`; `a\0`,`b` and `a`,`\0b` joined with NUL);
+  the index not kept on a remove (a partition's `set(rows)` leaves a
+  row); `set(rows)` as two commits (a reader sees it half done: V5-15's
+  REJECTED split); a partition with no row read as `{}`.
+- **T3. Partition nodes, operators inside a partition, a partition's
+  links.** Tests: seeded, every operator at a partition against the same
+  operator over M2's source of that partition, after writes, in batches
+  and in effects, with views made inside batches (born.test.ts's shapes
+  at depth 2), disposed and cut off; every link's calls counted. Plants:
+  a partition node handed another partition's delta, or the whole batch;
+  a partition node not dropped (counted: none left once its last view
+  goes); a commit that settles every partition node (counted); a
+  partition link's `c` not cut to its partition; a dispose of the source
+  that leaves a partition node's view live (a walk that misses partition
+  nodes).
+- **T4. Views over every row**: pairs going out (P2), ties and every
+  order by pair, set operators over one family. Tests: seeded, every
+  operator over the whole source against the same operator over M1,
+  outputs equal exactly and in order; XB-6's case as a fixed test (five
+  partitions, row keys `o0` to `o11` in each, one partition key an
+  emoji, `za(s, 10)`); a twin given the same rows in another order,
+  every output byte-equal (no arrival order is used). Plants: a tie
+  broken by the row key alone (XB-6's planted failure); a tie broken by
+  arrival; an entry going out without its partition; `keys()` giving the
+  joined key.
+- **T5. The outward forms**: `connect(records)`'s paths, P3's refusals,
+  `rowOf` and `versionOf` (P4), the lane and `ingest()` at depth 2,
+  `exportContract()` unchanged (asserted). Tests: every commit's records
+  replayed into a fresh depth-2 source, equal; rowof.test.ts's shape at
+  depth 2 against `at(...keys).get()`; the lane against the lens's
+  writes on a twin. Plant: `rowOf` by row key alone (two partitions'
+  rows of one key read as one).
+- **T6. A backed source of depth 2**: P6's forms, the reference backing
+  at depth 2 (conformance/backing-ref.ts: pairs, a seeded numbering, a
+  pass over one partition), a take's deltas handed to partition nodes,
+  B6 by pair. Tests: C2's shape (backed against plain at depth 2 over
+  seeded takes), C4's (two numberings, byte-equal in every output
+  exactly), C6's (listening through partition nodes), C3's clauses 1 to
+  8 at depth 2. Plants: a row number going out as a key; a tie broken by
+  row number; the key cache by row key alone; a partition node's first
+  state from a pass over every row (calls counted).
+- **T7. The lens at depth 2 and the shipped types**: item 1's table and
+  every refusal; public.d.ts (P1's overloads, a lens of two key levels),
+  surface.ts, check.public.ts with biting negatives (an operator at a
+  depth-2 row; a write at the root; `rowOf` with one key at a depth-2
+  root), still four programs; README, the repo's guide, BUILD_ID, `npm
+  run pack:check`.
+- **T8. `bytesPerRow` at depth 2**, checked by the bytes step's own heap
+  method.
+- **T9. Speed work and readings**: the lines below, m1 to m7 base
+  against tip, fero's suites, and the docs: STATUS as built, with every
+  new text a user reads listed for the owner (the refusals, and depth
+  1's "operators on a partition come with D3", which goes).
+
+**Speed lines**, fixed now from the record's numbers. Method (E-55's
+bench/depth2.mjs): E-54's mix (45 % field writes, 45 % row writes, 5 %
+adds, 5 % removes), 1,000,000 records at 10^6 rows (200,000 below), one
+commit each; bytes a partition, the store's heap after a full collection
+less flat with the index's, over the partitions; the median of every run
+against the bar, with the lowest and the highest run given (E-55's one
+verdict rule). Judged in perf/m8-two.ts, beside the seven:
+
+| Line | Bar | From |
+|---|---|---|
+| the fold, ns a record, depth 2 over flat with the index, at each cell of claim 19's grid (10^3 rows: 1 and 100 a partition; 10^5 and 10^6: 1, 100 and 10,000) | ≤ 1.10 (a source a partition: 1.10 to 1.53 at one-row partitions, 0.78 to 1.10 at 100 and more) | E-55 claim 19; LENS's bar for it |
+| bytes a partition, depth 2 less flat with the index, at each cell | ≤ 300 B (a source a partition: +887 to +1,196 at one-row partitions) | the same |
+| a 100-row partition's first state (`get()`, and a link's first call) at 10^6 rows | ≤ 0.74 ms (0.012 to 0.017 with a source a partition) | the same |
+| a row write, depth 2 over flat, at each cell | ≤ 1.2, the record's 100-row cells (0.9 to 1.2; one-row cells 1.4 to 1.9). The absolute 0.9 to 2.0 µs is recorded, not judged: no store met it on the record's box, flat included | the same |
+| a record's key in JSON (the lane's, `connect(records)`'s) over flat's `p/r` | ≤ 8 B more (the record: +2 B), counted | the same |
+| 10,000 partitions each with a link, writes spread over 10^5 rows, over none | ≤ 1.3; and by count, a write tells its partition's links once and no other partition's | m6's bar (`data-paths.1`, E-55 claim 8), applied to partitions here |
+| the partition nodes a commit settles | by count: exactly those of the partitions it touched | item 3 (c) |
+| an operator at a partition over the same operator on a depth-1 source of its rows; a whole view's `each()` over 10^5 rows in 1,000 partitions, over flat's; a depth-2 source made of 10^6 rows; bytes a watched partition; bytes a row over a source keyed by row text alone | recorded, not judged | none in the record |
+| m1 to m7 | not slower: each passes with no ceiling moved, and base against tip, three rounds taking turns, the tip's median within 1.10 times the base's for each judged number, a second set of three deciding any number over | the lens frame's rule |
+
+A bar missed after real speed work is not moved: the readings are
+written down, and a looser bar is the owner's.
+
+**What D3 is judged by**, written before the runs: `npm test` (the new
+tests among them), `npm run typecheck`, `npm run perf` (the gates, m8
+among them, no ceiling moved), `npm run build` and `npm run
+pack:check`, and fero's suites against this build.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
