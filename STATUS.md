@@ -5452,6 +5452,126 @@ headless Chrome, reads 256 attested elements and 0 problems with
 - **fero's pin move**: fero's client and two of its server tests move
   with the switch (the patches); fero moves its pin when the owner says.
 
+### fero's slice 4, part 2: the lens, B7: DOM bindings on a path
+
+B7 of the frame above, by the owner's pick L10 (a) (fero's V5-86): a DOM
+binding on a path runs only when the value there changes. `text()`,
+`bind()`, an element's props and its children, and the forms of JSX and
+the builders that reach them, given a lens at a path, read through the
+path's link: a reader of its row in the node's path index (D1's
+`connectKey`), called by the rule a path link follows (B3). Today such a
+binding is an effect on its whole node: it reads its value again and
+calls its function in every commit of the source, and 10,000 of them
+cost about 1,950 times a bare write (D1's review). A binding given a
+view's root lens (a source's, a collection view's or a scalar view's)
+stays as it is: an effect on the node, read again in each of its
+commits.
+
+The words of render's promise change with it (render/index.ts: "recompute
+on the view's commit"): a binding on a path recomputes in a commit that
+changes the value at its path. No SCHEDULE clause changes: a binding is
+told where an effect of its node is told (clause 4), in attach order
+among the node's effects and readers (D1's one stamp counter), and a
+mid-batch mount defers as an attach does (clause 7).
+
+**Decided before the code** (the frame leaves these open), each by data's
+rule as a path link follows it, never looser:
+
+- Decided: what runs. The binding's function (text()'s format, bind()'s
+  function; with none, the value itself) runs at the mount with the value
+  read there, as today, and after that only in a commit that changes the
+  value at the path by the link's rule: a write at or below the path when
+  the value there is not the one the binding holds (`Object.is`; a write
+  clause 8 drops sends nothing), a write above it only when it changed the
+  value there (a new object counts), a write beside it never. The value it
+  is given is the value at the path, frozen, as `get()` gives it. The DOM
+  is written as today: the text when its string changed, an attribute
+  when its normal form changed.
+- Decided: where and when it is told. At its node's place in the effect
+  phase, in attach order among the node's effects and path readers (one
+  stamp counter, D1), as today's binding, an effect, is told; with no
+  origin, so it is told every commit (clause 6); a throw is isolated as an
+  effect's is (clause 4), or goes to the boundary that encloses it.
+- Decided: mounted inside an open batch (or a take), the DOM shows the
+  value read at the mount, which holds the batch's writes so far (clause
+  2a), as today. At the batch's commit the binding reads again and runs
+  if the value there moved (`Object.is`), and is told from the next
+  commit: clause 7's deferred attach, as a link's first call is. Its
+  reader is filed before that run, so a function that throws there leaves
+  the binding live, as a throwing effect stays. Mounted inside an effect
+  (a list row built in the effect phase), its read is the commit's
+  settled state, and it is told from the next commit (`bornSeq`).
+- Decided: a path whose row goes and comes back. The row's remove is a
+  write above the path: the binding runs when the value there was not
+  `undefined`, given `undefined` (the text empties, the attribute goes).
+  The row that comes back (an add, a patch, a filter's row coming in) runs
+  it when its value at the path is not `undefined`. The reader stays filed
+  under its key while the row is gone; over a backed source it waits by
+  its text key and is filed again by the add that brings it (D1). A remove
+  and an add in one batch are one update: it runs when the value moved.
+- Decided: a path below a scalar view (`text(total.x)`) is refused at the
+  mount, as `get()` refuses it (`data: scalar views have no children
+  (reading .x)`), the text as today.
+- Decided: a path below a value that is no object (a number, a string, a
+  boolean, null) reads what `get()` reads there (`undefined`, or a
+  string's own `length` and methods). A write below such a value makes it
+  an object (clause 10c): at or below the path the binding runs when the
+  value moved; beside it, never. There the value it holds becomes the new
+  one with no run, and the DOM keeps what it shows, as a path link keeps
+  the value it last gave with no call (B3). This is the one case where the
+  DOM and `get()` differ after a commit; it is the owner's (below).
+- Decided: a mirror moved under it (a binding at a path of a mirror, or of
+  a view below one). The move's commit is a commit of the mirror: the
+  binding runs when the value at its path differs between the view left
+  and the view moved to (a row both hold as the same object makes no
+  delta, so no run; a row only the old one holds is a remove, a row only
+  the new one holds an add). The key it names is filed as a path link
+  files it (B3: the row key as the view gives it, read when the binding
+  is made), so a mirror moved between views keyed by text and views keyed
+  by number (an object-born source's and an array-born source's) leaves
+  it on the key it was made with, as it leaves a link: the owner's
+  (below).
+- Decided: a disposed view. A view disposed (by its owner, a scope's end,
+  or data, clause 4) or cut off with one is told nothing more: it settles
+  in no later commit (clauses 2b, 4 and 7), a disposed one's readers going
+  with its index (D1), and the DOM keeps the text of its last commit,
+  which is what `get()` reads there (clause 2b). A binding mounted on a
+  path of a disposed view shows its last state and is never told (over a
+  backed source the read throws, as `get()` does). A disposed source
+  still takes writes (data 4's rule) and tells its readers: a binding on
+  it runs as on any source, as an effect on it does today.
+- Decided: a scope's end. The binding belongs to the scope render gives
+  it (the mount's, a list row's, a component's, a boundary's subtree), as
+  today, and to no other: its reader goes at that scope's end and is told
+  nothing after, in that commit too (a list row removed while a commit's
+  readers are told: the index skips a dead reader). A view it reads that
+  ends with a `scope(fn)` (B4) is a disposed view (above).
+- Decided: only the lens form moves. The tests' model handle
+  (conformance/model/handle.ts) at a path binds as before, an effect on
+  its node, so the B5 checks that give a lens and a handle at one address
+  to each site still compare the DOM, which is the same.
+
+**The plan.** The binding's subscription is the lens's own: `lensAt(x)`
+(kernel/node.ts) gains `follow(last, tell)`, built in api/lens.ts beside
+the path link, with its key and its path below the row as the link takes
+them, and render's two places that bind (an `rtext`'s text and
+`bindAttr`) use it for a lens at a path. Tests
+(conformance/lens-binds.test.ts, under render's mock DOM): seeded, a
+binding's function counted against a model of data's rule, an effect on
+the binding's node that walks each commit's batch for the binding's key
+(D1's old walk), over writes at the path, beside it, above it and below
+it, batches, removes and adds of the row, mirrors moved, views disposed
+and scopes ended, with bindings made between commits, inside a batch and
+inside an effect, as text, an attribute and `bind()`, through the
+builders and JSX too; after each commit every binding's DOM text equal to
+the model's. Plants that must turn it red: the binding told in every
+commit; told on a write beside it (the beside rule taken out, and told on
+every delta of its row); not told when the row is removed; not told when
+the row comes back. Speed: m7's line 12, 10,000 DOM bindings
+`text(L[k].n, fn)` on 100,000 rows over none, at most 1.3, by line 11's
+method (m6's), read on today's code before the change and five times at
+the tip; m7's other lines read again.
+
 ### fero's slice 4, part 2: sources in two levels, decided before the code
 
 Sources in two levels are D3 (fero's LENS 4.5; TRANSFORMS 9.1: "two-level
