@@ -12,6 +12,7 @@
 import { Store } from './store.js'
 import { Scope, currentScope } from './scope.js'
                                            
+                                           
 
                                  
                               
@@ -27,7 +28,19 @@ import { Scope, currentScope } from './scope.js'
                                                                
                   
                 
+                                                                     
+                                                                          
+                           
+             
  
+
+// One counter for the attach stamps of every effect and every path reader
+// (data 5, D1): a node's effects and path readers are told in one order,
+// the order they attached, as when each path reader was an effect.
+let stamps = 0
+export function nextStamp()         {
+  return ++stamps
+}
 
                                      
                  
@@ -383,6 +396,10 @@ export          class DataNode      {
   // per-commit hot path (no iterator allocation), and removal is rare (dispose).
            children                  = []
            effects                     = []
+  // data 5 (D1): the node's path readers, filed by key (kernel/paths.ts);
+  // null while it has none. The effect phase looks each delta's key up in
+  // it once, so a node with no path reader pays one field check.
+  paths                        = null
            scope              
   disposed = false
   // null: this node's keys are its own (a plain source, a bucket view, a
@@ -721,6 +738,7 @@ export          class DataNode      {
   connect(entry                  )                     {
     this.assertUsable()
     entry.bornSeq = this.runtime.connectSeq()
+    entry.at = nextStamp()
     this.effects.push(entry)
     const self = this
     const handle                     = {
@@ -770,6 +788,11 @@ export          class DataNode      {
     this.birth = null
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations
     this.effects.length = 0
+    // its path readers go with its effects (they are told nothing more)
+    if (this.paths !== null) {
+      this.paths.dropAll()
+      this.paths = null
+    }
     this.scope?.delete(this)
   }
 }

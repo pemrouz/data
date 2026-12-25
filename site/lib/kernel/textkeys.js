@@ -6,9 +6,8 @@
 // differs from server to server, so it never leaves data: every key that
 // goes out is the row's text key.
 //
-// - Subscriptions (sink, connect's record forms, connectRecords,
-//   connectPath, wireSink, a DOM list, tap's records) on a numbered node
-//   attach to the node itself, as any sink on a plain node does: the same
+// - Subscriptions (sink, connect's record forms, connectRecords, wireSink,
+//   a DOM list, tap's records) on a numbered node attach to the node itself, as any sink on a plain node does: the same
 //   height and the same place among the node's effects, so clause 4's order
 //   of effects is the one a plain source gives (BACKING.md section 5 item
 //   1). Each goes through the node's Translator: made with its first such
@@ -18,7 +17,9 @@
 //   makes its row from the take's bytes when read; the translator reads it
 //   while the commit runs, so a consumer that keeps a delta never meets
 //   bytes the backing reused. The translator is not a node: it adds nothing
-//   to the node's children and nothing to the runtime's registry.
+//   to the node's children and nothing to the runtime's registry. (A path
+//   subscription is filed by key in the node's path index instead, which
+//   makes the text-keyed delta of each key it holds: kernel/paths.ts.)
 //   outward(n) is what a subscription reads its first state from (clause 7:
 //   the node's, with text keys) and connects through.
 // - Reads (the helpers below) turn keys into text keys as they read and make

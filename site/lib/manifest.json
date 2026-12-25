@@ -1,5 +1,5 @@
 {
- "builtAt": "2026-12-23T14:15:33.690Z",
+ "builtAt": "2026-12-25T12:43:00.175Z",
  "entries": [
   "api/index.ts",
   "conformance/harness.ts",
@@ -30,6 +30,7 @@
   "jsx/index.js",
   "jsx/runtime.js",
   "kernel/node.js",
+  "kernel/paths.js",
   "kernel/runtime.js",
   "kernel/scope.js",
   "kernel/store.js",
@@ -62,6 +63,7 @@
   "jsx/index.js",
   "jsx/runtime.js",
   "kernel/node.js",
+  "kernel/paths.js",
   "kernel/runtime.js",
   "kernel/scope.js",
   "kernel/store.js",

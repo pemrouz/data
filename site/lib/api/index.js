@@ -32,6 +32,7 @@ import { ingest as seamIngest, versionOf as sourceVersionOf,                   }
 import { BackedSource } from '../seam/backed.js'
 import { commitSink,             } from '../seam/commit.js'
 import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable,              } from '../kernel/textkeys.js'
+import { connectKey } from '../kernel/paths.js'
                                                     
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
@@ -206,7 +207,10 @@ const EMPTY_PATH       = Object.freeze([])
 // leaf layer absence ≡ undefined, clause 10c). Row-level removes emit
 // {type:'remove', key:[]}. opts: origin (kernel suppression), clone
 // (default v2-parity true), initial (default true: one opening
-// {key:[], value: current} record).
+// {key:[], value: current} record). data 5 (D1): the reader is filed by its
+// key in the source's path index (kernel/paths.ts connectKey) and told only
+// the delta of its key, at the place and in the order an effect of the
+// source would be; a backed source's reader names the text key.
 function connectPath(
   state             ,
   out                             ,
@@ -221,41 +225,37 @@ function connectPath(
   // batch's commit (clause 7 — no half-applied snapshot, no redelivery).
   return attachSettled(src.runtime, () => {
   if (opts.initial !== false) out({ type: 'update', key: [], value: clone(readAt(state)) })
-  return outward(src).connect({ // a backed source's: through its translator (text keys, rows made)
-    wantsOrder: false,
+  return connectKey(src, key, { // a backed source's: the text key, the rows made
     origin: opts.origin ?? null,
-    apply(batch) {
-      for (const d of batch.rows) {
-        if (d.key !== key) continue
-        if (d.op === 'remove') {
-          const prevLeaf = leafAt(d.prev, rest)
-          if (rest.length === 0 || prevLeaf !== undefined)
-            out({ type: 'remove', key: [], value: clone(prevLeaf) })
-          continue
-        }
-        if (d.op === 'add') {
-          const leaf = leafAt(d.row, rest)
-          out({ type: 'update', key: [], value: clone(leaf) })
-          continue
-        }
-        // update: relate d.path to our subtree path (rest)
-        const p = d.path
-        let i = 0
-        while (i < p.length && i < rest.length && String(p[i]) === String(rest[i])) i++
-        if (i === rest.length) {
-          // edit AT or BELOW the subtree — relative key path
-          const rel = p.slice(rest.length).map(String)
-          if (d.deleted === true) out({ type: 'remove', key: rel, value: clone(leafAt(d.prev, p)) })
-          else out({ type: 'update', key: rel, value: clone(leafAt(d.row, p)) })
-        } else if (i === p.length) {
-          // write ABOVE the subtree (incl. whole-row path []) — diff our leaf
-          const oldLeaf = leafAt(d.prev, rest)
-          const newLeaf = leafAt(d.row, rest)
-          if (Object.is(oldLeaf, newLeaf)) continue
-          if (newLeaf === undefined) out({ type: 'remove', key: [], value: clone(oldLeaf) })
-          else out({ type: 'update', key: [], value: clone(newLeaf) })
-        } // else: disjoint sibling path — not ours
+    apply(d) {
+      if (d.op === 'remove') {
+        const prevLeaf = leafAt(d.prev, rest)
+        if (rest.length === 0 || prevLeaf !== undefined)
+          out({ type: 'remove', key: [], value: clone(prevLeaf) })
+        return
       }
+      if (d.op === 'add') {
+        const leaf = leafAt(d.row, rest)
+        out({ type: 'update', key: [], value: clone(leaf) })
+        return
+      }
+      // update: relate d.path to our subtree path (rest)
+      const p = d.path
+      let i = 0
+      while (i < p.length && i < rest.length && String(p[i]) === String(rest[i])) i++
+      if (i === rest.length) {
+        // edit AT or BELOW the subtree — relative key path
+        const rel = p.slice(rest.length).map(String)
+        if (d.deleted === true) out({ type: 'remove', key: rel, value: clone(leafAt(d.prev, p)) })
+        else out({ type: 'update', key: rel, value: clone(leafAt(d.row, p)) })
+      } else if (i === p.length) {
+        // write ABOVE the subtree (incl. whole-row path []) — diff our leaf
+        const oldLeaf = leafAt(d.prev, rest)
+        const newLeaf = leafAt(d.row, rest)
+        if (Object.is(oldLeaf, newLeaf)) return
+        if (newLeaf === undefined) out({ type: 'remove', key: [], value: clone(oldLeaf) })
+        else out({ type: 'update', key: [], value: clone(newLeaf) })
+      } // else: disjoint sibling path — not ours
     },
   })
   })
