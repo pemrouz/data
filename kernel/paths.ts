@@ -17,7 +17,8 @@
 //   view has settled, in attach order among the node's effects. Readers and
 //   effects take their stamps from one counter (node.ts nextStamp) as they
 //   attach, and the runtime tells a node's effects and the readers it found
-//   merged by stamp (Runtime.commitOnce).
+//   merged by stamp (Runtime.withPaths, which commitOnce's effect phase
+//   calls for a node with an index).
 // - Who: a reader disposed (by itself, another reader or an effect) is told
 //   nothing more, in that commit too; one made in the commit (its bornSeq;
 //   clause 7's deferred attach among them) is told from the next; one with
@@ -32,7 +33,11 @@
 // of the backing a new key), or waits by its text while the key has no row.
 // In a commit a hit is checked against the key cache (textOf, filled at the
 // take's end for every delta, so no backing call): the number must still
-// name the slot's key, else the slot waits again. A miss, while some slot
+// name the slot's key, else the slot waits again. That check is a guard
+// only: it cannot fire while the backing keeps B6 and the source listens
+// (a key keeps its number within a take, and the remove that frees a number
+// is always told, since a reader makes the source listen), so it would
+// catch only a remove the index missed. A miss, while some slot
 // waits, reads textOf and looks among the waiting: an add that brings a key
 // with no row files it under its number. A remove sends the slot back to
 // waiting, since the key may come back at another number (B6 keeps a key's
@@ -329,6 +334,8 @@ export class PathIndex<T> {
         this.lookups++
         s = byKey.get(d.key)
       }
+      // a guard only (above): under B6, with every remove told, a hit's
+      // number still names its key
       if (s !== undefined && dom.textOf(d.key) !== s.text) {
         this.wait(s)
         s = undefined
@@ -433,7 +440,10 @@ function textDelta<T>(d: RowDelta<T>, key: string): RowDelta<T> {
 // node's text key. Told, from the next commit (or this one, made outside
 // one), the one delta of its key in each commit of n, as above. Throws as
 // connect does on a node that cannot be built on (a broken backed source).
-// The handle is owned by the scope it is made in, as connect's is.
+// The handle is owned by the scope it is made in, as connect's is. A raw
+// call with a NaN key finds the row the Store holds at NaN: both Maps
+// compare keys by SameValueZero (get() never makes such a key: it gives
+// text, or a whole number for an array-born source).
 export function connectKey<T>(n: DataNode<T>, key: RowKey, entry: KeyEntry<T>): SubscriptionHandle {
   n.assertUsable()
   let idx = n.paths

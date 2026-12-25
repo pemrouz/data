@@ -7,10 +7,11 @@
 // goes out is the row's text key.
 //
 // - Subscriptions (sink, connect's record forms, connectRecords, wireSink,
-//   a DOM list, tap's records) on a numbered node attach to the node itself, as any sink on a plain node does: the same
-//   height and the same place among the node's effects, so clause 4's order
-//   of effects is the one a plain source gives (BACKING.md section 5 item
-//   1). Each goes through the node's Translator: made with its first such
+//   a DOM list, tap's records) on a numbered node attach to the node
+//   itself, as any sink on a plain node does: the same height and the same
+//   place among the node's effects, so clause 4's order of effects is the
+//   one a plain source gives (BACKING.md section 5 item 1). Each goes
+//   through the node's Translator: made with its first such
 //   subscription and dropped with its last, it turns each commit's batch
 //   into text keys and made rows once, and hands the same translated batch
 //   to every subscription of the node. A backed source's change record
