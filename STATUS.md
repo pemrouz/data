@@ -4317,6 +4317,70 @@ SURFACE 6 says; data's tree is linked for the suite runs):
 - fero's own lens (client/src/lens.ts) is fero's, and its `test:contract`
   keeps riding conformance/schedule.test.ts.
 
+### fero's slice 4, part 2: the lens, B1: today's handle, read before the code
+
+B1 of the frame above: the "today" column of the speed lines, read on
+today's handle by m7's method before any lens code exists. The method is
+perf/m7-lens.ts (its header says it in full, and lists what it decides
+where the frame leaves a choice open). In short: E-05's small row (m6's),
+one object-born source a size on a runtime of its own, promoted; 200,000
+operations a way; keys spread as row (j × 7919) mod N, or one key (the
+middle row) every time; the median of 5 rounds, the ways taking turns, a
+full GC before every sample, each way warmed first; every write a commit
+of its own, of a small integer never written before. The direct read is
+`src.get(k).n` on the source node, the direct write `src.write(k, ['n'],
+v)`. A step's share is (two steps and a read, less the direct read) / 2.
+On a tree with no api/lens.ts the gate reads the direct calls and today's
+handle only, judges nothing and exits 0.
+
+Read on the 4-core box under its perf lock, on the tree at 8e86153 (the
+base; this commit only adds the gate to it), three runs; each cell gives
+the three runs' medians, lowest to highest, and their median. ns unless
+marked. Today's handle steps by property (`d[k].n[value]`); its key verb
+is `d.get(k).get('n')[value]`; its kept verb is a kept child's `[value]`
+and `update(v)`; its write through steps `d[k].n.update(v)`. Its child map
+is warm after the first sample (every key met in the warm-up or the first
+round), so from then on each of its steps is a map lookup.
+
+| line | 10^3 rows | 10^5 rows | 10^6 rows |
+|---|---|---|---|
+| direct read, one key | 9.6 to 19.9 (10.6) | 9.1 to 13.5 (9.3) | 7.9 to 11.5 (9.4) |
+| direct read, keys spread | 13.5 to 17.2 (14.7) | 124 to 157 (128) | 246 to 349 (262) |
+| direct write, one key | 454 to 482 (479) | 481 to 519 (499) | 660 to 750 (719) |
+| direct write, keys spread | 467 to 484 (474) | 1,290 to 1,396 (1,314) | 1,907 to 2,067 (2,032) |
+| a step's share, one key (bar ≤ 150) | 76 to 82 (78) | 84 to 85 (85) | 86 to 93 (93) |
+| a step's share, keys spread (bar ≤ 150 at 10^3 and 10^5) | 119 to 134 (120) | 418 to 642 (450) | 645 to 684 (662) |
+| `get(k).get('n')` over the direct read, keys spread (the lens's `at(k, 'n')`: bar ≤ 300 at 10^3 and 10^5) | 255 to 295 (262) | 835 to 996 (909) | 1,286 to 1,478 (1,423) |
+| a kept child's `[value]` over the direct read (the lens's kept `get()`: bar ≤ 200) | 61 to 68 (68) | 75 to 79 (77) | 81 to 92 (87) |
+| a kept child's `update(v)` over the direct write (the lens's kept `set(v)`: bars ≤ 200 and ≤ 300 at 10^3 and 10^5) | 168 to 196 (183) | 807 to 985 (977) | 138 to 251 (205) |
+| two steps and `update(v)` over the direct write, keys spread (bar ≤ 1,000) | 506 to 587 (559) | 1,058 to 1,344 (1,213) | 1,372 to 1,766 (1,667) |
+
+Bytes kept a key (100,000 keys stepped and read once each, every row
+frozen before, a full GC before and after; the same in all three runs):
+the direct read 0.1 B; today's handle one deep (`d[k][value]`) 380.7 B,
+two deep (`d[k].n[value]`) 1,052.7 B (bar ≤ 16; the record read 318 and
+990 to 1,333).
+
+What these say before the lens is built:
+
+- With one key, a step of today's handle is a map lookup and reads 76 to
+  93 ns: under the bar already, at every size. With keys spread its share
+  grows with the rows (120, 450 and 662), past the bar at 10^5 and 10^6:
+  the child map it keeps is the cost there (a map of 10^5 or 2 × 10^5
+  children, each a Proxy with its own child map). The lens keeps none, so
+  its step costs what one step makes, whatever the rows; whether that is
+  under 150 ns at 10^5 is what B2 must show.
+- Its write through two steps (1,058 to 1,766 over the direct write at
+  10^5 and 10^6) is already past the +1.0 µs bar.
+- A kept child's `update(v)` reads 807 to 985 ns over the direct write at
+  10^5, against 138 to 251 at 10^3 and 10^6; the gap repeats in each run
+  and was not looked into (it is the handle's, which B6 removes; the
+  lens's kept `set(v)` is judged at 10^5 on its own reading).
+- A trial run before these counted each write way's values up from 10^9,
+  past V8's small integers, so each write turned the row's field into a
+  boxed number; the gate now counts from w × 10^8 (under 2^30), and only
+  the three runs after that change are given here.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
