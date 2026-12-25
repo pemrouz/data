@@ -1,6 +1,6 @@
 {
  "dependencies": 0,
- "tests": 767,
+ "tests": 775,
  "SCHEDULE_VERSION": 6,
  "SCHEMA_VERSION": 3,
  "operators": {
@@ -207,6 +207,7 @@
   "batch",
   "bind",
   "boundary",
+  "bytesPerRow",
   "component",
   "domLinks",
   "el",
@@ -234,5 +235,5 @@
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-12-25T14:20:40.598Z"
+ "builtAt": "2026-12-25T15:57:39.812Z"
 }
