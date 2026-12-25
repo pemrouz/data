@@ -1,11 +1,12 @@
-// conformance/rowof.test.ts — rowOf(target, key) against target.get(key)[value],
-// seeded (data 5).
+// conformance/rowof.test.ts — rowOf(target, key) against
+// target.at(String(key)).get(), seeded (data 5; since the lens, D2, what the
+// handle's get(key)[value] was: get(key) took the key's text).
 //
-// rowOf gives the row get(key)[value] gives at that moment, and keeps no
-// handle. The hand tests in api/api.test.ts hold the targets and the keys
+// rowOf gives the row at(key).get() gives at that moment, and keeps no
+// lens. The hand tests in api/api.test.ts hold the targets and the keys
 // one by one; these runs mix them, in the places a read can happen.
 //
-// Over plain sources (one array-born, one object-born): the source's handle
+// Over plain sources (one array-born, one object-born): the source's root lens
 // and raw node, and views of every collection kind over each, reactive ones
 // among them (a threshold, a window and bounds read from a control source)
 // and a filter with a dependency, chains, a filter and a map that throw on
@@ -24,11 +25,11 @@
 // from a view just made inside a take or a batch, from a mirror moved, after
 // a dispose, and once the source is broken (both throw, the same message).
 //
-// Each read is compared with get(key)[value]: the same object wherever
-// get(key)[value] gives the same object twice, equal by value where it
-// makes one at each read (a map or a bucket view inside a batch, a backed
-// row), and the same message where both throw. rowOf makes no handle (every
-// handle is a Proxy, counted), and over a backed source asks the backing
+// Each read is compared with at(String(key)).get(): the same object wherever
+// it gives the same object twice, equal by value where it makes one at each
+// read (a map or a bucket view inside a batch, a backed row), and the same
+// message where both throw. rowOf makes no lens (every lens is a Proxy,
+// counted), and over a backed source asks the backing
 // only find(), numOf(), read() or pass() and changes no listening. An
 // array-born source read only through rowOf keeps its order virtual.
 
@@ -44,7 +45,7 @@ import type { RowBacking, Teller } from '../seam/backing.ts'
 type R = { v: number; g: string; s?: { d: number } }
 type Target = { name: string; h: any; raw?: boolean }
 
-// The handles made while rowOf runs (every handle is a Proxy).
+// The lenses made while rowOf runs (every lens is a Proxy).
 let handles = 0
 function countingHandles<X>(fn: () => X): X {
   const RealProxy = globalThis.Proxy
@@ -70,16 +71,16 @@ function outcome(f: () => unknown): Outcome {
   }
 }
 
-// rowOf(target, k) against get(k)[value]: a mismatch is pushed to `bad`
+// rowOf(target, k) against at(String(k)).get(): a mismatch is pushed to `bad`
 function compare(label: string, t: Target, k: unknown, bad: string[]): void {
   const tgt = t.raw ? t.h[node] : t.h
   const h0 = handles
   const r = countingHandles(() => outcome(() => rowOf(tgt, k as any)))
-  if (handles !== h0) bad.push(`${label}: rowOf made a handle`)
-  const g1 = outcome(() => t.h.get(k as any)[value])
-  const g2 = outcome(() => t.h.get(k as any)[value])
+  if (handles !== h0) bad.push(`${label}: rowOf made a lens`)
+  const g1 = outcome(() => t.h.at(String(k)).get())
+  const g2 = outcome(() => t.h.at(String(k)).get())
   if (r.ok !== g1.ok) {
-    bad.push(`${label}: rowOf ${r.ok ? 'gave ' + JSON.stringify(r.v) : 'threw ' + r.e}, get(k)[value] ${g1.ok ? 'gave ' + JSON.stringify(g1.v) : 'threw ' + g1.e}`)
+    bad.push(`${label}: rowOf ${r.ok ? 'gave ' + JSON.stringify(r.v) : 'threw ' + r.e}, at(k).get() ${g1.ok ? 'gave ' + JSON.stringify(g1.v) : 'threw ' + g1.e}`)
     return
   }
   if (!r.ok || !g1.ok) {
@@ -88,11 +89,11 @@ function compare(label: string, t: Target, k: unknown, bad: string[]): void {
   }
   const stable = g2.ok && Object.is(g1.v, g2.v)
   if (stable ? !Object.is(r.v, g1.v) : !isDeepStrictEqual(r.v, g1.v))
-    bad.push(`${label}: ${stable ? 'not the same object' : 'not equal'}: rowOf ${JSON.stringify(r.v)}, get(k)[value] ${JSON.stringify(g1.v)}`)
+    bad.push(`${label}: ${stable ? 'not the same object' : 'not equal'}: rowOf ${JSON.stringify(r.v)}, at(k).get() ${JSON.stringify(g1.v)}`)
 }
 
 function fail(bad: string[]): void {
-  assert.deepStrictEqual(bad.slice(0, 8), [], `${bad.length} read(s) differ from get(k)[value]`)
+  assert.deepStrictEqual(bad.slice(0, 8), [], `${bad.length} read(s) differ from at(k).get()`)
 }
 
 const tolerated = (e: unknown): boolean =>
@@ -132,12 +133,12 @@ function plainRun(seed: number, steps: number, bad: string[]): void {
     [`${tag}.filter(fn, dep)`, () => s.filter((r: R) => r.v >= (ctl[node].get('k') as number), ctl)],
     [`${tag}.map`, () => s.map((r: R) => ({ w: r.v * 2, g: r.g }))],
     [`${tag}.gt`, () => s.gt('v', 2)],
-    [`${tag}.gt(reactive)`, () => s.gt('v', ctl.get('t'))],
+    [`${tag}.gt(reactive)`, () => s.gt('v', ctl.at('t'))],
     [`${tag}.between`, () => s.between('v', [1, 4])],
-    [`${tag}.between(reactive)`, () => s.between('v', ctl.get('lo'))],
+    [`${tag}.between(reactive)`, () => s.between('v', ctl.at('lo'))],
     [`${tag}.az`, () => s.az('v')],
-    [`${tag}.za(reactive)`, () => s.za('v', ctl.get('n'))],
-    [`${tag}.top(reactive)`, () => s.top(ctl.get('n'))],
+    [`${tag}.za(reactive)`, () => s.za('v', ctl.at('n'))],
+    [`${tag}.top(reactive)`, () => s.top(ctl.at('n'))],
     [`${tag}.limit`, () => s.limit(3)],
     [`${tag}.reverse`, () => s.reverse()],
     [`${tag}.union`, () => s.filter((r: R) => r.v < 2).union(s.filter((r: R) => r.v > 3))],
@@ -148,7 +149,6 @@ function plainRun(seed: number, steps: number, bad: string[]): void {
     [`${tag}.distinct`, () => s.distinct()],
     [`${tag}.keys`, () => s.keys()],
     [`${tag}.values`, () => s.values()],
-    [`${tag}.tap`, () => s.tap(() => {})],
     [`${tag}.mirror`, () => s.filter((r: R) => r.v > 1).mirror()],
     [`${tag}.filter.az`, () => s.filter((r: R) => r.v !== 3).az('v')],
     [`${tag}.map.filter`, () => s.map((r: R) => ({ v: r.v + 1, g: r.g })).filter((r: R) => r.v > 2)],
@@ -221,16 +221,16 @@ function plainRun(seed: number, steps: number, bad: string[]): void {
     const keys = [...s[node].snapshot().keys()]
     const op = rand.int(10)
     try {
-      if (op < 3 && keys.length) s.get(String(rand.pick(keys))).set('v', rand.int(7))
-      else if (op < 4 && keys.length) s.get(String(rand.pick(keys))).remove()
+      if (op < 3 && keys.length) s.at(String(rand.pick(keys))).at('v').set(rand.int(7))
+      else if (op < 4 && keys.length) s.at(String(rand.pick(keys))).remove()
       else if (op < 6) {
         if (s === A) A.insert(row(), rand.chance(0.5) ? rand.int(keys.length + 1) : undefined)
         else if (rand.chance(0.5)) extra.push(O.insert(row())) // a minted key on an object-born source
-        else O.set(rand.pick(['a', 'b', 'c', '7', '1', 'q' + rand.int(9)]), row())
-      } else if (op < 7 && keys.length) s.set(String(rand.pick(keys)), row())
-      else if (op < 8) ctl.set(rand.pick(['t', 'n', 'k']), rand.int(5))
-      else if (op < 9) ctl.set('lo', [rand.int(3), 2 + rand.int(4)])
-      else if (keys.length) s.get(String(rand.pick(keys))).get('s').set('d', rand.int(5))
+        else O.at(rand.pick(['a', 'b', 'c', '7', '1', 'q' + rand.int(9)])).set(row())
+      } else if (op < 7 && keys.length) s.at(String(rand.pick(keys))).set(row())
+      else if (op < 8) ctl.at(rand.pick(['t', 'n', 'k'])).set(rand.int(5))
+      else if (op < 9) ctl.at('lo').set([rand.int(3), 2 + rand.int(4)])
+      else if (keys.length) s.at(String(rand.pick(keys))).at('s').at('d').set(rand.int(5))
     } catch (e) {
       if (!tolerated(e)) throw e
     }
@@ -351,10 +351,10 @@ function backedRun(seed: number, steps: number, bad: string[]): { inTake: number
   const menu: [string, () => any][] = [
     ['filter', () => bk.filter((r: R) => r.v > 1)],
     ['map', () => bk.map((r: R) => ({ w: r.v * 2 }))],
-    ['gt(reactive)', () => bk.gt('v', ctl.get('t'))],
-    ['between(reactive)', () => bk.between('v', ctl.get('lo'))],
+    ['gt(reactive)', () => bk.gt('v', ctl.at('t'))],
+    ['between(reactive)', () => bk.between('v', ctl.at('lo'))],
     ['az', () => bk.az('v')],
-    ['za(reactive)', () => bk.za('v', ctl.get('n'))],
+    ['za(reactive)', () => bk.za('v', ctl.at('n'))],
     ['limit', () => bk.limit(3)],
     ['union', () => bk.filter((r: R) => r.v < 2).union(bk.filter((r: R) => r.v > 3))],
     ['except', () => bk.filter((r: R) => r.v > 0).except(bk.filter((r: R) => r.v > 3))],
@@ -363,7 +363,6 @@ function backedRun(seed: number, steps: number, bad: string[]): { inTake: number
     ['distinct', () => bk.distinct()],
     ['keys', () => bk.keys()],
     ['values', () => bk.values()],
-    ['tap', () => bk.tap(() => {})],
     ['mirror', () => bk.filter((r: R) => r.v > 1).mirror()],
     ['filter.az', () => bk.filter((r: R) => r.v !== 3).az('v')],
     ['filter that throws', () => bk.filter((r: R) => { if (r.v === 5) throw new Error('boom'); return true })],
@@ -444,8 +443,8 @@ function backedRun(seed: number, steps: number, bad: string[]): { inTake: number
     } else if (what < 7) {
       tolerant(() =>
         rt.batch(() => {
-          ctl.set(rand.pick(['t', 'n']), rand.int(5))
-          if (rand.chance(0.4)) ctl.set('lo', [rand.int(3), 2 + rand.int(4)])
+          ctl.at(rand.pick(['t', 'n'])).set(rand.int(5))
+          if (rand.chance(0.4)) ctl.at('lo').set([rand.int(3), 2 + rand.int(4)])
           check(`step ${step}, inside an open batch after a control write`, 0.2)
           if (rand.chance(0.3) && make(' (made inside a batch)') !== null) check(`step ${step}, inside a batch, a view just made`, 0.3)
           if (rand.chance(0.3) && mirrors.length) {
@@ -491,7 +490,7 @@ function backedRun(seed: number, steps: number, bad: string[]): { inTake: number
       }
     } else make(' (made later)')
   }
-  // broken: every read throws, rowOf as get(k)[value] does
+  // broken: every read throws, rowOf as at(k).get() does
   const t = teller as unknown as Teller
   t.begin(new Uint8Array(4))
   t.abort('the kernel take failed')
@@ -500,13 +499,13 @@ function backedRun(seed: number, steps: number, bad: string[]): { inTake: number
   return seen
 }
 
-test('rowOf: seeded, over plain sources and every collection view, after writes and batches, inside a batch, an effect and a commit hook, with views made in batches, mirrors moved and views disposed: what get(k)[value] gives', () => {
+test('rowOf: seeded, over plain sources and every collection view, after writes and batches, inside a batch, an effect and a commit hook, with views made in batches, mirrors moved and views disposed: what at(k).get() gives', () => {
   const bad: string[] = []
   for (let seed = 1; seed <= 4; seed++) plainRun(seed, 24, bad)
   fail(bad)
 })
 
-test('rowOf: seeded, over a backed source and views of it, after takes, inside a take, its commit hook, an effect and an open batch, with views made in takes and batches, mirrors moved, views disposed and the source broken: what get(k)[value] gives', () => {
+test('rowOf: seeded, over a backed source and views of it, after takes, inside a take, its commit hook, an effect and an open batch, with views made in takes and batches, mirrors moved, views disposed and the source broken: what at(k).get() gives', () => {
   const bad: string[] = []
   const seen = { inTake: 0, inHook: 0, inEffect: 0 }
   for (let seed = 1; seed <= 6; seed++) {

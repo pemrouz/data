@@ -34,6 +34,7 @@ import type { Path, RowKey } from '../contract/delta.ts'
 import { RefBacking } from './backing-ref.ts'
 import type { RowBacking, Teller } from '../seam/backing.ts'
 import { Rand, sameValue } from './value-kit.ts'
+import { into } from './model/records.ts'
 
 // ── the old walk, kept as the model ──────────────────────────────────────────
 //
@@ -97,16 +98,29 @@ function oldConnectPath(
 }
 
 // The api's connect forms on a child handle, as they were: records into an
-// array, records to a function, and connect(obj, prop).
+// array, records to a function, and connect(obj, prop). Since the lens (D2)
+// the world under test takes the records to a function through an array
+// whose push is the function (conformance/model/records.ts into(fn)), and
+// its connect(obj, prop) at a path is a path link, called by data's rule
+// (the owner's L5; V5-15 pick 1): obj[prop] is set when the value at the
+// path is not the one it last set (Object.is), where the handle set it at
+// every record of its key, and its first set is at the attach, as every
+// link's first call is (clause 7: at the batch's commit inside a batch),
+// where the handle set it at the call. The model sets it so too.
 function oldConnect(src: any, path: Path, h: any, a: unknown, b?: unknown, c?: unknown): SubscriptionHandle {
   const read = () => h[value]
   if (Array.isArray(a)) return oldConnectPath(src, path, read, (r) => (a as ChangeRecordV2[]).push(r), (b as SinkOpts) ?? {})
   if (typeof b === 'function') return oldConnectPath(src, path, read, b as (r: ChangeRecordV2) => void, (c as SinkOpts) ?? {})
   const obj = a as Record<string, unknown>
-  obj[b as string] = read()
+  let first = true
+  let last: unknown
   return oldConnectPath(src, path, read, () => {
-    obj[b as string] = read()
-  }, { clone: false, initial: false })
+    const v = read()
+    if (!first && Object.is(v, last)) return
+    first = false
+    last = v
+    obj[b as string] = v
+  }, { clone: false, initial: true })
 }
 
 // The kernel entry's reader as the old walk made it: an effect on the source
@@ -404,7 +418,7 @@ class World {
   sinkOn(on: 'P' | 'Pf' | 'B' | 'Bf' | 'M' | 'Pfn'): void {
     const id = this.sinks.length
     if (on === 'Pfn') {
-      this.sinks.push(this.P.sink((_v: unknown, c: any) => this.log.push(['fsink', id, c.first, c.diff.map((e: any) => [e.op, e.key, e.version])])))
+      this.sinks.push(this.P.connect((_v: unknown, c: any) => this.log.push(['fsink', id, c.first, c.diff.map((e: any) => [e.op, e.key, e.version])])))
       return
     }
     const h = on === 'P' ? this.P : on === 'Pf' ? this.Pf : on === 'B' ? this.B : on === 'Bf' ? this.Bf : this.M
@@ -423,15 +437,20 @@ class World {
 
   addReader(d: ReaderDesc): void {
     const h0 = this.handle(d.src)
-    let h = h0.get(d.path[0])
-    for (let i = 1; i < d.path.length; i++) h = h.get(d.path[i])
+    let h = h0.at(d.path[0])
+    for (let i = 1; i < d.path.length; i++) h = h.at(d.path[i])
     const opts = { origin: d.origin ? this.mine : null, clone: d.clone, initial: d.initial }
     const src = h0[node]
     const path: Path = [h0[node].currentOrder() !== null ? Number(d.path[0]) : d.path[0], ...d.path.slice(1)]
     this.keyOf.set(d.id, d.src + ':' + String(d.path[0]))
     if (d.form === 'kernel') this.kernel.add(d.id)
     const say = (what: unknown) => this.log.push(['told', d.id, what, J(this.version(d.src, d.path[0]))])
-    const connect = (a: unknown, b?: unknown, c?: unknown): SubscriptionHandle => (this.model ? oldConnect(src, path, h, a, b, c) : h.connect(a, b, c))
+    // a lens's link ends with disconnect(); both sides are kept as { dispose }
+    const connect = (...args: unknown[]): SubscriptionHandle => {
+      if (this.model) return oldConnect(src, path, h, args[0], args[1], args[2])
+      const l = h.connect(...args)
+      return { dispose: () => l.disconnect() }
+    }
     let sub: SubscriptionHandle
     const fnCall = (what: unknown): void => {
       const n = (this.calls.get(d.id) ?? 0) + 1
@@ -454,7 +473,7 @@ class World {
       Object.defineProperty(obj, 'v', { set: (x: unknown) => say(['v', x]), get: () => undefined })
       sub = connect(obj, 'v')
     } else {
-      sub = connect({}, fnCall, opts)
+      sub = connect(into(fnCall), opts)
     }
     this.subs.set(d.id, sub)
   }
@@ -479,16 +498,16 @@ class World {
   }
 
   writeP(src: any, w: PW): void {
-    if (w.op === 'set') src.set(w.key, w.row)
+    if (w.op === 'set') src.at(w.key).set(w.row)
     else if (w.op === 'field') {
-      let h = src.get(w.key)
-      for (let i = 0; i < w.path.length - 1; i++) h = h.get(w.path[i])
-      h.set(w.path[w.path.length - 1], w.v)
+      let h = src.at(w.key)
+      for (let i = 0; i < w.path.length - 1; i++) h = h.at(w.path[i])
+      h.at(w.path[w.path.length - 1]).set(w.v)
     } else if (w.op === 'unfield') {
-      let h = src.get(w.key)
-      for (const p of w.path) h = h.get(p)
+      let h = src.at(w.key)
+      for (const p of w.path) h = h.at(p)
       h.remove()
-    } else src.get(w.key).remove()
+    } else src.at(w.key).remove()
   }
 
   // a key a reader holds that came back at another number than it had
@@ -547,8 +566,8 @@ class World {
         rt.batch(() => {
           for (const w of s.ws) {
             if (w.op === 'insert') this.A.insert(w.row)
-            else if (w.op === 'field') this.A.get(w.i).set('n', w.v)
-            else this.A.get(w.i).remove()
+            else if (w.op === 'field') this.A.at(w.i).at('n').set(w.v)
+            else this.A.at(w.i).remove()
           }
         })
         return
@@ -696,7 +715,7 @@ test('paths: the index filter, grown and made again, never hides a reader', () =
     let v = 0
     const writeAll = () => {
       told.clear()
-      for (let i = 0; i < n; i++) s.get(key(i)).set('n', ++v)
+      for (let i = 0; i < n; i++) s.at(key(i)).at('n').set(++v)
       for (let i = 0; i < n; i++) {
         const want = held.get(i)?.length ?? 0
         assert.equal(told.get(i) ?? 0, want, `${born ? 'array-born' : 'keyed'}: row ${i} told ${told.get(i) ?? 0} times, ${want} readers hold it`)
@@ -788,7 +807,7 @@ test('paths: a source disposed by its own reader tells no reader or sink after i
         log.push(name)
         then?.()
       }
-      if (form === 'public') s.get(key).connect({}, fn, { initial: false })
+      if (form === 'public') s.at(key).connect(into(fn), { initial: false })
       else connectKey(s[node], key, { origin: null, apply: fn })
     }
     on('a', 'r1', () => s.dispose())
@@ -796,12 +815,12 @@ test('paths: a source disposed by its own reader tells no reader or sink after i
     on('b', 'r3')
     s.sink({ apply: () => log.push('sink') })
     rt.batch(() => {
-      s.get('a').set('n', 2)
-      s.get('b').set('n', 2)
+      s.at('a').at('n').set(2)
+      s.at('b').at('n').set(2)
     })
     assert.deepEqual(log, ['r1'], `${form}: no one after the reader that disposed the source`)
-    s.get('a').set('n', 3) // a disposed plain source still takes writes, and tells no one
-    s.get('b').set('n', 3)
+    s.at('a').at('n').set(3) // a disposed plain source still takes writes, and tells no one
+    s.at('b').at('n').set(3)
     assert.deepEqual(log, ['r1'], `${form}: nor later`)
     assert.equal(s[node].paths, null)
   }
@@ -816,18 +835,18 @@ test('paths: a backed source broken by a read inside a reader\'s delivery tells 
   const { ref, backing, rig } = rigged({ a: { n: 1 }, b: { n: 1 }, z: { n: 0 } })
   const B = backed(backing, { runtime: rt })
   const log: string[] = []
-  B.get('a').connect({}, () => {
+  B.at('a').connect(into(() => {
     log.push('r1')
     rig.findThrows.add('z')
     try {
-      void B.get('z')[value]
+      void B.at('z')[value]
     } catch {
       log.push('r1: the read threw')
     }
-  }, { initial: false })
-  B.get('a').connect({}, () => log.push('r2'), { initial: false })
+  }), { initial: false })
+  B.at('a').connect(into(() => log.push('r2')), { initial: false })
   B.sink({ apply: () => log.push('sink') })
-  B.get('b').connect({}, () => log.push('r3'), { initial: false })
+  B.at('b').connect(into(() => log.push('r3')), { initial: false })
   ref.write('z', ['n'], 1)
   ref.take() // a priming take, of a row no reader holds
   log.push('primed')
@@ -854,7 +873,7 @@ test('paths: bad bytes in a held row break a backed source before the attaches d
   const { ref, backing, rig } = rigged({ a: { n: 1 }, b: { n: 1 } })
   const B = backed(backing, { runtime: rt })
   const log: string[] = []
-  B.get('a').connect({}, () => log.push('r1'), { initial: false })
+  B.at('a').connect(into(() => log.push('r1')), { initial: false })
   ref.write('b', ['n'], 2)
   ref.take() // a priming take (the first after listening turns on is read again, with no notice)
   let sinkMade = false
@@ -863,7 +882,7 @@ test('paths: bad bytes in a held row break a backed source before the attaches d
     // from inside the take: both wait for its commit (clause 7)
     B.sink({ apply: () => log.push('sink') })
     sinkMade = true
-    B.get('b').connect({}, () => log.push('r2'), { initial: false })
+    B.at('b').connect(into(() => log.push('r2')), { initial: false })
     readerMade = true
   }
   ref.write('a', ['n'], 2)
@@ -894,16 +913,16 @@ test('paths: 10,000 readers on distinct keys, all but one disposed, leave one sl
   for (let i = 0; i < 10_000; i++) rows['k' + i] = { n: i }
   const s = $(rows, { runtime: rt })
   const subs: SubscriptionHandle[] = []
-  for (let i = 0; i < 10_000; i++) subs.push(s.get('k' + i).connect({}, () => {}, { initial: false }))
+  for (let i = 0; i < 10_000; i++) subs.push(s.at('k' + i).connect(into(() => {}), { initial: false }))
   assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [10_000, 10_000])
-  for (let i = 0; i < 10_000; i++) if (i !== 4321) subs[i].dispose()
+  for (let i = 0; i < 10_000; i++) if (i !== 4321) subs[i].disconnect()
   assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [1, 1])
   let told = 0
   connectKey(s[node], 'k4321', { origin: null, apply: () => told++ })
   assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [2, 1], 'a second reader of the key shares its slot')
-  for (let i = 0; i < 10_000; i++) s.get('k' + i).set('n', -i)
+  for (let i = 0; i < 10_000; i++) s.at('k' + i).at('n').set(-i)
   assert.equal(told, 1)
-  subs[4321].dispose()
+  subs[4321].disconnect()
   assert.deepEqual([s[node].paths.readers, s[node].paths.slots], [1, 1])
 })
 
@@ -920,7 +939,7 @@ test('paths: bad bytes in a row no reader holds are not met while only path read
     const { ref, backing, rig } = rigged({ a: { n: 1 }, c: { n: 1 } })
     const B = backed(backing, { runtime: rt })
     const log: string[] = []
-    B.get('a').connect({}, (r: any) => log.push('a ' + JSON.stringify(r)), { initial: false })
+    B.at('a').connect(into((r: any) => log.push('a ' + JSON.stringify(r))), { initial: false })
     if (withSink) B.sink({ apply: (b: any) => log.push('sink ' + b.rows.map((d: any) => d.key).join()) })
     ref.write('a', ['n'], 2) // a priming take
     ref.write('c', ['n'], 2)
@@ -940,7 +959,7 @@ test('paths: bad bytes in a row no reader holds are not met while only path read
       assert.equal(threw, null)
       assert.equal(B[node].broken, false, 'the source stays usable')
       rig.badIn.clear()
-      assert.deepEqual(B.get('c')[value], { n: 3 }, 'its row, read from the backing')
+      assert.deepEqual(B.at('c')[value], { n: 3 }, 'its row, read from the backing')
       ref.write('a', ['n'], 4)
       ref.take()
       assert.deepEqual(log.slice(primed.length), ['a {"type":"update","key":[],"value":{"n":4}}'])
@@ -964,20 +983,20 @@ test('paths: a path reader on a backed source costs one numOf() a new key at its
   const B = backed(backing, { runtime: rt })
   const n0 = rig.numOfCalls
   const told: string[] = []
-  B.get('a').connect({}, () => told.push('a1'), { initial: false })
+  B.at('a').connect(into(() => told.push('a1')), { initial: false })
   assert.equal(rig.numOfCalls - n0, 1, 'one numOf() for a new key')
-  B.get('a').connect({}, () => told.push('a2'), { initial: false })
+  B.at('a').connect(into(() => told.push('a2')), { initial: false })
   assert.equal(rig.numOfCalls - n0, 1, 'none for a second reader of it')
-  B.get('nope').connect({}, () => told.push('nope'), { initial: false })
+  B.at('nope').connect(into(() => told.push('nope')), { initial: false })
   assert.equal(rig.numOfCalls - n0, 2, 'one for a key with no row')
   ref.write('a', ['n'], 2)
   ref.set('nope', { n: 0 })
   ref.take()
   assert.deepEqual(told, ['a1', 'a2', 'nope'])
   rig.numOfThrows = true
-  assert.throws(() => B.get('b').connect({}, () => told.push('b'), { initial: false }), /numOf\(\) threw .*numOf\(b\) refused by the test/)
+  assert.throws(() => B.at('b').connect(into(() => told.push('b')), { initial: false }), /numOf\(\) threw .*numOf\(b\) refused by the test/)
   assert.equal(B[node].broken, true)
-  assert.throws(() => B.get('a')[value], /is broken, since/)
+  assert.throws(() => B.at('a')[value], /is broken, since/)
 })
 
 // The readers one commit tells, over many keys, in the order they attached
@@ -993,7 +1012,7 @@ test('paths: a batch over many keys tells their readers and the source\'s effect
     const want: string[] = []
     // attached from the last key to the first, a sink after every seventh
     for (let i = n - 1; i >= 0; i--) {
-      s.get('k' + i).connect({}, () => log.push('k' + i), { initial: false })
+      s.at('k' + i).connect(into(() => log.push('k' + i)), { initial: false })
       want.push('k' + i)
       if (i % 7 === 0) {
         const name = 'sink ' + i
@@ -1002,7 +1021,7 @@ test('paths: a batch over many keys tells their readers and the source\'s effect
       }
     }
     rt.batch(() => {
-      for (let i = 0; i < n; i++) s.get('k' + i).set('n', 1)
+      for (let i = 0; i < n; i++) s.at('k' + i).at('n').set(1)
     })
     assert.deepEqual(log, want, `${n} keys`)
   }

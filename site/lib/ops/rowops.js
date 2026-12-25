@@ -215,7 +215,7 @@ export function rescopeFilter   (
   dep               ,
 )                       {
   if (!(dep instanceof DataNode))
-    throw new Error('data: filter(fn, dep) — dep must be a view/scalar node or root handle (the explicit re-scope subscription)')
+    throw new Error('data: filter(fn, dep) — dep must be a view/scalar node or a view\'s root lens (the explicit re-scope subscription)')
   return new RescopeFilterNode(src.runtime, src, textKeyed(src, pred), dep) // text keys to the user's fn
 }
 

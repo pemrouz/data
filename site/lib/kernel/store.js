@@ -183,7 +183,7 @@ export class Store    {
   // Adopt the caller's object as the row table (no per-row Map.set loop).
   // Even Object.keys is deferred (okeysOf): on a fresh 10k-key dictionary-
   // mode object it costs ~0.6 ms (no enum cache yet), and non-iterating
-  // consumers (a bare tap, a to()) never need it — the first iteration
+  // consumers (a to(), a sink that reads no rows) never need it — the first iteration
   // materializes it once. Safe to defer: value updates never change the key
   // set, and structural writes promote (which materializes it first).
   static adoptObject   (obj                   )           {

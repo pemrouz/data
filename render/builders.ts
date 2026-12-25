@@ -97,7 +97,7 @@ export function normChildren(children: unknown[]): VNode[] {
       return
     }
     throw new Error(
-      'data/render: unsupported child — expected a VNode, string/number, view/$ handle, bind(), or a nested array of those',
+      'data/render: unsupported child — expected a VNode, string/number, view/lens, bind(), or a nested array of those',
     )
   }
   for (const c of children) push(c)

@@ -30,7 +30,7 @@
  * `brush(); hist() × 4; active()` with performance.now(): eager libraries walk inside
  * brush(), lazy ones (the mobx / preact / vue computeds) on the forced read — either
  * way the O(N) work lands inside the window, the same window it puts around data's
- * `filters.get(name).update(bounds)`. Bounds are inclusive on both ends, as data's
+ * `filters.at(name).set(bounds)`. Bounds are inclusive on both ends, as data's
  * between is (ops/between.ts); crossfilter's filterRange is [lo, hi), so its upper
  * bound is nudged by half the dimension's value resolution (INCL) to select the same
  * rows. The walks bucket with DEFS.bin / DEFS.bucket from race/brush.js — the very

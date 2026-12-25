@@ -652,7 +652,7 @@ export          class DataNode      {
   // snapshot per call (O(N), correct for any node, midBatch-safe). The
   // sources and most in-tree collection views (filter, map, the ordered
   // views, between, the bucket views, the set operators, a mirror) override
-  // them with O(1) materialized reads; distinct, keys, values and tap keep
+  // them with O(1) materialized reads; distinct, keys and values keep
   // these (rowOf reads such a view from one snapshot: api/index.ts viewRow).
   hasRow(key        )          {
     return this.snapshot().has(key)
@@ -667,7 +667,7 @@ export          class DataNode      {
   // the row has none. A sink's commit object reads it while the commit's
   // effects run, so it is the version after the commit. A collection view
   // keeps its first parent's keys and that parent's row at a key (a filter,
-  // map, the compare filters, between, an order, tap, values, keys, a
+  // map, the compare filters, between, an order, values, keys, a
   // mirror at its parent now), so it asks that parent; a view whose keys
   // are its own (group, distinct) and a union override this. A disposed or
   // cut-off view gives none: its rows are its last state, not the source's
@@ -696,8 +696,9 @@ export          class DataNode      {
     return this.parents[0] === p
   }
 
-  // Whether this node's order is parent p's own (a mirror of p, a tap of
-  // p), so that p's order moving moves this node's too. Most nodes: no.
+  // Whether this node's order is parent p's own (a mirror of p; since the
+  // lens took tap away, only a mirror), so that p's order moving moves
+  // this node's too. Most nodes: no.
   keepsOrderOf(_p               )          {
     return false
   }
@@ -717,7 +718,7 @@ export          class DataNode      {
   }
 
   // Whether this node's rows are read from its parents as it is read, with
-  // no copy of its own: between, an order, a set operator, tap, values.
+  // no copy of its own: between, an order, a set operator, values.
   readsThrough()          {
     return false
   }

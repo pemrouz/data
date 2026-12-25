@@ -19,7 +19,7 @@
  *   (race/brush.js: four reactive `between`s, leave-one-out `intersect` →
  *   `length(bin)` histograms, `intersect(all four).length()`), one engine step
  *   per frame behind an attested progress line; a brush handle is one
- *   `filters.get(name).update([lo, hi])` timed with performance.now() (settle
+ *   `filters.at(name).set([lo, hi])` timed with performance.now() (settle
  *   included) → ms/brush + session p50 / p95 / n; the bars are the buckets'
  *   values, the readout is count[value] of rowCount(). The brushing card
  *   SWITCHES with the carousel too (race/brush-peers.js): the selected
@@ -787,7 +787,7 @@ function initC (root) {
  *
  * Per frame: the slider's ticks/sec worth of ticks (synthetic INPUT — the old
  * race's mean-reverting random walk, makeWorkloadD) are applied as
- * `orders.get(idx).set(field, v)` inside ONE batch(); performance.now() around
+ * `orders.at(idx, field).set(v)` inside ONE batch(); performance.now() around
  * that batch (settle + effects included) is the frame cost → the card's
  * µs/frame, the wave's data line, the strip's DATA BASELINE (all 'measured').
  * The ladder, depth chart, spread pill, LIQUID ORDERS and AVG BID read the
@@ -1159,7 +1159,7 @@ function initD (root) {
     wl.ticks(k)
     const { TI, TF, TV } = wl
     const t0 = performance.now()
-    batch(() => { for (let i = 0; i < k; i++) orders.get(TI[i]).set(TF[i] ? 'ask' : 'bid', TV[i]) })
+    batch(() => { for (let i = 0; i < k; i++) orders.at(TI[i], TF[i] ? 'ask' : 'bid').set(TV[i]) })
     const ms = performance.now() - t0
     ;(window.__perf ||= {})['race.frame.ms'] = ms
     let pms = ms
@@ -1230,7 +1230,7 @@ function initD (root) {
   })
   const onLaneReady = []   // resolvers waiting for the brushing graph (a peer selected before the flights were built)
   const fl = makeFlightsLoader({ url: new URL('./data/flights.js', document.baseURI).href })
-  window.__race = { brush: lane, book: () => ({ orders, liquid, avgBid, avgAsk, bids, asks }) }   // for probes only: the lane's nodes / stats, the book's handles (never read by the page itself)
+  window.__race = { brush: lane, book: () => ({ orders, liquid, avgBid, avgAsk, bids, asks }) }   // for probes only: the lane's nodes / stats, the book's lenses (never read by the page itself)
   let flSteps = null, flStep = 0, flDone = false, flT0 = 0
   const flStepMs = {}
   // ms = this brush's write (settle + effects), stats = the session's p50 / p95 / n — all

@@ -8,19 +8,25 @@ import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedByte
 import { Runtime } from '../kernel/runtime.ts'
 import type {
   ChangeRecordV2,
-  Children,
   ColOf,
+  Commit,
   Data,
-  DataChild,
+  Lens,
+  Link,
+  Loop,
   Mirror,
   OrderedData,
   RafWriter,
   Reactive,
-  ReadonlyChild,
+  PathCommit,
+  Probe,
+  ReadonlyLens,
   ReadonlyData,
+  Reserved,
   RowOf,
   Scalar,
-  SubscriptionHandle,
+  Steps,
+  Turn,
   View,
   WireRecord,
   RowBacking,
@@ -48,6 +54,7 @@ const prices = $([10, 20, 30]) // expect: array-born source is Data<number[]>
 const north = d.filter((r) => r.region === 'north') // expect: filter row param is Row (r.region: string)
 const winners = north.za('val', 2) // expect: za('col') is key-checked via ColOf and chains off a derived view
 const ordered: Row[] = winners[value] // expect: ordered view [value] is an ARRAY in rank order
+const orderedGet: Row[] = winners.get() // expect: get() on a root reads what [value] reads
 const rechain = winners.filter((r) => r.val > 0) // expect: RowOf survives through an ordered view
 const mapped: Record<string, number> = d.map((r) => r.val)[value] // expect: map re-types rows (keyed output)
 const banded = d.between('val', [0, 100]) // expect: between bounds are numeric; column key-checked
@@ -58,7 +65,7 @@ d.lt('val', 15); d.gte('val', 15); d.lte('val', 15) // expect: whole compare fam
 
 // ── aggregates: precisely-typed scalars ──────────────────────────────────────
 const count: number = d.length()[value] // expect: length() is Scalar<number>
-const total: number = d.sum('val')[value] // expect: sum('col') key-checked, plain number (0 on empty)
+const total: number = d.sum('val').get() // expect: sum('col') key-checked, plain number (0 on empty); get() reads it
 const mean: number | undefined = d.avg('val')[value] // expect: avg may be undefined on the empty set
 const hi: number | undefined = d.max('val')[value] // expect: max carries the COLUMN's element type
 const loName: string | undefined = d.min('region')[value] // expect: min('region') is string-typed
@@ -73,28 +80,35 @@ const inc: number = d.reduce((acc: number, r) => acc + r.val, (acc: number, r) =
 const size: number = d.to((plain) => Object.keys(plain).length)[value] // expect: to() sees the whole plain snapshot
 
 // ── reactive value-slot args accept View<number> ─────────────────────────────
-const controls = $({ pageSize: 2, threshold: 15 }) // NB not `page` — that's a RESERVED name, so it can't be a sugar key
-d.za('val', controls.pageSize) // expect: a child handle is a View<number> — reactive window size
-d.top(controls.pageSize); d.limit(controls.pageSize) // expect: top/limit reactive n
+const controls = $({ page: 2, threshold: 15 }) // expect: a name is a key until it is called — 'page' is a step
+d.za('val', controls.page) // expect: a path lens is a View<number> — reactive window size
+d.top(controls.page); d.limit(controls.page) // expect: top/limit reactive n
 d.gt('val', controls.threshold) // expect: reactive threshold
 d.gt('val', d.sum('val')) // expect: a Scalar<number> is a View<number> too
-d.sum(controls.threshold.snapshot() > 0 ? 'val' : undefined) // expect: sum col stays optional
-const bound: Reactive<number> = controls.pageSize // expect: Reactive<T> is nameable and accepts a live view
-const covariant: View<{ region: string }> = north.get('a') // expect: View is covariant (Row ⊆ {region})
+d.sum(controls.threshold.get() > 0 ? 'val' : undefined) // expect: sum col stays optional
+const bound: Reactive<number> = controls.page // expect: Reactive<T> is nameable and accepts a live view
+const covariant: View<{ region: string }> = north.at('a') // expect: View is covariant (Row ⊆ {region})
 
-// ── get() returns typed children; nested update requires the leaf type ──────
-const a = d.get('a') // expect: get(key) is DataChild<Row>
-const av: number = a.get('val')[value] // expect: nested get is typed
-a.val.update(11) // expect: leaf update takes the field's type
-a.set('val', 12) // expect: child set(k, v) value-checks against the field
-d.a.nested.deep.update(7) // expect: property sugar composes to any depth
-const deep: number = d.a.nested.deep[value] // expect: deep child reads are typed
-a.remove() // expect: row removal is a method on the child
-const fixedOn: boolean = fixed.a.on[value] // expect: fixed-shape children are per-key typed
-fixed.get('b').on.update(true) // expect: fixed-shape get() is key-checked
+// ── steps are typed lenses; a write at a path takes the value's type ─────────
+const a = d.at('a') // expect: at(key) is Lens<Row>
+const a2: Lens<Row> = d.a // expect: a property step is the same lens type
+const av: number = a.val.get() // expect: a step below reads typed
+a.val.set(11) // expect: a leaf write takes the field's type
+a.set({ region: 'east', val: 12, nested: { deep: 0 } }) // expect: a row write takes the row
+d.a.nested.deep.set(7) // expect: steps compose to any depth
+const deep: number = d.a.nested.deep[value] // expect: deep reads are typed
+const deep2: number = d.at('a', 'nested', 'deep').get() // expect: at(...keys) is a lens anywhere (any)
+a.remove() // expect: row removal is a verb at the row's path
+a.nested.deep.remove() // expect: a field removal at a deeper path
+const fixedOn: boolean = fixed.a.on[value] // expect: fixed-shape steps are per-key typed
+fixed.at('b').on.set(true) // expect: fixed-shape at() is key-typed
+const row0: number = prices[0].get() // expect: an array-born source steps by number
+const thenKey = $({ then: { n: 1 } }) // a key named like a probe
+const thenN: number = thenKey.at('then').get().n // expect: a probe-named key takes at()
+const sameLens: Lens<Row> = await d.a // expect: await gives the lens back (a lens is no promise)
 
-// ── methods-only writes on the source root ───────────────────────────────────
-d.set('c', { region: 'east', val: 5, nested: { deep: 0 } }) // expect: root set(k, row) row-checks
+// ── root writes of the source ────────────────────────────────────────────────
+d.at('c').set({ region: 'east', val: 5, nested: { deep: 0 } }) // expect: a row is written at its path
 const minted: string | number = prices.insert(15, 1) // expect: insert returns the minted RowKey
 prices.patch([[0, 11], [1, 21]]) // expect: patch pairs are [key, row]-typed
 d.patch([['a', { region: 'west', val: 1, nested: { deep: 3 } }]]) // expect: object-source patch
@@ -102,13 +116,33 @@ const wire: WireRecord = { t: 'add', k: 'z', v: { region: 'west', val: 1, nested
 d.ingest([wire]) // expect: ingest takes wire records
 d.ingest([{ type: 'update', key: ['a', 'val'], value: 5 }], { origin: Symbol('remote') }) // expect: v2 profile + origin
 
-// ── connect arities ──────────────────────────────────────────────────────────
+// ── connect: the links ───────────────────────────────────────────────────────
 const recs: ChangeRecordV2[] = []
-const h: SubscriptionHandle = d.connect(recs) // expect: connect([]) pushes v2 records, returns a handle
-h.dispose()
-d.connect({}, (r) => { const t: 'update' | 'insert' | 'remove' | 'move' = r.type; void t }) // expect: connect(anchor, fn) infers the record
-d.sum('val').connect({}, 'total') // expect: connect(obj, prop) mirrors a scalar
+const h: Link<typeof d> = d.connect(recs) // expect: connect([]) pushes v2 records, gives a link
+h.disconnect()
+const lr = d.connect((v, c) => { // expect: connect(fn) on a root: the lens and part 1's commit object
+  const same: typeof d = v
+  const c1: Commit<Row> = c
+  for (const e of c.diff) { const k: string | number = e.key; void k }
+  void same; void c1
+})
+const lrv: typeof d = lr.value // expect: a root link's value is the lens
+lr.disconnect()
+declare const signal: { readonly aborted: boolean } // an AbortSignal (no DOM lib in this program)
+d.a.val.connect((v, c) => { const n: number = v; const pc: PathCommit<number> = c; void n; void pc }, { signal }) // expect: a path link: the value there, frozen, and its c
+const pl: Link<number> = d.a.val.connect(recs) // expect: records relative to the path
+d.sum('val').connect((v) => { const n: number = v; void n }) // expect: a scalar link is handed its value
+d.sum('val').connect({ total: 0 }, 'total') // expect: connect(obj, prop) mirrors a scalar
 north.connect(recs) // expect: derived views connect too
+north.connect({}, 'rows') // expect: connect(obj, prop) on a view
+const loop: Loop<typeof north, Row> = north.connect() // expect: connect() with no function is a loop
+async function turns(): Promise<void> {
+  for await (const [v, t] of loop) { const r: Row[] | Rows = v[value]; const tt: Turn<Row> = t; void r; void tt; break }
+  for await (const [v] of d.a.val.connect()) { const n: number = v; void n; break } // expect: a path loop gives the value
+}
+void turns
+d.sink({ apply: (b) => void b }) // expect: sink(obj) stays: the object form
+void pl; void lrv
 
 // ── ordered / keyed materialization ──────────────────────────────────────────
 const paged: OrderedData<Rows> = d.az('val', 10) // expect: OrderedData is nameable
@@ -118,7 +152,7 @@ const keyedFilter: Record<string, number> = prices.filter((n) => n > 1)[value] /
 // ── set algebra over keyed views ─────────────────────────────────────────────
 const both = banded.intersect(north) // expect: intersect takes sibling keyed views
 banded.union(north, hot) // expect: union multi-operand
-d.except(north) // expect: except off the source handle
+d.except(north) // expect: except off the source's root lens
 const bothRows: Rows = both[value] // expect: set output stays keyed
 
 // ── buckets ──────────────────────────────────────────────────────────────────
@@ -129,27 +163,29 @@ const dedup: Record<string, Row> = $(rows).distinct()[value] // expect: identity
 const ks: Record<string, string> = d.keys()[value] // expect: keys() view
 const vs: Rows = d.values()[value] // expect: values() identity view
 
-// ── effect / iteration / misc built-ins ──────────────────────────────────────
-d.tap(() => {}) // expect: bare 0-arg tap
-d.tap((change) => { void change.type }) // expect: 1-arg tap gets the change record
-for (const r of d) { const rr: Row = r; void rr } // expect: handles iterate their rows
-const spread: number[] = [...prices] // expect: array-born iteration yields the row type
-const firstRow: Row = d.first()[value] // expect: first() is a typed child
-const lastRow: Row = d.last()[value] // expect: last() is a typed child
-const nfirst: Row = north.first()[value] // expect: derived-view first() is a READONLY child
+// ── the forms L2 keeps ───────────────────────────────────────────────────────
+d.each((k, r) => { const rr: Row = r; void k; void rr }) // expect: each(fn) visits the rows
+const n0: number = d.rowCount() // expect: rowCount()
+const firstRow: Row = d.first()[value] // expect: first() is a lens at the first key
+const lastRow: Row = d.last().get() // expect: last() is a lens at the last key
+d.first().val.set(1) // expect: a source's first() writes
+const nfirst: Row = north.first()[value] // expect: a derived view's first() is a READONLY lens
 const w: RafWriter<number> = d.a.val.raf() // expect: raf() writer is typed to the leaf
 w(5); w.flush(); w.cancel() // expect: writer verbs
-const m: Mirror<Rows> = d.mirror() // expect: mirror() is the explicit swap handle
+const m: Mirror<Rows> = d.mirror() // expect: mirror() is the explicit swap lens
 m.set(north) // expect: repointing accepts a compatible view
 const nsnap: Rows = north.snapshot() // expect: snapshot() is typed
-const na: Row = north.a[value] // expect: operator-view children read through the snapshot
-const nav: number = north.a.val[value] // expect: ...to any depth
-const ng: ReadonlyChild<Row> = north.get('a') // expect: derived get() is a readonly child
+const na: Row = north.a[value] // expect: operator-view steps read through the view
+const nav: number = north.a.val.get() // expect: ...to any depth
+const ng: ReadonlyLens<Row> = north.at('a') // expect: a derived at() is a readonly lens
+north.dispose() // expect: dispose() on a view's root
 
 // ── dynamic / fallback sources ───────────────────────────────────────────────
 const dyn = $({} as Record<string, number>)
 dyn.az('whatever-column') // expect: scalar-row sources accept any string column (the fallback)
 const dynSum: number = dyn.sum()[value] // expect: column-less sum over scalar rows
+const anyLens: Lens<any> = d.at('a', 'nested') // expect: at(...keys) gives Lens<any>
+anyLens.whatever.deeper.set(1) // expect: a Lens<any> steps anywhere
 
 // ── the public vocabulary is NAMEABLE (the export gate) ──────────────────────
 const _d: Data<Rows> = d // expect: Data
@@ -157,10 +193,12 @@ const _rd: ReadonlyData<Rows> = north // expect: ReadonlyData
 const _row: RowOf<Rows> = { region: 'x', val: 1, nested: { deep: 0 } } // expect: RowOf
 const _col: ColOf<Rows> = 'val' // expect: ColOf key-checks
 const _sc: Scalar<number> = d.length() // expect: Scalar
-const _ch: Children<Rows> = null as unknown as Children<Rows> // expect: Children is nameable
-const _chx: DataChild<Row> = _ch['anything'] // expect: Children maps names to typed child handles
+const _st: Steps<Rows> = d // expect: Steps is nameable
+const _stx: Lens<Row> = _st['anything'] // expect: Steps maps keys to typed lenses
+const _rs: Reserved = 'at' // expect: at is reserved (a verb)
+const _pr: Probe = 'then' // expect: Probe names the seven
 
-// ── backed (data 5): a read handle over a backing ────────────────────────────
+// ── backed (data 5): a read lens over a backing ──────────────────────────────
 const noRows: RowBacking = {
   bind: (t: Teller) => void t,
   size: () => 0,
@@ -172,9 +210,9 @@ const noRows: RowBacking = {
   listen: () => {},
 }
 const bk = backed<Row>(noRows, { name: 'orders' }) // expect: backed<R> is a ReadonlyData<Record<string, R>>
-const bkRow: Row = bk.a[value] // expect: property sugar reads a row
-const bkVal: number = bk.get('a').val[value] // expect: get(k) and deeper children read
-const bkBig: ReadonlyData<Rows> = bk.filter((r) => r.val > 10) // expect: operators over a backed handle
+const bkRow: Row = bk.a[value] // expect: a step reads a row
+const bkVal: number = bk.at('a').val.get() // expect: at(k) and deeper steps read
+const bkBig: ReadonlyData<Rows> = bk.filter((r) => r.val > 10) // expect: operators over a backed source
 const bkSum: number = bk.sum('val')[value] // expect: aggregates key-check against R
 const ownRuntime: SurfaceRuntime = new Runtime() // expect: the kernel's Runtime class
 const bkOn = backed<Row>(noRows, { name: 'orders', runtime: ownRuntime }) // expect: a runtime of its own
@@ -183,17 +221,17 @@ const bkOn = backed<Row>(noRows, { name: 'orders', runtime: ownRuntime }) // exp
 const onOwn: Data<Rows> = $(rows, { runtime: ownRuntime, name: 'server-1' }) // expect: a plain source, writes and all
 const sopts: SourceOpts = { name: 'orders' }
 const namedOnly: Data<Rows> = $(rows, sopts)
-onOwn.set('a', rows.a)
+onOwn.at('a').set(rows.a)
 
-// ── rowOf (data 5): one row by key, no handle kept ───────────────────────────
+// ── rowOf (data 5): one row by key, no lens made ─────────────────────────────
 const rowOfA: Row | undefined = rowOf(onOwn, 'a') // expect: a source's row, or undefined
 const rowOfPrice: number | undefined = rowOf($([1, 2]), 0) // expect: an array-born source by its minted int key
 const rowOfView: Row | undefined = rowOf(bkBig, 'a') // expect: a view's row, by any key
 const rowOfBacked: Row | undefined = rowOf(bk, 'a') // expect: a backed row by its text key
-const rawRows = null as unknown as SurfaceDataNode<Row> // a raw node, as handle[node] gives one
+const rawRows = null as unknown as SurfaceDataNode<Row> // a raw node, as lens[node] gives one
 const rowOfNode: Row | undefined = rowOf(rawRows, 'a') // expect: a raw node's row
-const untyped: any = d // an untyped handle, as handleFor() gives one
-const rowOfAny: number = rowOf(untyped, 'a') // expect: rowOf on an any target is any, as get(k)[value] is there
+const untyped: any = d // an untyped lens, as handleFor() gives one
+const rowOfAny: number = rowOf(untyped, 'a') // expect: rowOf on an any target is any, as at(k).get() is there
 
 // ── scope (data 5, D2's B4): views owned ─────────────────────────────────────
 const endViews: () => void = scope(() => d.filter((r) => r.val > 1)) // expect: fn runs now, its end comes back
@@ -204,13 +242,13 @@ void bkRow; void bkVal; void bkBig; void bkSum; void bkOn; void namedOnly
 void rowOfA; void rowOfPrice; void rowOfView; void rowOfBacked; void rowOfNode; void rowOfAny
 
 // ── bytesPerRow (data 5, data-store.9): a store's bytes a row ────────────────
-const bytesOwn: number | undefined = bytesPerRow(onOwn) // expect: a source's handle
-const bytesPrices: number | undefined = bytesPerRow($([1, 2])) // expect: an array-born source's handle
+const bytesOwn: number | undefined = bytesPerRow(onOwn) // expect: a source's root lens
+const bytesPrices: number | undefined = bytesPerRow($([1, 2])) // expect: an array-born source's root lens
 const bytesNode: number | undefined = bytesPerRow(rawRows) // expect: a raw node
 void bytesOwn; void bytesPrices; void bytesNode
-void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
+void ordered; void orderedGet; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
-void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter
-void bothRows; void bucket; void regions; void dedup; void ks; void vs; void spread; void firstRow
+void covariant; void a2; void av; void deep; void deep2; void fixedOn; void row0; void thenN; void sameLens; void minted; void pagedRows; void keyedFilter
+void bothRows; void bucket; void regions; void dedup; void ks; void vs; void n0; void firstRow
 void lastRow; void nfirst; void nsnap; void na; void nav; void ng; void dynSum
-void _d; void _rd; void _row; void _col; void _sc; void _chx
+void _d; void _rd; void _row; void _col; void _sc; void _stx; void _rs; void _pr

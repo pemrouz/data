@@ -19,7 +19,8 @@ import {
 import type {
   ChangeRecordV2, WireRecord, RowKey,
   Data, ReadonlyData, OrderedData, Mirror, Scalar, View, Reactive,
-  RowOf, ColOf, DataChild, ReadonlyChild, RafWriter, SubscriptionHandle,
+  RowOf, ColOf, Lens, ReadonlyLens, Steps, Probe, Reserved, RafWriter, SubscriptionHandle,
+  Link, Loop, Turn, PathCommit, LinkOpts,
   Element, VNodeLike, BindLike, CountBucket,
   AsyncSourceHandle, ContractManifest,
   IngestReport, IngestReject, HotLane, MountHandle,
@@ -41,8 +42,8 @@ const prices = $([10, 20, 30]) // expect: array-born source is Data<number[]>
 const north = d.filter((r) => r.region === 'north') // expect: filter row param is Row
 const mapped: Record<string, number> = d.map((r) => r.val)[value] // expect: map re-types rows (keyed)
 const winners: Row[] = d.za('val', 2)[value] // expect: bounded za materializes an ARRAY in rank order
-const controls = $({ pageSize: 2, range: [0, 100] as [number, number] })
-d.za('val', controls.pageSize) // expect: reactive window size — a child handle is a View<number>
+const controls = $({ page: 2, range: [0, 100] as [number, number] }) // 'page' is a key: a name is a key until it is called
+d.za('val', controls.page) // expect: reactive window size — a path lens is a View<number>
 d.reverse() // expect: reversed arrival order — an OrderedData<Row>
 const _revArr: readonly Row[] = d.reverse()[value] // expect: ordered views materialize as arrays
 const buckets = d.length((r) => r.region) // expect: length(fn) is the histogram (lengthBuckets)
@@ -51,37 +52,61 @@ const bucketVP: CountBucket = buckets[value]['south'] // expect: CountBucket is 
 const total: number = d.sum('val')[value] // expect: sum('col') key-checked, Scalar<number>
 const banded = d.between('val', [0, 100]) // expect: static numeric bounds
 d.between('val') // expect: bounds optional (full domain)
-const brushed = d.between('val', controls.range) // expect: reactive bounds HANDLE (the crossfilter-v3 idiom)
+const brushed = d.between('val', controls.range) // expect: reactive bounds LENS (the crossfilter-v3 idiom)
 const both: Rows = banded.intersect(north, brushed)[value] // expect: intersect over sibling keyed views
 
-// ── get / update / remove / patch / batch ────────────────────────────────────
-const a: DataChild<Row> = d.get('a') // expect: get(key) is a typed child
-a.update({ region: 'east', val: 5, nested: { deep: 0 } }) // expect: whole-row update row-checks
-d.a.val.update(11) // expect: leaf update takes the field's type
-d.a.nested.deep.update(7) // expect: sugar composes to any depth
-d.set('c', { region: 'west', val: 1, nested: { deep: 3 } }) // expect: root set(k, row) row-checks
-d.get('b').remove() // expect: row removal is a child method
+// ── steps / set / remove / patch / batch (the lens: data 5, D2) ──────────────
+const a: Lens<Row> = d.at('a') // expect: at(key) is a typed lens
+const a2: Lens<Row> = d.a // expect: a property step is the same lens type
+a.set({ region: 'east', val: 5, nested: { deep: 0 } }) // expect: a whole-row write row-checks
+d.a.val.set(11) // expect: a leaf write takes the field's type
+d.a.nested.deep.set(7) // expect: steps compose to any depth
+const deepGet: number = d.at('a').nested.deep.get() // expect: get() reads the value there
+d.at('c').set({ region: 'west', val: 1, nested: { deep: 3 } }) // expect: a row is written at its path
+d.at('b').remove() // expect: row removal is a verb at the row's path
+const lensAny: Lens<any> = d.at('a', 'nested') // expect: at(...keys) gives Lens<any>
+const thenRow = $({ then: { n: 1 } }) // a key named like a probe
+const thenN: number = thenRow.at('then').get().n // expect: a probe-named key takes at()
+const awaitedLens: Lens<number> = await d.a.val // expect: await gives the lens back, not the value
 d.patch([['a', { region: 'west', val: 1, nested: { deep: 3 } }]]) // expect: patch pairs are [key, row] tuples
 prices.patch([[0, 11], [1, 21]]) // expect: array-born patch keys are numeric
 const minted: RowKey = prices.insert(15, 1) // expect: insert returns the minted key
 const batched: number = batch(() => {
-  d.a.val.update(12)
-  return d.sum('val')[value]
+  d.a.val.set(12)
+  return d.sum('val').get()
 }) // expect: batch passes the fn's return through
 
 // ── value / node symbol reads ────────────────────────────────────────────────
 const snap: Rows = d[value] // expect: [value] is the plain snapshot
 const rawNode: object = d[node] // expect: [node] is the graph node (opaque object)
-const leaf: number = d.a.val[value] // expect: child [value] reads are typed
+const leaf: number = d.a.val[value] // expect: a path lens's [value] reads are typed
 const derived: Rows = north[value] // expect: derived-view [value] too
 
-// ── connect + the record vocabulary ──────────────────────────────────────────
+// ── connect: the links + the record vocabulary ───────────────────────────────
 const recs: ChangeRecordV2[] = []
-const sub: SubscriptionHandle = d.connect(recs)
-sub.dispose()
-d.connect({}, (r) => { const t: 'update' | 'insert' | 'remove' | 'move' = r.type; void t })
+const sub: Link<Data<Rows>> = d.connect(recs) // expect: connect(records) gives a link
+sub.disconnect()
+for (const r of recs) { const t: 'update' | 'insert' | 'remove' | 'move' = r.type; void t }
+declare const signal: { readonly aborted: boolean } // an AbortSignal
+const lopts: LinkOpts = { signal }
+const pathLink: Link<number> = d.a.val.connect((v, c) => { // expect: a path link: the value there and its c
+  const n: number = v
+  const pc: PathCommit<number> = c
+  const rr: readonly ChangeRecordV2[] = c.recs() // expect: the records relative to the path
+  void n; void pc; void rr
+}, lopts)
+const nowVal: number = pathLink.value // expect: a path link's value is the value there
+pathLink.disconnect()
+d.sum('val').connect((v) => void v.toFixed(0)) // expect: a scalar link is handed its value
+const box = { total: 0 }
+d.sum('val').connect(box, 'total') // expect: connect(obj, prop) keeps box.total set
+const loop: Loop<ReadonlyData<Rows>, Row> = north.connect() // expect: connect() with no function is a loop
+async function turns(): Promise<void> {
+  for await (const [v, t] of loop) { const r: Rows = v.get(); const tt: Turn<Row> = t; void r; void tt; break }
+}
+void turns; void nowVal
 
-// ── mirror + raf (HANDLE METHODS, not module exports) ────────────────────────
+// ── mirror + raf (LENS VERBS, not module exports) ────────────────────────────
 const m: Mirror<Rows> = d.mirror() // expect: mirror() is the re-pointable slot
 m.set(north) // expect: repoint accepts a compatible view
 const w: RafWriter<number> = d.a.val.raf() // expect: raf() writer typed to the leaf
@@ -157,7 +182,7 @@ const reservedNames: readonly string[] = manifest.reserved
 // ── devtools seam is reachable but opaque ────────────────────────────────────
 const dn: DataNode<any> = d[node] as DataNode<any>
 const again: any = handleFor(dn)
-const anyRow: number = rowOf(handleFor(dn), 'a') // expect: rowOf on an any target is any, as get(k)[value] is there
+const anyRow: number = rowOf(handleFor(dn), 'a') // expect: rowOf on an any target is any, as at(k).get() is there
 const anyRowAgain: { val: string } = rowOf(again, 0) // expect: any key, any row
 const mat: unknown = materialize(new Map(), null)
 void domLinks; void liveLists
@@ -168,10 +193,13 @@ const _rd: ReadonlyData<Rows> = north
 const _od: OrderedData<Rows> = d.az('val', 10)
 const _sc: Scalar<number> = d.length()
 const _v: View<Rows> = north
-const _re: Reactive<number> = controls.pageSize
+const _re: Reactive<number> = controls.page
 const _row: RowOf<Rows> = rows.a
 const _col: ColOf<Rows> = 'val'
-const _rc: ReadonlyChild<Row> = north.get('a')
+const _rc: ReadonlyLens<Row> = north.at('a')
+const _st: Steps<Rows> = d
+const _pr: Probe = 'toJSON'
+const _rs: Reserved = 'at'
 
 // ── negatives: every line must FAIL to compile ───────────────────────────────
 // @ts-expect-error — 'amont' is not a column of Row (ColOf key-checking)
@@ -188,12 +216,38 @@ d.filter((r) => r.bogus > 3)
 d.patch(['a', rows.a, 'b', rows.b])
 // @ts-expect-error — a derived view is read-only: no insert (write through the source)
 north.insert({ region: 'x', val: 0, nested: { deep: 0 } })
-// @ts-expect-error — operator-view children have no update either
-north.a.update({ region: 'x', val: 0, nested: { deep: 0 } })
-// @ts-expect-error — bare child assignment is not the write surface (use set/update)
-d.a = { region: 'x', val: 0, nested: { deep: 0 } }
+// @ts-expect-error — an operator view's rows are read-only: no set (write through the source)
+north.a.set({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — nor at a field of one
+north.a.val.set(1)
+// @ts-expect-error — a step is readonly: assignment is no write (d.at('a').set(row))
+d.a = d.b
 // @ts-expect-error — a string leaf rejects a number write
-d.a.region.update(42)
+d.a.region.set(42)
+// @ts-expect-error — a wrong field does not compile
+d.a.regoin.set('x')
+// @ts-expect-error — get(k) is gone: the key step is at(k) or d[k]
+d.get('a')
+// @ts-expect-error — set(k, v) is gone: d.at(k).set(v)
+d.a.set('val', 1)
+// @ts-expect-error — update(v) is gone: set(v)
+d.a.val.update(1)
+// @ts-expect-error — tap is gone: connect(fn)
+d.tap(() => {})
+// @ts-expect-error — connect(anchor, fn) is gone: connect(fn) and c.recs()
+d.connect({}, (r: ChangeRecordV2) => void r)
+// @ts-expect-error — no operator below a root
+d.a.filter(() => true)
+// @ts-expect-error — no view verb at a path (dispose ends a view, on its root)
+d.a.dispose()
+// @ts-expect-error — a lens is not iterable (the traps that read rows went)
+for (const r of d) void r
+// @ts-expect-error — `await lens` is the lens: read with get()
+const awaitedNum: number = await d.a.val
+// @ts-expect-error — a probe-named key is no step: at('then')
+thenRow.then.get()
+// @ts-expect-error — a link's options are { signal }
+d.connect(() => {}, { until: 1 })
 // @ts-expect-error — onCleanup registers a FUNCTION
 onCleanup(123)
 // @ts-expect-error — scope runs a FUNCTION
@@ -237,8 +291,8 @@ const backing2 = new InMemoryBacking<Row>(new Runtime(), rows)
 const mounted: MountHandle<Row> = mount(new Runtime(), backing2)
 mounted.apply([{ t: 'update', k: 'a', path: ['val'], v: 12 }])
 mounted.dispose()
-// data 5: rowOf(target, key) — one row by key, no handle kept; the row type
-// or undefined, from the handle's type.
+// data 5: rowOf(target, key) — one row by key, no lens made; the row type
+// or undefined, from the lens's type.
 const rowA: Row | undefined = rowOf(d, 'a') // expect: a source's row by its key
 const priceAt: number | undefined = rowOf(prices, 0) // expect: an array-born source by its minted int key
 const northA: Row | undefined = rowOf(north, 'a') // expect: a view's row
@@ -276,9 +330,10 @@ const buildId: string = BUILD_ID
 BUILD_ID = 'sha256:0'
 // @ts-expect-error — the build id is text, not a number
 const buildNum: number = BUILD_ID
-// data 5: sink((value, c) => …) — the handle and one commit object a commit.
-const fnSink: SubscriptionHandle = north.sink((v, c: Commit<Row>) => {
-  const same: ReadonlyData<Rows> = v // expect: value is the handle the sink was called on
+// data 5: connect((value, c) => …) on a root (part 1's sink(fn)) — the lens
+// and one commit object a commit.
+const fnSink: Link<ReadonlyData<Rows>> = north.connect((v, c: Commit<Row>) => {
+  const same: ReadonlyData<Rows> = v // expect: value is the lens connect was called on
   const isFirst: boolean = c.first
   const from: symbol | null = c.origin // expect: null on the first call
   for (const e of c.diff) {
@@ -294,9 +349,9 @@ const fnSink: SubscriptionHandle = north.sink((v, c: Commit<Row>) => {
   const txt: string = c.text() // expect: their JSON text
   void same; void isFirst; void from; void ord; void recs; void txt
 })
-d.az('val').sink((v, c) => void [v.rowCount(), c.order?.length]) // expect: an ordered view's sink
+d.az('val').connect((v, c) => void [v.rowCount(), c.order?.length]) // expect: an ordered view's link
 const entry: DiffEntry<Row> = { op: 'add', key: 'a', row: rows.a, version: 3 } // expect: an entry is a delta and its version
-north.sink((v, c) => {
+north.connect((v, c) => {
   // @ts-expect-error — a version is a number or undefined, never text
   const verText: string = c.diff[0].version
   // @ts-expect-error — the diff is read-only: no push
@@ -310,24 +365,26 @@ north.sink((v, c) => {
   void v; void verText; void notCalled
 })
 // @ts-expect-error — the function form takes (value, c): no third argument
-north.sink((v: unknown, c: Commit<Row>, extra: number) => void [v, c, extra])
+north.connect((v: unknown, c: Commit<Row>, extra: number) => void [v, c, extra])
 // @ts-expect-error — c's rows are the view's row type (Row), not number
-north.sink((v: unknown, c: Commit<number>) => void [v, c])
-// @ts-expect-error — a sink is a function or a NativeSink, never a number
-north.sink(42)
+north.connect((v: unknown, c: Commit<number>) => void [v, c])
+// @ts-expect-error — connect takes a function, an array, (obj, prop) or options, never a number
+north.connect(42)
+// @ts-expect-error — sink(fn) is connect(fn) now: sink takes the object form only
+north.sink((v: unknown, c: Commit<Row>) => void [v, c])
 // @ts-expect-error — a scalar has no sink (the runtime throws too)
-d.sum('val').sink((v: unknown, c: Commit<number>) => void [v, c])
+d.sum('val').sink({ apply: () => {} })
 void fnSink; void buildId; void buildNum
-// @ts-expect-error — a child handle is a path, not a view (the runtime throws too)
+// @ts-expect-error — a path lens is an address, not a view (the runtime throws too)
 rowOf(d.a, 'val')
-// @ts-expect-error — the target is a handle or a node
+// @ts-expect-error — the target is a view's root lens or a node
 rowOf({ a: rows.a }, 'a')
 // data 5: bytesPerRow(source) — the bytes a source's store keeps a row, or
-// undefined with no live row; a $() source's handle or a raw node.
-const perRow: number | undefined = bytesPerRow(d) // expect: an object-born source's handle
-const perPrice: number | undefined = bytesPerRow(prices) // expect: an array-born source's handle
+// undefined with no live row; a $() source's root lens or a raw node.
+const perRow: number | undefined = bytesPerRow(d) // expect: an object-born source's root lens
+const perPrice: number | undefined = bytesPerRow(prices) // expect: an array-born source's root lens
 const perNode: number | undefined = bytesPerRow(mounted.source) // expect: a raw node
-const perAny: number | undefined = bytesPerRow(handleFor(dn)) // expect: an untyped handle
+const perAny: number | undefined = bytesPerRow(handleFor(dn)) // expect: an untyped lens
 // @ts-expect-error — a source with no live row gives undefined: it is part of the result
 const perSure: number = bytesPerRow(d)
 // @ts-expect-error — a view keeps no rows of its own: pass its source (the runtime throws too)
@@ -336,9 +393,9 @@ bytesPerRow(north)
 bytesPerRow(d.az('val'))
 // @ts-expect-error — a scalar keeps no rows (the runtime throws too)
 bytesPerRow(d.sum('val'))
-// @ts-expect-error — the target is a source's handle or a raw node, never a number
+// @ts-expect-error — the target is a source's root lens or a raw node, never a number
 bytesPerRow(42)
-// @ts-expect-error — a child handle is a path, not a source: pass the source's handle (the runtime throws too)
+// @ts-expect-error — a path lens is an address, not a source: pass the source's root lens (the runtime throws too)
 bytesPerRow(d.a)
 // @ts-expect-error — the answer is a number of bytes, never text
 const perText: string | undefined = bytesPerRow(d)
@@ -363,13 +420,13 @@ const onItsOwn = backed<Row>(myBacking, { name: 'server-2', runtime: new Runtime
 const onDefault = backed<Row>(myBacking, { runtime: runtime() }) // expect: the module's runtime, named
 // not annotated: the negatives below test backed()'s own return type
 const bk = backed<Row>(myBacking, bopts)
-const bkRead: ReadonlyData<Rows> = bk // expect: a read handle over Record<string, R>
-const bkRow: Row = bk.a[value] // expect: property sugar reads a row
-const bkDeep: number = bk.get('a').nested.deep[value] // expect: get(k) and deeper children read
-const bkNorth: Rows = bk.filter((r) => r.region === 'north')[value] // expect: operators over a backed handle
+const bkRead: ReadonlyData<Rows> = bk // expect: a read lens over Record<string, R>
+const bkRow: Row = bk.a[value] // expect: a step reads a row
+const bkDeep: number = bk.at('a').nested.deep.get() // expect: at(k) and deeper steps read
+const bkNorth: Rows = bk.filter((r) => r.region === 'north')[value] // expect: operators over a backed source
 const bkTotal: number = bk.sum('val')[value] // expect: aggregates key-check against R
-bk.sink({ apply: () => {} }) // expect: sinks attach to a backed handle
-bk.sink((v, c) => void [v, c.diff[0]?.version]) // expect: a function sink on a backed handle
+bk.sink({ apply: () => {} }) // expect: sinks attach to a backed source
+bk.connect((v, c) => void [v, c.diff[0]?.version]) // expect: a root link on a backed source
 bk.each((k: RowKey, r: Row) => void [k, r]) // expect: each() visits rows
 const bkCount: number = bk.rowCount()
 const bkVer: number | undefined = versionOf(bk, 'a') // expect: versionOf reads the backing's version
@@ -387,21 +444,21 @@ told?.begin(new Uint8Array(1))
 told?.notice(1 | 4, 0 as RowNumber, 1, 1, 1, 0, 0)
 told?.abort('the kernel take failed') // expect: every begin is closed by end or abort
 myBacking.read(slot.num, slot)
-// @ts-expect-error — no write verb on a backed handle: set()
-bk.set('a', rows.a)
-// @ts-expect-error — no write verb on a backed row: update()
-bk.a.update(rows.a)
+// @ts-expect-error — no write verb on a backed row: set()
+bk.at('a').set(rows.a)
+// @ts-expect-error — nor by a step
+bk.a.set(rows.a)
 // @ts-expect-error — no write verb on a backed row: remove()
-bk.get('a').remove()
-// @ts-expect-error — no write verb on a backed field: update()
-bk.a.val.update(1)
-// @ts-expect-error — no write verb on a backed handle: insert()
+bk.at('a').remove()
+// @ts-expect-error — no write verb on a backed field: set()
+bk.a.val.set(1)
+// @ts-expect-error — no write verb on a backed source: insert()
 bk.insert(rows.a)
-// @ts-expect-error — no write verb on a backed handle: patch()
+// @ts-expect-error — no write verb on a backed source: patch()
 bk.patch([['a', rows.a]])
-// @ts-expect-error — no write verb on a backed handle: ingest()
+// @ts-expect-error — no write verb on a backed source: ingest()
 bk.ingest([wire])
-// @ts-expect-error — no write verb on a backed handle: promote()
+// @ts-expect-error — no write verb on a backed source: promote()
 bk.promote()
 // @ts-expect-error — no raf() writer on a backed row
 bk.a.raf()
@@ -431,7 +488,7 @@ const onServer: Data<Rows> = $(rows, { runtime: serverRt, name: 'server-1' }) //
 const namedOnly: Data<Rows> = $(rows, { name: 'orders' }) // expect: the module's runtime, named
 const sopts: SourceOpts = { runtime: runtime() }
 const viaOpts: Data<number[]> = $([1, 2], sopts) // expect: array-born too
-serverRt.batch(() => onServer.set('a', rows.a)) // expect: a batch on its own runtime is that runtime's batch()
+serverRt.batch(() => onServer.at('a').set(rows.a)) // expect: a batch on its own runtime is that runtime's batch()
 lane(onServer)([{ type: HOT.update, key: ['a', 'val'], value: 11 }]) // expect: lane() over it
 ingest(onServer, [{ t: 'add', k: 'c', v: rows.a }]) // expect: ingest() over it
 // @ts-expect-error — SourceOpts' runtime is a Runtime, not any object
@@ -454,7 +511,7 @@ void rowA; void priceAt; void northA; void northN; void rankedA; void mountedA; 
 void northNum; void priceText; void bkRowOf; void bkViewRowOf; void bkRowNum; void mirroredA
 void northSure; void mountedSure; void mountedNum; void bkRowSure
 void mapped; void winners; void northCount; void bucketVP; void total; void both
-void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
+void a; void a2; void deepGet; void lensAny; void thenN; void awaitedLens; void awaitedNum; void minted; void batched; void snap; void rawNode; void leaf; void derived
 void bp; void normed; void bn; void Comp2; void scopeValue; void fr; void fo; void eb; void jv; void js2
 void jd; void status; void loaded; void reservedNames; void again; void mat; void anyRow; void anyRowAgain
-void _d; void _rd; void _od; void _sc; void _v; void _re; void _row; void _col; void _rc
+void _d; void _rd; void _od; void _sc; void _v; void _re; void _row; void _col; void _rc; void _st; void _pr; void _rs

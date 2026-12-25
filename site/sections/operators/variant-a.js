@@ -198,8 +198,8 @@ function renderBetweenA(d) {
   setText($$('#op-bw-range-a'), `${lo}, ${hi}`)
   setText($$('#op-bw-count-a'), `${rs.length} row${rs.length === 1 ? '' : 's'}`)
   if (!d) {
-    const wrote = bwLast === null ? null : bwLast === 'lo' ? `bounds.set(0, ${bwLo.value})` : `bounds.set(1, ${bwHi.value})`
-    $$('#op-bw-law-a').innerHTML = `<b>const bounds = $([100, 200])</b> · trades.between('px', bounds) · a drag is one write — <i>${wrote || 'bounds.set(0, lo)'}</i> — and the view re-bounds`
+    const wrote = bwLast === null ? null : bwLast === 'lo' ? `bounds.at(0).set(${bwLo.value})` : `bounds.at(1).set(${bwHi.value})`
+    $$('#op-bw-law-a').innerHTML = `<b>const bounds = $([100, 200])</b> · trades.between('px', bounds) · a drag is one write — <i>${wrote || 'bounds.at(0).set(lo)'}</i> — and the view re-bounds`
   }
   renderList($$('#op-bw-rows-a'), rs, ['k', 'sym', 'side', 'px'], d, 7, $$('#op-bw-more-a'))
 }

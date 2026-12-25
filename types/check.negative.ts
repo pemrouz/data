@@ -4,7 +4,10 @@
 // directive"), and an unmarked line that errors fails normally — so this file
 // locks in the surface's REJECTIONS (the half a positive fixture can't guard,
 // and how a type that silently widens to `any` gets caught). v2 idiom
-// (types/check.negative.ts) carried over to v3.
+// (types/check.negative.ts) carried over to v3; since the lens (data 5, D2)
+// its lines are the lens's (fero's E-55 claim 5: a wrong field, a wrong
+// value, a write on a view, an operator below a root, `await lens` used as
+// a value, and each verb the switch took away).
 
 import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedBytesPerRow as bytesPerRow, typedScope as scope, value } from './surface.ts'
 import type { RowBacking, RowNumber, SourceOpts, SurfaceDataNode } from './surface.ts'
@@ -18,33 +21,84 @@ const fixed = $({ a: { on: true }, b: { on: false } })
 const prices = $([10, 20, 30])
 const north = d.filter((r) => r.region === 'north')
 
-// ── bare assignment / delete are NOT the write surface (methods only) ────────
-// @ts-expect-error — bare child assignment is rejected (use .set / .get(k).update)
-d.a = { region: 'x', val: 0, nested: { deep: 0 } }
-// @ts-expect-error — bare leaf assignment is rejected (use .update / .set)
+// ── bare assignment / delete are NOT writes (the owner's L3) ─────────────────
+// @ts-expect-error — a step is readonly: write with d.at('a').set(row)
+d.a = d.b
+// @ts-expect-error — a leaf step is readonly: write with d.a.val.set(13)
 d.a.val = 13
-// @ts-expect-error — [value] whole-view assignment is a v2 idiom, gone in v3
+// @ts-expect-error — [value] is read-only
 d[value] = {}
-// @ts-expect-error — delete is not the write surface (use .get(k).remove())
+// @ts-expect-error — delete is not a write: d.at('a').remove()
 delete d.a
-// @ts-expect-error — fixed-shape children are readonly too
+// @ts-expect-error — fixed-shape steps are readonly too
 fixed.a.on = true
+// @ts-expect-error — operator-view steps are readonly (no bare assignment either)
+north.a.val = 5
 
-// ── wrong update types ───────────────────────────────────────────────────────
+// ── a wrong field, a wrong value (E-55 claim 5's first two) ──────────────────
+// @ts-expect-error — 'nme' is no field of the fixed-shape row
+fixed.a.nme.set(true)
 // @ts-expect-error — a string is not assignable to the number leaf 'val'
-d.a.val.update('yes')
+d.a.val.set('yes')
 // @ts-expect-error — a partial row is not a Row (nested missing)
-d.get('a').update({ region: 'x', val: 1 })
-// @ts-expect-error — deep leaf updates are type-checked as well
-d.a.nested.deep.update('deep')
-// @ts-expect-error — child set(k, v) value-checks against the field
-d.a.set('val', 'not-a-number')
-// @ts-expect-error — root set(k, row) row-checks
-d.set('c', 42)
+d.at('a').set({ region: 'x', val: 1 })
+// @ts-expect-error — deep leaf writes are type-checked as well
+d.a.nested.deep.set('deep')
+// @ts-expect-error — raf()'s writer takes the leaf's type
+d.a.val.raf()('ten')
 // @ts-expect-error — insert takes the row type
 d.insert(42)
 // @ts-expect-error — patch pairs are [key, row]-typed
 d.patch([['a', 42]])
+
+// ── the verbs the switch took away ───────────────────────────────────────────
+// @ts-expect-error — get(k) is gone: the key step is at(k) or d[k]
+d.get('a')
+// @ts-expect-error — set(k, v) is gone: d.at(k).set(v)
+d.a.set('val', 12)
+// @ts-expect-error — a root takes no set(v): a row is written at its path
+d.set({ a: { region: 'x', val: 0, nested: { deep: 0 } } })
+// @ts-expect-error — update(v) is gone: set(v) at the path
+d.a.val.update(11)
+// @ts-expect-error — remove() at a source's root: remove at a row's path
+d.remove()
+// @ts-expect-error — tap is gone: connect(fn) does its job
+d.tap(() => {})
+// @ts-expect-error — sink(fn) is connect(fn) now
+d.sink((_v: unknown, _c: unknown) => {})
+// @ts-expect-error — connect(anchor, fn) is gone: connect(fn) with c.recs()
+d.connect({}, (r: unknown) => void r)
+// @ts-expect-error — the traps that read rows went: a lens is not iterable
+for (const r of d) void r
+// @ts-expect-error — nor spread
+const spread: number[] = [...prices]
+// @ts-expect-error — `await lens` is the lens, not its value: read with get()
+const awaited: number = await d.a.val
+// @ts-expect-error — a probe-named key is no step (it reads undefined): at('then')
+$({ then: { n: 1 } }).then.get()
+
+// ── a root's verbs are not at a path ─────────────────────────────────────────
+// (the runtime refuses each below a root)
+// @ts-expect-error — no operator below a root (E-55 claim 5: a method below its place)
+d.a.filter((r: Row) => true)
+// @ts-expect-error — no sort below a root
+d.a.az('val')
+// @ts-expect-error — no each() at a path
+d.a.each(() => {})
+// @ts-expect-error — no rowCount() at a path
+d.a.rowCount()
+// @ts-expect-error — no first() at a path
+d.a.first()
+// @ts-expect-error — no mirror() at a path
+d.a.mirror()
+// @ts-expect-error — no dispose() at a path: it ends the view, on its root
+d.a.dispose()
+// @ts-expect-error — no sink() at a path
+d.a.sink({ apply: () => {} })
+// @ts-expect-error — insert is a root write
+d.a.insert({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — ingest is a root write
+d.a.ingest([])
 
 // ── wrong column names (ColOf key-checking) ──────────────────────────────────
 // @ts-expect-error — 'amont' is not a column of Row
@@ -65,7 +119,7 @@ d.between('val', ['a', 'b'])
 d.gt('val', 'high')
 // @ts-expect-error — a window size is Reactive<number>, not a string
 d.za('val', 'ten')
-// @ts-expect-error — a View<string> child is not a Reactive<number> threshold
+// @ts-expect-error — a View<string> lens is not a Reactive<number> threshold
 d.gt('val', $({ s: 'x' }).s)
 // @ts-expect-error — the predicate row is Row, not any ('bogus' does not exist)
 d.filter((r) => r.bogus > 3)
@@ -78,7 +132,7 @@ d.reduce((acc: number, r) => acc + r.val, d.sum('val'))
 // @ts-expect-error — max('region') is string | undefined, not number
 const _m1: number = d.max('region')[value]
 // @ts-expect-error — avg may be undefined on the empty set
-const _m2: number = d.avg('val')[value]
+const _m2: number = d.avg('val').get()
 // @ts-expect-error — some() is a boolean scalar, not a number
 const _m3: number = d.some((r) => r.val > 0)[value]
 
@@ -87,57 +141,54 @@ const _m3: number = d.some((r) => r.val > 0)[value]
 d.length().filter((r: unknown) => r)
 // @ts-expect-error — a Scalar<number> has no sort
 d.sum('val').za('val')
-// @ts-expect-error — a Scalar<number> has no children sugar
+// @ts-expect-error — a Scalar<number> has no steps
 d.length().val
+// @ts-expect-error — a Scalar has no each()
+d.length().each(() => {})
 
 // ── operator views are read-only projections ─────────────────────────────────
-// @ts-expect-error — no update on an operator-view child (write through the source)
-north.a.update({ region: 'x', val: 0, nested: { deep: 0 } })
-// @ts-expect-error — no remove on an operator-view child
-north.get('a').remove()
+// @ts-expect-error — no set on an operator view's row (write through the source)
+north.a.set({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — no set on a field of it either (E-55 claim 5: a write where none is offered)
+north.a.val.set(5)
+// @ts-expect-error — no remove on an operator view's row
+north.at('a').remove()
+// @ts-expect-error — no raf on an operator view's row
+north.a.val.raf()
 // @ts-expect-error — no insert on an operator view
 north.insert({ region: 'x', val: 0, nested: { deep: 0 } })
-// @ts-expect-error — no set on an operator view
-north.set('a', { region: 'x', val: 0, nested: { deep: 0 } })
 // @ts-expect-error — no patch on an operator view
 north.patch([['a', { region: 'x', val: 0, nested: { deep: 0 } }]])
-// @ts-expect-error — operator-view children are readonly (no bare assignment either)
-north.a.val = 5
-
-// ── child handles are path ADDRESSES, not views ──────────────────────────────
-// (the runtime would dispatch .filter against the OWNING source — forbidden here)
-// @ts-expect-error — no operator methods on a child handle
-d.a.filter((r: Row) => true)
-// @ts-expect-error — no connect on a child handle (a runtime throw today)
-d.a.val.connect([])
+// @ts-expect-error — a view's first() is read-only
+north.first().val.set(1)
 
 // ── addressing mistakes ──────────────────────────────────────────────────────
-// @ts-expect-error — 'zzz' is not a key of the fixed-shape source
-fixed.get('zzz')
-// @ts-expect-error — use [value] (the symbol), not .value — no child named 'value' here
+// @ts-expect-error — use [value] (the symbol), not .value — no key named 'value' here
 fixed.value
-// @ts-expect-error — connect(fn) is not a valid sink (use connect(anchor, fn))
-d.connect(() => {})
+// @ts-expect-error — at() takes text or number keys
+d.at(Symbol('k'))
 // @ts-expect-error — a mirror repoints only to a view of the SAME shape
 d.mirror().set(prices)
 // @ts-expect-error — v2's length(fn) histogram is not on the v3 surface (lengthBuckets gap)
 d.length((r: Row) => r.region)
-// @ts-expect-error — 'join' is RESERVED but unimplemented: no signature yet
+// @ts-expect-error — 'join' is RESERVED but unimplemented: no signature yet (d.join is a step, not callable)
 d.join(north)
 // @ts-expect-error — 'page' is RESERVED but unimplemented: no signature yet
 d.page(2)
+// @ts-expect-error — a link's options are { signal } (no until: data's links end at disconnect, a signal, a break or a scope)
+d.connect(() => {}, { until: 1 })
 
 // ── backed (data 5): every write verb is absent (the runtime throws on each) ──
 const bk = backed<Row>(null as unknown as RowBacking)
-// @ts-expect-error — set() on a backed handle: its rows change only in its backing
-bk.set('a', { region: 'x', val: 0, nested: { deep: 0 } })
-// @ts-expect-error — update() on a backed row
-bk.a.update({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — set() on a backed row: its rows change only in its backing
+bk.at('a').set({ region: 'x', val: 0, nested: { deep: 0 } })
+// @ts-expect-error — set() on a backed field
+bk.a.val.set(1)
 // @ts-expect-error — remove() on a backed row
-bk.get('a').remove()
-// @ts-expect-error — insert() on a backed handle
+bk.at('a').remove()
+// @ts-expect-error — insert() on a backed source
 bk.insert({ region: 'x', val: 0, nested: { deep: 0 } })
-// @ts-expect-error — ingest() on a backed handle
+// @ts-expect-error — ingest() on a backed source
 bk.ingest([])
 // @ts-expect-error — a plain number is not a row number (only a backing gives one out)
 const rn: RowNumber = 3
@@ -169,16 +220,16 @@ const rowOfNum: number | undefined = rowOf(north, 'a')
 const rowOfViewSure: Row = rowOf(north, 'a')
 // @ts-expect-error — a backed row may be missing: undefined is part of the result
 const rowOfBackedSure: Row = rowOf(bk, 'a')
-const rawNode = null as unknown as SurfaceDataNode<Row> // a raw node, as handle[node] gives one
+const rawNode = null as unknown as SurfaceDataNode<Row> // a raw node, as lens[node] gives one
 // @ts-expect-error — a raw node's row may be missing: undefined is part of the result
 const rowOfNodeSure: Row = rowOf(rawNode, 'a')
 // @ts-expect-error — a raw node's row is its row type, never any
 const rowOfNodeNum: number | undefined = rowOf(rawNode, 'a')
 // @ts-expect-error — a scalar has no rows
 rowOf(d.sum('val'), 'a')
-// @ts-expect-error — a child handle is a path, not a view
+// @ts-expect-error — a path lens is an address, not a view
 rowOf(d.a, 'val')
-// @ts-expect-error — the target is a handle or a node
+// @ts-expect-error — the target is a view's root lens or a node
 rowOf({ a: 1 }, 'a')
 
 // ── bytesPerRow (data 5, data-store.9) ──────────────────────────────────────
@@ -190,10 +241,10 @@ bytesPerRow(north)
 bytesPerRow(bk)
 // @ts-expect-error — a scalar keeps no rows
 bytesPerRow(d.sum('val'))
-// @ts-expect-error — the target is a source's handle or a raw node
+// @ts-expect-error — the target is a source's root lens or a raw node
 bytesPerRow({ a: 1 })
 
-void north; void prices; void rn; void badOpts; void rowOfSure; void rowOfNum
+void north; void prices; void spread; void awaited; void rn; void badOpts; void rowOfSure; void rowOfNum
 void rowOfViewSure; void rowOfBackedSure; void rowOfNodeSure; void rowOfNodeNum
 void bytesSure
 

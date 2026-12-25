@@ -4,11 +4,13 @@ A reactive data engine. `$(value)` wraps an object or array into a live
 source; chainable operators (`filter`, `between`, `gt`/`lt`/`gte`/`lte`,
 `az`/`za`/`top`/`limit`/`reverse`, `length`, `sum`/`avg`/`max`/`min`,
 `median`/`percentile`/`quantile`, `some`/`every`, `intersect`/`union`/
-`except`, `group`/`distinct`, `map`/`to`/`reduce`, `tap`, `keys`/`values`)
-derive incrementally-maintained views; subscriptions deliver consolidated
-per-commit deltas (native `sink()` batches by reference, v2-profile records
-via `connect()`, wire batches via `wireSink()`); a render layer binds views
-to the DOM (builders or JSX). Work is proportional to the change, not the
+`except`, `group`/`distinct`, `map`/`to`/`reduce`, `keys`/`values`)
+derive incrementally-maintained views; every source and view is a *lens*,
+an address you step down (`orders.o1.qty`) to read, write and listen at;
+subscriptions deliver consolidated per-commit deltas (native `sink()`
+batches by reference; `connect()` calls a function, fills a list of
+v2-profile records or keeps a property up to date; wire batches via
+`wireSink()`); a render layer binds views to the DOM (builders or JSX). Work is proportional to the change, not the
 data.
 
 **Live:** https://pemrouz.github.io/data/ — the landing page runs this very
@@ -102,7 +104,7 @@ disposing many of them costs more than in data 4 (STATUS.md has the
 numbers; `npm run perf` watches them). Over a backed source a disposed
 or cut view's rows and keys throw when read, and an attach on one
 throws. A cut-off view gives no signal: its sinks go quiet, and nothing
-on the handle says so. These change clauses 2b, 4 and 7:
+on the lens says so. These change clauses 2b, 4 and 7:
 `SCHEDULE_VERSION` 6 (STATUS.md, "data 4's faults left open, fixed",
 "The review of data 4's faults left open, fixed" and its recheck). A
 mirror over a mirror turns ordered or unordered with it, and a row or a
@@ -125,6 +127,43 @@ it is installed by that tag or by its exact version: `npm i data@next`, or
 `npm i data@5.0.0-pre.0`. [examples/first-app](https://github.com/pemrouz/data/tree/data-5/examples/first-app) is a
 small browser app to try it with, and its README says how to run it
 before the publish, from a packed tarball.
+
+**Every source and view is a lens** (a breaking change from data 4).
+`$()`, `backed()`, `handleFor()` and every operator give a lens: an
+address. A property read gives a new lens one key down, and holds
+nothing for it, so `orders.o1.qty` and `orders.at('o1', 'qty')` are the
+same place, and a reader of many keys keeps nothing. A name is a key
+until it is called: a call takes the last name as the verb, on the lens
+above it (`orders.o1.qty.set(9)`; a field named like a verb is reached
+with `at()`).
+
+```js
+import { $ } from 'data'
+
+const orders = $({ o1: { qty: 1 } })
+orders.o1.qty.get()                         // 1: the value there now ([value] reads it too)
+orders.o1.qty.set(2)                        // a write at a path: set(v), remove(), raf()
+orders.at('o2').set({ qty: 5 })             // any key, a name or not, through at()
+orders.at('o2').remove()
+orders.insert({ qty: 3 })                   // insert, patch, ingest, promote: on a source's root
+const big = orders.filter(o => o.qty > 1)   // operators on a root lens give the view's root lens
+const link = orders.o1.connect((row, c) => {}) // now, then in each commit that changes it
+link.disconnect()                           // or { signal }, or the end of its scope
+```
+
+What went, and what does its job: `get(k)` is `at(k)`; `set(k, v)` and
+`update(v)` are `set(v)` at the path; `sink(fn)` is `connect(fn)`;
+`connect(anchor, fn)` is `connect(records)` or `connect(fn)` and its
+`c.recs()`; `tap(fn)` is `connect(fn)` (and the operator is gone).
+`connect(records)`, `connect(obj, prop)` and `sink(obj)` stay, and every
+`connect` gives a link `{ value, disconnect }`. `for await (const [v, c]
+of lens.connect())` reads the newest value a turn. Assignment and
+`delete` on a lens throw, naming the write. A root lens keeps `[value]`,
+`snapshot()`, `each(fn)`, `rowCount()`, `first()`, `last()`, `mirror()`
+(and a mirror's `set(view)`) and `dispose()`; `'k' in d` is false and
+`Object.keys(d)` is empty. `rowOf`, `versionOf` and `bytesPerRow` take a
+root lens. [STATUS.md](STATUS.md) has the design ("the lens, decided
+before the code") and the owner's picks.
 
 **A source on a runtime of its own.** `$(value, { runtime, name })` makes a
 plain source that commits on the `Runtime` you pass (the module's own when
@@ -151,15 +190,15 @@ apply([{ type: HOT.insert, key: ['a'], value: { n: 1 } }], [41])
 versionOf(rows, 'a')                        // 41
 apply([{ type: HOT.update, key: ['a', 'n'], value: 1 }], [42]) // changes nothing …
 versionOf(rows, 'a')                        // 42 — … but the version still moves
-rowOf(rows, 'a')                            // { n: 1 }, the stored row, keeping no child handle
+rowOf(rows, 'a')                            // { n: 1 }, the stored row, making no lens
 ```
 
-`rowOf(target, key)` reads one row as `target.get(key)[value]` does, but
-keeps nothing: `get(key)` keeps a child handle per key for the source's
-life, so a reader of many keys (a client reading its rows on every delta)
-grows without bound. It takes a source's handle, any collection view's, or
-a raw node, and a key as `get()` takes it (on a `$({})` source, text: a
-delta's key may need `String(key)`, as for `get()`).
+`rowOf(target, key)` reads one row as `target.at(key).get()` does, but
+makes no lens, so a reader of many keys (a client reading its rows on
+every delta) pays for nothing but the read. It takes a source's root
+lens, any collection view's, or a raw node, and a key as the source keys
+its rows (on a `$({})` source, text: a delta's key may need
+`String(key)`).
 
 **A store's bytes a row.** `bytesPerRow(source)` says how many bytes a
 plain source keeps a row, so an app can judge how much memory more rows
@@ -172,7 +211,7 @@ call stays small: a few tenths of a millisecond at a thousand rows, and
 0.1 to 1.6 ms at a million by the shape of the rows, the first call 1.2
 to 11 ms (measured on one box; STATUS.md has the readings). It gives
 `undefined` for a source with no row. A view, a `backed()` source and a
-child handle are refused: a view keeps no rows of its own, and a backed
+lens at a path are refused: a view keeps no rows of its own, and a backed
 source's rows live in its backing.
 
 ```js
@@ -213,22 +252,22 @@ over, the safe side.
 
 **A backed source** keeps its rows outside JavaScript, in a *backing*: on a
 fero server, the kernel's row store. `backed(backing, { runtime, name })`
-makes one and gives back a handle that reads and builds views like any
-source handle. It keeps no rows. Every read asks the backing and makes a
+makes one and gives back a lens that reads and builds views like any
+source's. It keeps no rows. Every read asks the backing and makes a
 new value from the row's bytes (fero's value form), frozen as it is made,
 so two reads of an unchanged row are two objects, equal by version
 (`versionOf`), never the same one. Every change comes from a *take* that
 the backing tells, one commit a take; every write verb throws.
 
 ```js
-import { backed, value, versionOf, rowOf, Runtime } from 'data'
+import { backed, versionOf, rowOf, Runtime } from 'data'
 
 const server = new Runtime()
 const orders = backed(shell, { runtime: server, name: 'orders' }) // shell: your RowBacking
 const total = orders.sum('price')  // data asks the backing to listen, to the field 'price'
-orders.get('o1')[value]             // a new frozen row, made from the backing's bytes
+orders.at('o1').get()               // a new frozen row, made from the backing's bytes
 versionOf(orders, 'o1')             // the row's version, from the backing
-rowOf(orders, 'o1')                 // the same read, keeping no child handle (on any source or view)
+rowOf(orders, 'o1')                 // the same read, making no lens (on any source or view)
 ```
 
 Inside, data keys a backed source's rows by the backing's own row numbers.
@@ -254,18 +293,19 @@ The backing implements three small interfaces, typed in
 [BACKING.md](BACKING.md) is the design: what a backing promises (B1 to B7),
 what data does, and the checks that hold it (C1 to C7).
 
-**One commit object a commit.** `view.sink((value, c) => …)` is called
-once when it attaches, with the view's rows so far (`c.first` is true),
-and then once in each commit that changed the view. `value` is the handle
-itself; `c` is one frozen object per view per commit, the same for every
-function sink of that view:
+**One commit object a commit.** `view.connect((value, c) => …)` on a
+root lens is called once when it attaches, with the view's rows so far
+(`c.first` is true), and then once in each commit that changed the view.
+`value` is the lens itself; `c` is one frozen object per view per commit,
+the same for every such link on that view (at a path, `value` is the
+value there and `c` holds the one row's change, read at the path):
 
 ```js
 import { $ } from 'data'
 
 const orders = $({ o1: { value: 42 } })
 const big = orders.filter(o => o.value > 10)
-big.sink((value, c) => {
+big.connect((value, c) => {
   for (const e of c.diff) {}  // { op, key, row?, prev?, path?, version }: one entry a changed row
   c.order                     // the order deltas, or undefined when nothing moved
   c.origin                    // the commit's origin (null on the first call)
@@ -286,11 +326,11 @@ throws on bytes rather than write them as an object of numbers: encode
 `c.recs()` with a codec that keeps them.
 
 **Rows are frozen when they are handed out**, and not before: `[value]`
-(the rows; the container is yours), `rowOf`, `each`, `snapshot()`, a
-sink's `c.diff` and `c.recs()`. A write freezes nothing and still works:
+(the rows; the container is yours), `get()`, `rowOf`, `each`,
+`snapshot()`, a link's `c.diff` and `c.recs()`. A write freezes nothing and still works:
 data never changes a row in place. Only plain data (arrays, and objects
 whose prototype is `Object.prototype` or null) is frozen: bytes, class
-instances, a `Date`, a `Map`, a `Set` and data handles in a row are
+instances, a `Date`, a `Map`, a `Set` and data lenses in a row are
 handed out as they are. A row stays frozen once handed out, for every
 later reader, so code that changed a row it was given (an operator's
 function that sets a field on its row, after the app read that row)
@@ -320,21 +360,21 @@ const orders = $({})                        // an object-born (keyed) source
 const active = orders.filter(o => o.active) // an incremental view
 const avg    = active.avg('value')          // a scalar view
 
-orders.set('o1', { active: true, value: 42 })
-orders.get('o1').update({ active: true, value: 43 })
+orders.at('o1').set({ active: true, value: 42 })
+orders.o1.value.set(43)                     // a write at a path
 batch(() => { /* many writes, ONE commit */ })
 
-const sub = active.sink((value, c) => {})   // one call a commit: the handle, one shared commit object
-sub.dispose()
+const link = active.connect((value, c) => {}) // one call a commit: the lens, one shared commit object
+link.disconnect()
 active.sink({                               // the object form: native per-commit batches, by ref
   init: (snapshot) => {},
   apply: (commit) => {},
 })
 
 const end = scope(() => {                   // data 5: what fn makes belongs to a new scope
-  orders.filter(o => o.value > 40).sink((value, c) => {})
+  orders.filter(o => o.value > 40).connect((value, c) => {})
 })
-end()                                       // ends its views and sinks: none is called after
+end()                                       // ends its views and links: none is called after
 ```
 
 ## Commands

@@ -15,6 +15,7 @@ import { Scope, runInScope } from '../kernel/scope.ts'
 import { RefBacking } from '../conformance/backing-ref.ts'
 import { inspect } from '../devtools/index.ts'
 import { connectRecords } from '../compat/v2-records.ts'
+import { into } from '../conformance/model/records.ts'
 
 // A backing bound to data, listening, with rows already taken.
 function setup(rows: Record<string, unknown> = {}, opts: { seed?: number; reuse?: boolean } = {}): { b: RefBacking; h: any } {
@@ -32,9 +33,9 @@ test('numbered: a node keeps its input\'s key domain; bucket views and scalars h
   const src = h[node]
   assert.strictEqual(src.domain, src)
   const keeps = [
-    h.filter((r: any) => r.n > 0), h.filter(() => true, P), h.map((r: any) => r.n), h.gt('n', 0), h.lte('n', P.get('t')),
-    h.between('n', [0, 5]), h.between('n', P.get('b')), h.az('n'), h.za('n', 1), h.top(1), h.limit(1), h.reverse(),
-    h.keys(), h.values(), h.tap(() => {}), h.mirror(), h.filter(() => true).union(h.gt('n', 0)),
+    h.filter((r: any) => r.n > 0), h.filter(() => true, P), h.map((r: any) => r.n), h.gt('n', 0), h.lte('n', P.at('t')),
+    h.between('n', [0, 5]), h.between('n', P.at('b')), h.az('n'), h.za('n', 1), h.top(1), h.limit(1), h.reverse(),
+    h.keys(), h.values(), h.mirror(), h.filter(() => true).union(h.gt('n', 0)),
     h.az('n').filter(() => true).map((r: any) => r),
   ]
   for (const v of keeps) assert.strictEqual(v[node].domain, src, v[node].opName)
@@ -69,7 +70,7 @@ test('numbered: a set operator over two key domains throws when it is made, and 
   // no set operator was linked to any operand (the views made as arguments are)
   const setOps = (x: any): string[] =>
     x[node].children.map((c: any) => c.opName).filter((o: string) => o === 'union' || o === 'intersect' || o === 'except')
-  for (const x of operands) assert.deepStrictEqual(setOps(x), [], String(x))
+  for (const x of operands) assert.deepStrictEqual(setOps(x), [], x[node].opName)
   // one domain: made as before
   assert.doesNotThrow(() => A.filter(() => true).union(A.gt('n', 0)))
   assert.doesNotThrow(() => fa.intersect(A).except(A.az('n')))
@@ -80,13 +81,13 @@ test('numbered: a parent that only makes a view run again may be of another doma
   const { b, h: A } = setup({ a: { n: 1 }, c: { n: 5 } })
   const P = $({ t: 2, lo: [0, 3] }) as any
   const f = A.filter((r: any) => r.n > P.t[value], P) // dep: a plain source
-  const g = A.gt('n', P.get('t')) // a reactive threshold on a plain source
-  const w = A.between('n', P.get('lo')) // reactive bounds
+  const g = A.gt('n', P.at('t')) // a reactive threshold on a plain source
+  const w = A.between('n', P.at('lo')) // reactive bounds
   assert.deepStrictEqual(f[value], { c: { n: 5 } })
   assert.deepStrictEqual(g[value], { c: { n: 5 } })
   assert.deepStrictEqual(w[value], { a: { n: 1 } })
-  P.set('t', 0)
-  P.set('lo', [4, 9])
+  P.at('t').set(0)
+  P.at('lo').set([4, 9])
   assert.deepStrictEqual(f[value], { a: { n: 1 }, c: { n: 5 } })
   assert.deepStrictEqual(g[value], { a: { n: 1 }, c: { n: 5 } })
   assert.deepStrictEqual(w[value], { c: { n: 5 } })
@@ -158,7 +159,7 @@ test('numbered: the key cache reads a row number\'s key from the backing at most
     b.write('d', ['n'], 30 + i)
     b.take()
     for (const v of views) void v[value]
-    void h.d[value], h.get('d')[value]
+    void h.d[value], h.at('d')[value]
   }
   assert.strictEqual(per.get(d), 1)
   assert.deepStrictEqual([...per.keys()], [d])
@@ -228,17 +229,17 @@ test('numbered: subscriptions attach to the node itself, through one translator 
   assert.strictEqual(src.effects.length, 0)
   const s1 = h.sink({ apply: () => {} })
   const s2 = h.connect([])
-  const s3 = h.connect({}, () => {})
+  const s3 = h.connect(() => {})
   // the three are the node's own effects, in the order made; no node is made
   assert.strictEqual(src.effects.length, 3)
   assert.strictEqual(translatorOf(src)?.users, 3)
   assert.strictEqual(src.children.length, kids)
   assert.strictEqual(registrySize(rt), reg)
   s1.dispose()
-  s2.dispose()
+  s2.disconnect()
   s1.dispose() // twice: leaves once
   assert.strictEqual(translatorOf(src)?.users, 1)
-  s3.dispose()
+  s3.disconnect()
   assert.strictEqual(translatorOf(src), undefined, 'the last subscription took the translator with it')
   assert.strictEqual(src.effects.length, 0)
   // a new subscription makes a new translator
@@ -266,14 +267,15 @@ test('numbered: no subscription changes the node\'s children', () => {
   for (const v of [h, f, z]) {
     const n = v[node]
     const kids = n.children.map((c: any) => c.id)
+    const link = (l: any) => ({ dispose: () => l.disconnect() })
     const subs: { dispose(): void }[] = [
       v.sink({ apply: () => {} }),
-      v.connect([]),
-      v.connect({}, () => {}),
-      v.connect({}, 'x'),
+      link(v.connect([])),
+      link(v.connect(() => {})),
+      link(v.connect({}, 'x')),
       wireSink(v, () => {}),
     ]
-    if (v === h) subs.push(h.a.connect([]))
+    if (v === h) subs.push(link(h.a.connect([])))
     if (v === z) render(host, list(z, (r: any, k: string) => el('li', null, k + r.n)))
     assert.deepStrictEqual(n.children.map((c: any) => c.id), kids, `${n.opName}: a subscription made a child`)
     b.write('a', ['n'], (n.id % 5) + 3)
@@ -292,8 +294,8 @@ test('numbered: 100,000 subscribe and dispose cycles leave the registry and the 
   const kids = [h[node].children.length, f[node].children.length]
   for (let i = 0; i < 100_000; i++) {
     const v = i % 2 === 0 ? h : f
-    const s = i % 3 === 0 ? v.sink({ apply: () => {} }) : i % 3 === 1 ? v.connect([]) : wireSink(v, () => {})
-    s.dispose()
+    if (i % 3 === 1) v.connect([]).disconnect()
+    else (i % 3 === 0 ? v.sink({ apply: () => {} }) : wireSink(v, () => {})).dispose()
   }
   assert.strictEqual(registrySize(rt), reg, 'the registry grew')
   assert.deepStrictEqual([h[node].children.length, f[node].children.length], kids)
@@ -369,7 +371,7 @@ test('numbered: a subscription made inside a batch attaches at the commit, with 
   const inits: any[] = []
   const got: any[] = []
   P[node].runtime.batch(() => {
-    P.set('x', 2)
+    P.at('x').set(2)
     h.sink({ init: (snap: Map<string, unknown>) => inits.push([...snap.keys()]), apply: (bt: any) => got.push(bt.rows.map((d: any) => d.key)) })
     assert.strictEqual(translatorOf(h[node]), undefined, 'the attach waits for the commit')
     assert.strictEqual(h[node].effects.length, 0)
@@ -399,7 +401,7 @@ test('numbered: every user function gets text keys, and keys as values are text'
   b.write('a', ['n'], 5)
   b.remove('b')
   b.take()
-  P.set('t', 1)
+  P.at('t').set(1)
   for (const v of views) void v[value]
   assert.ok(keys.length > 0)
   assert.deepStrictEqual([...new Set(keys)].sort(), ['a', 'b', 'c'])
@@ -412,7 +414,7 @@ test('numbered: every user function gets text keys, and keys as values are text'
     { a: 5, c: 3 },
   )
   const tapped: any[] = []
-  h.tap((c: any) => tapped.push(c))
+  h.connect(into((c: any) => tapped.push(c)))
   b.set('d', { n: 4 })
   b.take()
   assert.deepStrictEqual(tapped, [
@@ -624,7 +626,7 @@ test('numbered: every output with no order of its own comes in text-key order, n
   const recs: any[] = []
   f.connect(recs)
   const taps: any[] = []
-  g.tap((c: any) => taps.push(c))
+  g.connect(into((c: any) => taps.push(c)))
   assert.deepStrictEqual(inits, ['abmz', 'abmz'])
   assert.deepStrictEqual(wire, ['aa ab am az'])
   assert.strictEqual(Object.keys(recs[0].value).join(''), 'abmz')
@@ -672,7 +674,7 @@ test('numbered: the rows of one commit of an ordered view come in text-key order
   P.za('n', 3).sink({ wantsOrder: true, apply: (bt: any) => plain.za3.push(shape(bt)) })
   for (const step of steps)
     batch(() => {
-      for (const [k, n] of step) n === null ? P.get(k).remove() : P.set(k, { n })
+      for (const [k, n] of step) n === null ? P.at(k).remove() : P.at(k).set({ n })
     })
   assert.strictEqual(plain.az[0], 'az,ac,ak,aa | orderInsert:z@0,orderInsert:c@1,orderInsert:k@3,orderInsert:a@4')
   const textOrder = (line: string): string => {
@@ -717,7 +719,7 @@ test('numbered: a mirror under a DOM list does not move to an unordered view wit
   const z = h.az('n')
   const f = h.filter((r: any) => r.n > 0)
   const m = z.mirror()
-  const t = m.tap(() => {}) // its order is the mirror's
+  const t = m.mirror() // its order is the mirror's
   const one = render(host, list(m, (_r: unknown, k: string) => el('li', null, k)))
   b.take() // listening is on from here
   assert.deepStrictEqual(shown(host), ['m', 'b', 'z'])
@@ -729,7 +731,7 @@ test('numbered: a mirror under a DOM list does not move to an unordered view wit
   // to another ordered view it moves, and the list follows its order
   m.set(h.za('n'))
   assert.deepStrictEqual(shown(host), ['z', 'b', 'm'])
-  // a list over a view whose order is the mirror's (a tap of it): refused too
+  // a list over a view whose order is the mirror's (a mirror of it): refused too
   one.dispose()
   const two = render(host2, list(t, (_r: unknown, k: string) => el('li', null, k)))
   assert.deepStrictEqual(shown(host2), ['z', 'b', 'm'])
@@ -761,7 +763,7 @@ test('numbered: both reduce forms fold an ordered view in its order, as over a p
   const q3 = Q.reduce(add, rem, '')
   assert.deepStrictEqual([q2[value], q3[value]], ['bca', 'bca'])
   batch(() => {
-    Q.set('d', 4)
+    Q.at('d').set(4)
     assert.deepStrictEqual([q2[value], q3[value]], ['bcad', 'bcad'])
   })
   assert.deepStrictEqual([q2[value], q3[value]], ['bcad', 'bcad'])
@@ -775,7 +777,7 @@ test('numbered: both reduce forms fold an ordered view in its order, as over a p
     assert.strictEqual(r2[value], 'bca', `seed ${seed}: two-argument`)
     // inside an open batch every view recomputes from its parents
     rt.batch(() => {
-      ctl.set('t', 1)
+      ctl.at('t').set(1)
       assert.strictEqual(r3[value], 'bca', `seed ${seed}: three-argument, inside a batch`)
     })
     // with no order: text keys, the first state and each commit's rows
@@ -786,7 +788,7 @@ test('numbered: both reduce forms fold an ordered view in its order, as over a p
     b.take()
     assert.strictEqual(u3[value], 'abcde', `seed ${seed}: a commit's rows in text-key order`)
     rt.batch(() => {
-      ctl.set('t', 2)
+      ctl.at('t').set(2)
       assert.strictEqual(u3[value], 'abcde', `seed ${seed}: inside a batch`)
     })
   }
@@ -808,7 +810,7 @@ test('numbered: the three-argument reduce over an ordered view folds each commit
   const plain: string[] = [pr[value]]
   for (const step of steps) {
     batch(() => {
-      for (const [k, n] of step) n === null ? P.get(k).remove() : P.set(k, { n })
+      for (const [k, n] of step) n === null ? P.at(k).remove() : P.at(k).set({ n })
     })
     plain.push(pr[value])
   }
@@ -852,7 +854,7 @@ test('numbered: a read of a disposed view over a backed source, or of one whose 
     assert.throws(() => v.each(() => {}), re, `${name} each()`)
     assert.throws(() => v.first(), re, `${name} first()`)
     assert.throws(() => v.last(), re, `${name} last()`)
-    assert.throws(() => v.get('zz')[value], re, `${name} get()`)
+    assert.throws(() => v.at('zz')[value], re, `${name} get()`)
     assert.throws(() => v.zz[value], re, `${name} child read`)
   }
   // the source and a view made now read as they should
@@ -861,7 +863,7 @@ test('numbered: a read of a disposed view over a backed source, or of one whose 
   const P = $({ a: { n: 1 }, b: { n: 2 } }) as any
   const pf = P.filter(() => true)
   pf.dispose()
-  P.get('a').remove()
+  P.at('a').remove()
   assert.deepStrictEqual(pf[value], { a: { n: 1 }, b: { n: 2 } })
 })
 

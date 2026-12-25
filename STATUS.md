@@ -3063,7 +3063,9 @@ turn about, best of 25 rounds):
   `DiffEntry`; `c.first`, `c.origin`, `c.order` and the argument order
   `(value, c)`; the function form on `sink` and not on `tap` (fero's LENS
   1.6 sketches `c.changes` and `c.now`); LENS D4's "`tapHasParam` goes",
-  left as it is; the function form has no declared origin, so data
+  left as it is (since the lens's switch, part 2's B6, the function form
+  is `connect(fn)`, and `tap` and `tapHasParam` are gone); the function
+  form has no declared origin, so data
   cannot drop a sink's own echoes for it as clause 6 does for the object
   form (the sink reads `c.origin` itself); `BUILD_ID`, its name and its
   form `sha256:` and 64 hex digits (it will ride fero's fold-version
@@ -3084,6 +3086,11 @@ turn about, best of 25 rounds):
   nothing); line 11 and line 9 at 10^5, at their bars on this box. A
   looser bar, a line measured another way (against a read whose misses
   do not overlap, say), or a link that does not freeze, is the owner's.
+  After the switch (part 2's B6) the same lines miss, line 9 now passing
+  in every run.
+- **The words users read that the lens's switch adds or changes**
+  (part 2, "B6: the switch, as built", its own list): every text of the
+  lens, new to an app at the switch, and the texts that named a handle.
 - **A write after a hand-out costs more** (found by B3's line 10): V8's
   spread of a frozen object, which a write's path copy is, leaves its
   fast path (85 ns against 18 for E-05's row; a sealed or non-extensible
@@ -5150,6 +5157,301 @@ set and over in the second (the tip's own runs move as far: m1's bare
 write 0.529 to 0.854); the rule's second set decides only the numbers
 over in the first, so they stand under, both written down.
 
+### fero's slice 4, part 2: the lens, B6: the switch, as built
+
+The switch (breaking, the frame's B6, under the owner's picks L1 to L11,
+fero's V5-86): `$()`, `backed()`, `handleFor()` and every operator give
+lenses, and the handle is gone from data. Its code moved to the test
+side, conformance/model/handle.ts (outside the main entry's cone, so
+`BUILD_ID` does not read it), where B2's and B3's checks and m7 keep it
+as their model; conformance/model/records.ts holds the tests' two small
+helpers for the sinks `tap` and `sink(fn)` gave (`into(fn)`, a records
+array that calls `fn` with each commit's records, and `heard(view, fn)`).
+No SCHEDULE clause changed (`SCHEDULE_VERSION` 6); schedule.test.ts'
+asserts are as they were, only its spellings moved.
+
+**What an app sees:**
+
+- Every source and view is a lens (api/lens.ts): a function, which holds
+  nothing. A step is `d.k` or `d.at(k, …)`; on any lens `get()`,
+  `connect(…)`, and below a source's root `set(v)` and `remove()`.
+- On a view's root lens, the forms L2 keeps: `[value]`, `snapshot()`,
+  `each(fn)`, `rowCount()`, `first()`, `last()`, `mirror()` and a
+  mirror's `set(view)`, `dispose()`, `sink(obj)`, the operators, and the
+  free functions `rowOf`, `versionOf` and `bytesPerRow`; `handleFor(node)`
+  gives the node's root lens.
+- Gone, each throwing with a text that names its way: `tap` (the
+  operator, its node and `tapHasParam`; `connect(fn)` takes its place),
+  `sink(fn)` (it is `connect(fn)`), `get(k)` (`at(k)`), `set(k, v)`
+  (`at(k).set(v)`), `update(v)` (`set(v)`), `connect(anchor, fn)`
+  (`connect(fn)` and `c.recs()`), and the traps that read rows: `'k' in
+  d` is false, `Object.keys(d)` and `Reflect.ownKeys(d)` are empty, no
+  key has a descriptor (`[node]` and `[value]` still answer `in`);
+  assignment and delete throw, naming the write.
+- `RESERVED` has 51 names (`tap` and `update` out, `at` in), and so do
+  both `Reserved` unions; the registry has 32 operators (iter: `keys`,
+  `values`).
+- compat changed no code: `connect(records)` reaches `V2RecordSink` as
+  before.
+- The texts that named a handle name a lens (all listed below).
+
+**The rest of the frame's list**, in this same commit: every test on the
+lens's spellings; m5's `tap(() => {})` below each view a `values()` view
+(D2) or, in D4, the kernel's `valuesView` (2,500 of them, past the dedup
+cache, as each tap was a view of its own), so each copy count is as it
+was, the base read again on that shape; m6's readers and writers' leaf
+lenses made before it times (its readers `connect(records)` into a
+counting array, the base the same file on handles); m7's handle column,
+part 1's `sink(fn)` and D1's reader from the model; the shipped types
+(public.d.ts and devtools.d.ts, surface.ts, check.ts, check.negative.ts,
+check.tsx, check.auto.tsx and the `check.public.*` fixtures, still four
+programs: a path's `get()` and `[value]` typed by the value there, the
+root's `at()` with one key typed by its row and with more `Lens<any>`,
+the source verbs `insert`, `patch`, `ingest` and `promote` on
+`Writes<T>`, never on a lens's reads); README, the repo's guide and this file;
+the site's sections (argument, devtools, lede, operators, race, start,
+wire and the contract's proofs), `site/lib` and `site/gen` made again;
+examples/first-app; build.mjs' consumer smoke; `BUILD_ID`.
+
+**Decided** (the frame left these open):
+
+- `dispose()`, `each()`, `rowCount()`, `first()`, `last()` and `mirror()`
+  refuse a path lens, naming the view (the handle's `dispose()` at a
+  child disposed the whole view); `each()`, `rowCount()`, `first()` and
+  `last()` refuse a scalar view, pointing at `get()`.
+- The traps answer nothing (`'k' in d` false, no keys, no descriptors),
+  with `[node]` and `[value]` still in a lens; assignment and delete
+  throw, naming the write at the path.
+- `each(fn)` checks its function at the call.
+- `rowOf(d, key)` keeps `String(key)` for a Symbol or a BigInt key, as
+  before, where `at()` refuses either.
+- An operator's function slot (`filter`, `map`, a sort's comparator,
+  `reduce`, `some`, `every`) takes a lens at a path as the function it
+  is, as B5 left it: called with a row, it throws, naming the verb it
+  does not have (`data: x() — no verb or operator of that name …`), at
+  the call over rows, or as clause 4's row left out over none yet. A
+  root lens there is its node, refused as before. Value slots (a
+  reactive column or bound) take a path lens as a reactive argument.
+- The tests' taps became `values()` (schedule.test.ts' two), `limit(2)`
+  (its ordered one), `heard()`, `connect(fn)` or `connect(into(fn))`,
+  and a mirror of a mirror in seam/numbered.test.ts; born.test.ts lost
+  its tap kinds, and still meets each kind's floor in its 30 seeds.
+- The model's path forms follow data's rule where the handle and the
+  lens differ (conformance/paths.test.ts).
+- Types: a structural signal (`{ readonly aborted: boolean }`) in
+  `connect`'s options; `connect(obj, prop)` keeps `prop: string`;
+  `Reserved` no longer filters the steps, and the seven probe names are
+  not steps.
+- The site: the `tap` chip is gone (32 chips, iter 2); the scalar
+  panels follow with `connect(v => …)`; the brush lane's links are
+  `connect(fn)`; a panel's subscription ends by `disconnect()` or, for
+  a view, `dispose()`.
+- examples/first-app reads with `get()` where it read `[value]`.
+- build.mjs' consumer smoke moved to the lens's spellings.
+
+**Tests**: 851 *(counted)*, from 855 at the merge: `tap`'s five tests
+went with it, and conformance/lens.test.ts gains one, the switch's own
+forms (every maker gives a lens; the forms L2 keeps on a root, each
+refused at a path and on a scalar where it reads rows; the traps;
+assignment and delete; `rowOf`, `versionOf` and `bytesPerRow` from a
+path; `tap` gone from the registry and `RESERVED`, and its call naming
+`connect(fn)`). Plants, each red: `has` answering every key; `delete`
+let through; `dispose()` at a path let through.
+
+**m7**, five runs of the tip, taking turns with nothing else of this
+step, under the perf lock on the 4-core box with another job beside.
+Each cell: the five runs' values, lowest to highest (their median).
+B3's tip is that section's column (above).
+
+| line (bar) | rows | the switch | B3's tip, median | over its bar |
+|---|---|---|---|---|
+| 1. bytes kept a key, one deep (≤ 16 B) | 10^5 | 0.0 to 0.1 (0.1) | 0.1 | 0 of 5 |
+| 1. bytes kept a key, two deep (≤ 16 B) | 10^5 | 0.0 (0.0) | 0.0 | 0 of 5 |
+| 2. a step's share, one key (≤ 150) | 10^3 | 56.1 to 62.4 (61.8) | 59.9 | 0 of 5 |
+| | 10^5 | 63.7 to 66.8 (66.1) | 63.8 | 0 of 5 |
+| | 10^6 | 68.0 to 72.0 (69.0) | 71.0 | 0 of 5 |
+| 3, 4. a step's share, keys spread (≤ 150) | 10^3 | 68.7 to 74.7 (72.5) | 69.0 | 0 of 5 |
+| | 10^5 | 157.8 to 176.8 (172.5) | 165.6 | 5 of 5 |
+| | 10^6 (recorded) | 270.9 to 336.4 (296.5) | 313.2 | |
+| 5. `at(k, 'n').get()` over the direct read (≤ 300) | 10^3 | 147.2 to 154.7 (150.1) | 143.4 | 0 of 5 |
+| | 10^5 | 331.4 to 396.0 (387.4) | 387.3 | 5 of 5 |
+| | 10^6 (recorded) | 687.1 to 1,008.6 (785.0) | 819.5 | |
+| 6. a kept lens's `get()` over the direct read (≤ 200) | 10^3 | 47.8 to 59.3 (55.9) | 55.6 | 0 of 5 |
+| | 10^5 | 57.6 to 61.2 (59.9) | 57.9 | 0 of 5 |
+| | 10^6 | 56.2 to 73.7 (65.9) | 63.2 | 0 of 5 |
+| 6. a kept lens's `set(v)` over the direct write (≤ 200), and 8. (≤ 300) | 10^3 | 66.6 to 88.0 (82.5) | 63.4 | 0 of 5 |
+| | 10^5 | 74.4 to 96.8 (90.0) | 89.5 | 0 of 5 |
+| | 10^6 (recorded) | 80.5 to 104.6 (90.9) | 74.1 | |
+| 7. a write through two steps over the direct write (≤ 1,000) | 10^3 | 168.0 to 206.5 (189.5) | 208.4 | 0 of 5 |
+| | 10^5 | 119.5 to 223.5 (176.0) | 239.8 | 0 of 5 |
+| | 10^6 | -22.6 to 241.6 (131.5) | -49.2 | 0 of 5 |
+| 9. `connect(fn)` on a root over part 1's `sink(fn)` (≤ 1.10) | 10^3 | 0.966 to 1.050 (1.012) | 1.020 | 0 of 5 |
+| | 10^5 | 0.835 to 1.064 (0.998) | 1.034 | 0 of 5 |
+| 9. over no listener (recorded) | 10^3 | 116.7 to 189.7 (150.1) | 175.0 | |
+| | 10^5 | 154.2 to 210.5 (167.4) | 168.4 | |
+| 10. a link at a path over D1's reader of the row (≤ 198) | 10^3 | 254.3 to 374.4 (291.5) | 252.6 | 5 of 5 |
+| | 10^5 | 273.0 to 329.3 (318.9) | 321.8 | 5 of 5 |
+| 11. 10,000 path links on 100,000 rows over none (≤ 1.3) | 10^5 | 1.230 to 1.356 (1.251) | 1.346 | 1 of 5 |
+
+**So m7 stays out of `npm run perf`**: the lines B3 and B4 missed still
+miss (3 and 4, and 5, at 10^5 in every run; 10 at both sizes in every
+run; 11 in one run of five), for the reasons that section gives; line 9
+passed in every run. The bars stay, the owner's (below). The switch
+changed no code those lines run but the lens's texts.
+
+**m1 to m6**, the base (0932752, data-5's tip, with this step's m5 and m6
+files: m5 on its new shape, m6 the same method on handles) against the
+tip (this commit's code), three rounds taking turns under the perf lock;
+each judged number the median of its three rounds. Numbers over 1.10 in
+the first set went to a second set of three rounds, with a third tree:
+the lens before the switch (7b21965, with the same m5 and m6 files).
+
+| number | set 1: base, tip (tip/base) | set 2: base, before the switch, tip (each over the base) |
+|---|---|---|
+| m1 chain/bare ratio | 1.601, 1.786 (1.12) | 1.388, 1.791, 1.717 (1.29, 1.24) |
+| m1 bare, µs a write | 0.770, 0.633 (0.82) | 0.764, 0.550, 0.562 (0.72, 0.74) |
+| m1 chain, µs a write | 1.211, 1.112 (0.92) | 1.187, 0.973, 0.965 (0.82, 0.81) |
+| m2 brush, ms a step | 0.188, 0.177 (0.94) | |
+| m2 batch, ms a commit | 0.048, 0.035 (0.73) | |
+| m3 frame-16, best of rounds, µs a record | 0.376, 0.439 (1.17) | 0.405, 0.341, 0.406 (0.84, 1.00) |
+| m3 frame-16 with versions, best | 0.524, 0.519 (0.99) | 0.420, 0.466, 0.469 (1.11, 1.12) |
+| m3 frame-16 at 10^6 keys, best | 1.596, 1.609 (1.01) | 1.612, 1.535, 1.608 (0.95, 1.00) |
+| m4 B1 retention, B a record, batch512 / batch16 | 133.2 / 128.5, 133.1 / 128.7 (1.00) | the same |
+| m4 B2 update residual, B a record | -1.13, -1.23 (both under 64) | |
+| m4 B3 33 sinks over 1, best | 0.750, 1.812 (2.42) | 1.253, 1.845, 1.812 (1.47, 1.45) |
+| m4 B3's cost a sink, µs a commit | | 0.0191, 0.0151, 0.0156 (0.79, 0.82) |
+| m4 B4 32 suppressed sinks over 0, best | 0.376, 0.874 (2.32) | 0.443, 0.767, 1.038 (1.73, 2.34) |
+| m4 B5 disposed hook over never hooked, best | 0.462, 0.751 (1.63) | 0.618, 0.812, 0.759 (1.31, 1.23) |
+| m5 D1 / D2 / D3 / D4, ms (copies exact in every run) | 151.2 / 94.0 / 148.5 / 32.8, 148.8 / 94.6 / 139.5 / 36.6 (0.98 / 1.01 / 0.94 / 1.11) | D4: 30.8, 31.8, 31.8 (1.03, 1.03); D1 141.2, 142.1, 148.3; D2 89.1, 90.5, 93.4 |
+| m6 K = 10,000 over K = 0 | 1.173, 1.251 (1.07) | 1.083, 1.215, 1.115 (1.12, 1.03) |
+
+Read: every gate passed in every run of the tip but one, m6 in round 3
+(1.397, the box's noise: the base failed it too, 1.878 in round 1, and
+the lens before the switch once, 1.304). Of the numbers over after the
+first set, m3's frame-16 and m5's D4 read under in the second (1.00,
+1.03). Over in both: m1's ratio and m4's B3, B4 and B5 bests. Each is
+over on the lens before the switch as well (1.29, 1.47, 1.73, 1.31),
+which B3's speed work explains (that section, above): a source's settle
+makes a new Map after each commit, so the bare write and the write with
+fewer sinks got cheaper and steadier, and the ratios over them rose;
+the cost a sink adds is lower than the base's (0.82). The switch
+changes no code those gates run (m1 imports the kernel and two
+operators, m4 the kernel and seam; the switch changed only comments and
+texts there, and took `tap`'s code out of ops/misc.ts), and
+the tip over the lens before it reads 0.96, 0.98, 1.35 and 0.93 (B4's
+rounds move from 0.69 to 1.05 on the tip and 0.77 to 1.14 before). m3's
+frame-16 with versions was under in the first set (0.99) and over in
+the second (1.12); the rule's second set decides only the numbers over
+in the first, so it stands under, both written down.
+
+**fero against the switch** (fero's tip, data linked to this tree, not
+committed in fero): fero's client reads its commit with `d.connect((_v,
+c) => …)` where it called `d.sink(fn)`, and two server tests move (a
+throwing sink is `connect(fn)`, `connect({}, 'v')` ends with
+`disconnect()`, and the lens's `typeof` is `'function'`); its server's
+backing, the addon's perf server and world's outputs need no change.
+Suites: client 527 of 527, derive 86 of 86, server 199 of 199, world's
+outputs 4 of 4. Types: client and world clean; server, examples and the
+addon's perf fail only on client/src/node.ts' `MessagePort.onmessage`,
+as they do before the switch. The changes wait for the owner as two
+patches (the world's empty).
+
+**examples/first-app** moved (`tasks.at(key).set(row)`, `tasks.at(key,
+'done').set(…)`, `tasks.at(key).remove()`, `get()` where it read
+`[value]`); its check, installed from a packed tarball of this tree,
+ends `ok first-app`, and in a browser adding, ticking and removing a
+task work.
+
+**The site**: `node site/strip.mjs && node site/build.mjs` gives 46
+modules (33 in the api cone, the lens's api/lens.js one more), 11
+clauses, 30 proofs, 32 operators and 51 reserved names; the audit, in a
+headless Chrome, reads 256 attested elements and 0 problems with
+`--proofs 30`, and every section's controls drive with no error.
+
+**`npm run pack:check`**: 49 files, 42 of them `dist` modules (the lens's
+`api/lens.js` one more, as the frame said). `BUILD_ID` made again.
+
+**Open for the owner** (each kept as built until the owner decides):
+
+- **The words users read that the switch adds or changes.** The lens's
+  texts were in no entry before the switch, so every one is new to an
+  app (api/lens.ts, each a `data: …` line, a template's parts shown as
+  `…`):
+  - `a root lens is not callable — call a verb on it (….get(), .at(k), .filter(fn))`
+  - `[value] is read-only — write at a path below the root: d.at(k).set(row) (…)`
+  - `assignment (.k = v) is not a write — write with set(v) at the path: .at("k").set(v) (…)`
+  - `delete is not a write — remove at the path: .at("k").remove() (…)`
+  - `get() takes no argument — it reads the value at the lens; a key step is .at(k) or [k]`
+  - `set(v) takes one value (got n arguments) — d.at(k).set(row), d.at(k, 'field').set(v)`
+  - `remove() takes no argument — it removes the value at the lens: d.at(k).remove()`
+  - `update(v) is not a verb of the lens — write with set(v) at the path: d.at(k).set(v)`
+  - `tap() is not a verb of the lens — it is no longer a sink; connect(fn) takes its place`
+  - `disconnect() ends a link — call it on the handle connect() gave (const h = ….connect(fn); h.disconnect())`
+    (it still says "handle", for the link connect() gives)
+  - `changes() is not on data's lens — data keeps no log; read the value now with get(), or follow it with connect()`, and the same for `past()`
+  - `each(fn) takes a function (key, row) => … — it visits the view's rows, keys as text`
+  - `f() at a path — an operator runs on a view's root lens (a source's or a view's), not at …; operators on a partition come with D3`
+  - `x() — no verb or operator of that name on … (a name is a key until it is called: .x alone is the key "x")`
+  - `v() applies to a view's root lens, not a path below it — call it on the view (…)`
+  - `v() applies to collection views — a scalar view has no rows; read it with get() (…)`
+  - `a mirror's set(view) takes one view — m.set(view) moves the mirror to it (got n arguments)`
+  - `a mirror moves to a view, not to a path below one — pass the view's root lens (got …)`
+  - `at() takes keys as text or finite numbers (key n is …)`
+  - `scalar views have no children (reading .path)`
+  - `v() on a backed source — its rows change only in its backing, and reach data through the backing's takes`
+  - `this view is a derived projection — write through its source (operator views are read-only)`
+  - `v() on a source's root — a write goes to a path below it: d.at(k).set(row), d.at(k, 'field').set(v)` (and `remove()`)
+  - `v() applies to a source root` (`insert`, `patch`, `ingest`, `promote` below a root)
+  - `patch() takes [key, row] TUPLE pairs — patch([[k1, v1], [k2, v2]]); v2's flat [k1, v1, k2, v2] array form is gone`
+  - `this link has ended — its value is read only while it is live (disconnect(), an abort, a loop's break or its scope's end ended it)`
+  - `connect() takes a function (value, c) => …, not a lens`
+  - `connect() takes a function (value, c) => …, nothing (a loop), an array for records, or (obj, prop) to keep obj[prop] set`
+  - `connect(fn, opts?) takes a function and its options`, `connect(records, opts?) takes an array and its options`
+  - `connect() has no k option — a link in data ends at disconnect(), { signal }, a loop's break or its scope's end`
+  - `connect() takes { signal } (got "k")` (with `, origin, clone, initial` for records), and `connect()'s options are a plain object { signal }`
+  - `connect({ signal }) takes an AbortSignal`
+  - `connect(anchor, fn) is gone from the lens — connect(fn) calls fn(value, c), and c.recs() gives the commit's records`
+  - `a loop's turn merges the commits since the last turn, so it has no records — connect(fn) gives each commit's c.recs()`, and the same for `text`
+  - `sink(fn) is connect(fn) on the lens — fn(value, c), called at once and in each commit`
+  - `sink() takes { apply(batch), wantsOrder?, origin?, init? }`
+  - `sink() attaches to a view, not a child path` (it still says "child path")
+  - `sink() attaches to collection views — follow a scalar with connect(fn)`
+
+  And the texts the switch changed elsewhere (each named a handle):
+  - api/index.ts: `$(lens) would copy through the live lens — use lens.mirror() for a re-pointable slot, or $(structuredClone(lens.get())) to fork a plain snapshot`;
+    `handleFor() takes a node (a DataNode) and gives its root lens`;
+    `bytesPerRow() counts a whole source's store, not a path below it — pass the source's root lens (bytesPerRow(d), not bytesPerRow(d.at("k")))`;
+    `bytesPerRow() counts a source's store — a view (op) keeps no rows of its own, its rows are its source's: pass the source's root lens`;
+    `bytesPerRow() target must be a source — pass the root lens of a $() source, or a raw SourceNode (got …)`;
+    `rowOf() reads a row of a collection view — a scalar view has no rows; read it with get()`;
+    `rowOf() target must be a view — pass the root lens of a $() or backed() source or of any collection view, or a raw node (got …)`;
+    `rowOf() reads a row of a view, not of a path below it — pass the view's root lens (a lens at a path reads with get())`;
+    `versionOf() reads the version of a source's row, not of a path below it — pass the source's root lens and the row's key (versionOf(d, "k"), not versionOf(d.at("k"), key))`.
+  - seam/index.ts: `v() target must be a source — pass the root lens of a $() source or a raw SourceNode (operator views are read-only projections)` (ingest, promote);
+    `wireSink() target must be a view — pass a view's root lens or a raw node`;
+    `versionOf() target must be a source — pass the root lens of a $() or backed() source, or a raw SourceNode (an operator view keeps no version of its own)`.
+  - ops/between.ts: `… drive both ends from ONE bounds lens, between(col, bounds.range) where range holds [lo, hi]`.
+  - ops/rowops.ts: `filter(fn, dep) — dep must be a view/scalar node or a view's root lens (the explicit re-scope subscription)`.
+  - render: `data/render: unsupported child — expected a VNode, string/number, view/lens, bind(), or a nested array of those`;
+    `data/render: expected a view — a DataNode or a lens`;
+    `data/render: text() over a raw collection node — pass a scalar view (sum/avg/…/to) or a lens`;
+    `data/render: text() expects a scalar view or a lens`.
+  - jsx: `data/jsx: <For> requires each={view} — a collection view's root lens or DataNode`.
+  - devtools: `data devtools: expected a data lens or DataNode — got …`.
+- **A lens at a path in an operator's function slot** is called as a
+  function (Decided, above). Refusing it at the call, naming the
+  function the slot wants, needs each operator to say which slots are
+  functions; the registry does not say it today.
+- **m7's bars after the switch**: lines 3 and 4 and line 5 at 10^5 rows
+  and line 10 miss in every run, and line 11 in one of five, as at B3
+  and B4 (part 1's list, above, gives what each would take).
+- **m1's ratio and m4's B3, B4 and B5 bests read over the base by the
+  rule**, as they did at B3 and B4 and on the lens before the switch;
+  the cost a sink adds is lower. Whether the bars or the base's reading
+  move is the owner's.
+- **fero's pin move**: fero's client and two of its server tests move
+  with the switch (the patches); fero moves its pin when the owner says.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -5272,7 +5574,9 @@ which fero copies or keeps out until its shape rule.
   L1 to L11 on 2026-12-25, every pick (fero's V5-86), and B3 and B4
   are built (the read verbs; views owned, with `scope(fn)`), with the
   speed work on m7's lines ("B3 and B4: m7's speed work": two lines pass
-  now, five still miss, for the owner); then B6 and B7.
+  now, five still miss, for the owner), and B6, the switch (2026-12-25,
+  "B6: the switch, as built": every source and view a lens, the handle
+  gone to the tests' model); then B7.
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -5282,8 +5586,9 @@ which fero copies or keeps out until its shape rule.
 - Then, in fero's TRANSFORMS 9.1 order: D3 and D4, then the merge contract
   with its SCHEDULE bump, and the rest. D4 (one sink shape, `(value, c)`)
   is built in part by fero's slice 4, part 1: `sink(fn)` beside the object
-  form and `tap`, which both stay, `tapHasParam` with them (for the owner,
-  below). D3 (two-level stores) is part 2's two-level sources.
+  form; since the lens's switch (part 2's B6) the function form is
+  `connect(fn)`, and `tap` and `tapHasParam` are gone. D3 (two-level
+  stores) is part 2's two-level sources.
 - fero's slice 4, part 2 (above, "part 1"): the lens, path
   subscriptions, two-level sources, views owned by their handle, and the
   schedule version's merge (`data-contract.2`). fero's pin moves after.
@@ -6849,3 +7154,18 @@ for it.
   841/841, the four type programs clean. fero's suites were not run. The
   site's honesty audit was not run (no Playwright here); `site/lib` and
   `site/gen` were made again for the kernel's change.
+- 2026-12-25 — THE SWITCH (D2's B6; see "the lens, B6: the switch, as
+  built" above; breaking): `$()`, `backed()`, `handleFor()` and every
+  operator give lenses, and the handle is gone from data, its code the
+  tests' model (conformance/model/handle.ts, outside the main entry's
+  cone). `tap`, `sink(fn)`, `get(k)`, `set(k, v)`, `update(v)`,
+  `connect(anchor, fn)` and the traps that read rows went; each throws,
+  naming its way. `RESERVED` 51 names (`tap` and `update` out, `at` in),
+  32 operators. No clause changed (`SCHEDULE_VERSION` 6); schedule.test.ts'
+  asserts as they were, its spellings moved. Every test, m5, m6 and m7,
+  the shipped types, README, the repo's guide, the site, examples/first-app and
+  the build's smoke moved with it. m7 stays out of `npm run perf` (the
+  lines B3 and B4 missed still miss); m1 to m6 base against tip in two
+  sets. Suite 851/851, the four type programs clean, the site's audit 0
+  problems, `npm run pack:check` 49 files. fero's suites pass against it
+  with three of fero's files moved, not committed in fero.

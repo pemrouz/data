@@ -1,5 +1,5 @@
 // ops/misc.test.ts — conformance-first tests for the misc family:
-// max/min, some/every, reduce (2-arg + 3-arg), distinct, tap, toValue ('to'),
+// max/min, some/every, reduce (2-arg + 3-arg), distinct, toValue ('to'),
 // keysView/valuesView. Every collection node is wrapped with conform() at
 // creation, every scalar with conformScalar() — legality + replay are
 // asserted on EVERY commit automatically; oracles are asserted per step.
@@ -15,8 +15,7 @@ import { registry } from './registry.ts'
 import { conform, conformScalar, assertOracle, assertScalarOracle } from '../conformance/harness.ts'
 import { deepEq as oracleEq } from '../conformance/replay.ts'
 import {
-  max, min, some, every, reduce, distinct, tap, toValue, keysView, valuesView,
-  tapHasParam,
+  max, min, some, every, reduce, distinct, toValue, keysView, valuesView,
 } from './misc.ts'
 
 const same = assert.deepStrictEqual
@@ -3933,93 +3932,6 @@ test('distinct(fn): an fn that returns objects buckets them structurally too', (
   same(d.snapshot().size, 2)
 })
 
-// ── tap ──────────────────────────────────────────────────────────────────────
-
-test('tapHasParam: source-inspecting arity dispatch (v2 port)', () => {
-  same(tapHasParam(() => {}), false)
-  same(tapHasParam(function () { return 1 }), false)
-  same(tapHasParam((x: any) => x), true)
-  same(tapHasParam((c = {}) => c), true) // defaulted param reports length 0
-  same(tapHasParam(({ type }: any) => type), true) // destructured param reports length 0
-  same(tapHasParam('nope' as any), false)
-})
-
-test('tap: param fn gets v2-shaped records — object source (initial whole-value, insert/nested update/remove)', () => {
-  const rt = new Runtime()
-  const src = new SourceNode<Row>(rt, { a: { region: 'north', val: 10, nested: { deep: 1 } } })
-  const recs: any[] = []
-  const t = tap(src, (r: any) => recs.push(r))
-  conform(t)
-  same(recs, [{ type: 'update', key: [], value: { a: { region: 'north', val: 10, nested: { deep: 1 } } } }])
-
-  src.write('b', [], { region: 'south', val: 2, nested: { deep: 2 } })
-  same(recs[1], { type: 'insert', key: [], value: { region: 'south', val: 2, nested: { deep: 2 } }, at: 'b' })
-  src.write('a', ['nested', 'deep'], 7)
-  same(recs[2], { type: 'update', key: ['a', 'nested', 'deep'], value: 7 })
-  src.remove('b')
-  same(recs[3], { type: 'remove', key: ['b'], value: { region: 'south', val: 2, nested: { deep: 2 } } })
-  same(recs.length, 4)
-
-  // Records are structuredClone'd — mutating the source later must not
-  // retroactively change an already-delivered record.
-  const before = JSON.stringify(recs[2])
-  src.write('a', ['nested', 'deep'], 99)
-  same(JSON.stringify(recs[2]), before)
-})
-
-test('tap: param fn over an array source projects positional keys through the order channel', () => {
-  const rt = new Runtime()
-  const src = new SourceNode<number>(rt, [10, 20, 30])
-  const recs: any[] = []
-  const t = tap(src, (r: any) => recs.push(r))
-  conform(t)
-  same(recs[0], { type: 'update', key: [], value: [10, 20, 30] })
-  src.insert(15, 1)
-  same(recs[1], { type: 'insert', key: [], value: 15, at: 1 })
-  src.remove(1) // the row VALUED 20, now at index 2
-  same(recs[2], { type: 'remove', key: ['2'], value: 20 })
-  src.write(0, [], 11)
-  same(recs[3], { type: 'update', key: ['0'], value: 11 })
-})
-
-test('tap: bare (parameterless) fn fires once at construction and once per BATCH, not per row', () => {
-  const rt = new Runtime()
-  const src = new SourceNode<Row>(rt, rows())
-  let calls = 0
-  const t = tap(src, () => calls++)
-  conform(t)
-  same(calls, 1) // construction (v2 TapBareValue XU0 parity)
-  src.write('a', ['val'], 11)
-  same(calls, 2)
-  rt.batch(() => {
-    src.write('a', ['val'], 12)
-    src.write('b', ['val'], 21)
-    src.write('z', [], { region: 'west', val: 1, nested: { deep: 1 } })
-  })
-  same(calls, 3) // ONE call for the whole batch
-  src.write('a', ['val'], 12) // no-op write → no commit → no call
-  same(calls, 3)
-})
-
-test('tap: passthrough view — downstream operators see the parent stream unchanged', () => {
-  const rt = new Runtime()
-  const src = new SourceNode<Row>(rt, rows())
-  const t = tap(src, () => {})
-  conform(t)
-  const north = filter(t, (r) => r.region === 'north')
-  conform(north)
-  const mx = max(north, 'val')
-  conformScalar(mx)
-  same(mx.value(), 30)
-  src.write('b', ['region'], 'north')
-  same(north.snapshot().size, 3)
-  src.write('b', ['val'], 99)
-  same(mx.value(), 99)
-  src.remove('b')
-  same(mx.value(), 30)
-  same(t.snapshot(), src.snapshot())
-})
-
 // ── toValue ('to') ───────────────────────────────────────────────────────────
 
 test('toValue: whole-value projection with equality cut-off — object and array (display-order) sources', () => {
@@ -4182,8 +4094,9 @@ test('seeded churn: 400 steps array-born (mid-inserts) — filter → {distinct,
 // ── registry ─────────────────────────────────────────────────────────────────
 
 test('registry: all misc operators registered with value-identity dedup keys', () => {
-  for (const n of ['max', 'min', 'some', 'every', 'reduce', 'distinct', 'tap', 'to', 'keys', 'values'])
+  for (const n of ['max', 'min', 'some', 'every', 'reduce', 'distinct', 'to', 'keys', 'values'])
     ok(registry.has(n), `registry has ${n}`)
+  ok(!registry.has('tap'), 'tap is gone (data 5: connect(fn) does its job)')
   same(registry.get('max')!.dedupKey!('val'), 'max:val')
   same(registry.get('min')!.dedupKey!(undefined), 'min:')
   same(registry.get('max')!.dedupKey!({}), null) // non-string col never dedups

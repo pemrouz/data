@@ -9,6 +9,7 @@
 <!-- importmap -->
 <script type="importmap">{"imports":{"data":"./lib/api/index.js","data/contract":"./lib/contract/index.js","data/conform":"./lib/conformance/harness.js","data/replay":"./lib/conformance/replay.js","data/legality":"./lib/conformance/legality.js","data/schedule-suite":"./lib/conformance/schedule.test.js","data/shim-test":"./shim/test.js","data/devtools":"./lib/devtools/index.js","data/devtools-dom":"./lib/devtools/dom.js","data/devtools-panel":"./lib/devtools/panel/index.js","mobx":"https://esm.sh/mobx@6.15.3","solid-js":"https://esm.sh/solid-js@1.9.12","@preact/signals-core":"https://esm.sh/@preact/signals-core@1.14.1","@vue/reactivity":"https://esm.sh/@vue/reactivity@3.5.34","crossfilter2":"https://esm.sh/crossfilter2@1.5.4","rxjs":"https://esm.sh/rxjs@7.8.2","rxjs/operators":"https://esm.sh/rxjs@7.8.2/operators","react":"https://esm.sh/react@19.2.6","react-dom":"https://esm.sh/react-dom@19.2.6","react-dom/client":"https://esm.sh/react-dom@19.2.6/client","svelte/store":"https://esm.sh/svelte@5.55.5/store"}}</script>
 <link rel="modulepreload" href="./lib/api/index.js">
+<link rel="modulepreload" href="./lib/api/lens.js">
 <link rel="modulepreload" href="./lib/compat/v2-records.js">
 <link rel="modulepreload" href="./lib/contract/build.js">
 <link rel="modulepreload" href="./lib/contract/delta.js">
@@ -138,7 +139,7 @@
           </div>
           <div class="fig-write">
             <span class="fig-lab">write</span>
-            <code>trades<span class="tok-pun">.</span>t3<span class="tok-pun">.</span>qty<span class="tok-pun">.</span>update<span class="tok-pun">(</span><span class="tok-num" id="lede-write-val-b"></span><span class="tok-pun">)</span></code>
+            <code>trades<span class="tok-pun">.</span>t3<span class="tok-pun">.</span>qty<span class="tok-pun">.</span>set<span class="tok-pun">(</span><span class="tok-num" id="lede-write-val-b"></span><span class="tok-pun">)</span></code>
           </div>
           <table class="fig-table" aria-label="trades">
             <thead><tr><th>key</th><th>sym</th><th>side</th><th class="num">qty</th><th class="num">px</th></tr></thead>
@@ -265,7 +266,7 @@
         peer re-walks all 150,000 orders once per frame (O(N)), and the green baseline
         is <b>data</b> against the 16 ms budget. Bottom: the same library filtering
         231,083 flight rows as you brush — a brush is one
-        <code>filters.get(name).update([lo, hi])</code>, and <code>between</code> walks
+        <code>filters.at(name).set([lo, hi])</code>, and <code>between</code> walks
         only the rows entering or leaving the window. Every implementation is the real
         library doing the idiomatic thing; every number is this machine's.
       </p>
@@ -326,7 +327,7 @@
         ticks land in <b>one</b> consolidated commit, and <code>length(bucket)×2</code>,
         <code>filter→length</code> and <code>avg</code> move a counter apiece, so the frame
         cost is the flat line under the 16 ms budget. Right: 231,083 flight rows under four
-        brushes — a brush is one <code>filters.get(name).update([lo, hi])</code>;
+        brushes — a brush is one <code>filters.at(name).set([lo, hi])</code>;
         <code>between</code> walks only the rows crossing the boundary, and
         <code>intersect</code> and <code>length(fn)</code> fold the deltas. The figures
         are this machine's, measured as you watch.
@@ -336,7 +337,7 @@
     <!-- ===== c · follow one write — the write's journey in four cards ===== -->
     <div data-variant="c" data-label="follow one write">
       <div class="race-head">
-        <span class="race-title">follow one write · trades.t3.qty.update(v) · four sinks</span>
+        <span class="race-title">follow one write · trades.t3.qty.set(v) · four sinks</span>
         <div class="race-ctrl">
           <span class="ctrl fw-seq">seq <b id="race-seq-c">—</b></span>
           <span class="ctrl fw-dimctl">SCHEDULE_VERSION 6 · SCHEMA_VERSION 3</span>
@@ -349,9 +350,9 @@
         <div class="fw-plate" id="fw-write-c">
           <div class="fw-head"><span class="fw-no">1</span><h3>Write</h3><code class="fw-cap">render(list(trades))</code></div>
           <table class="fw-rows" id="fw-rows-c" aria-label="the trades source"></table>
-          <p class="fw-hint">drag the number — every move is <code>trades.t3.qty.update(v)</code></p>
+          <p class="fw-hint">drag the number — every move is <code>trades.t3.qty.set(v)</code></p>
 <pre class="code">const trades = $({ t3: { sym: 'NVDA', qty: 500, … }, … })
-batch(() => samples.forEach(v => trades.t3.qty.update(v)))</pre>
+batch(() => samples.forEach(v => trades.t3.qty.set(v)))</pre>
         </div>
 
         <!-- 2 · delta -->
@@ -519,7 +520,7 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
         (<code>length(bucket)</code> is aggregate-decomposable: <span data-literal>O(1)</span> per delta) while every
         peer re-walks the whole book once per frame (O(N)); green is <b>data</b> against the
         <span data-literal>16 ms</span> budget. Right: <b id="race-cap-f-d">the</b> flight rows under four brushes — a brush is
-        one <code>filters.get(name).update([lo, hi])</code>; <code>between</code> walks only
+        one <code>filters.at(name).set([lo, hi])</code>; <code>between</code> walks only
         the rows crossing the boundary, <code>intersect</code> and <code>length(fn)</code>
         fold the deltas, and the ms/brush is that write, settle included, timed on every
         pointer move as you drag — under a peer, the same moves through that library's
@@ -549,7 +550,7 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
         <b>data</b> takes the change literally. A write carries its exact path,
         and each operator in the chain does work scoped to that path alone:
       </p>
-      <pre class="code" data-hl="off">trades.t3.qty.update<span class="tok-pun">(</span><span class="tok-num">380</span><span class="tok-pun">)</span>   <span class="tok-com">// one delta · path ['qty'] · prev 500</span></pre>
+      <pre class="code" data-hl="off">trades.t3.qty.set<span class="tok-pun">(</span><span class="tok-num">380</span><span class="tok-pun">)</span>   <span class="tok-com">// one delta · path ['qty'] · prev 500</span></pre>
       <ul class="prop-list">
         <li><span class="op">filter</span> re-tests the predicate for <em>one</em> row</li>
         <li><span class="op">za</span> moves <em>one</em> rank</li>
@@ -584,7 +585,7 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
       <div class="arg-strip" id="arg-strip-b">
         <div class="arg-card" data-step="0">
           <span class="arg-k">write</span>
-          <code class="arg-code" id="arg-call-b">trades<span class="arg-path">.t3.qty</span>.update<span class="tok-pun">(</span><span class="tok-num" id="arg-call-v-b"></span><span class="tok-pun">)</span></code>
+          <code class="arg-code" id="arg-call-b">trades<span class="arg-path">.t3.qty</span>.set<span class="tok-pun">(</span><span class="tok-num" id="arg-call-v-b"></span><span class="tok-pun">)</span></code>
           <span class="arg-cell"><span class="arg-cell-k">source</span><span class="arg-cell-v dimv">trades · <b id="arg-rows-b"></b> rows</span></span>
           <span class="arg-cell"><span class="arg-cell-k" data-literal>row t3</span><span class="arg-cell-v dimv"><span id="arg-row-sym-b"></span> · qty <b id="arg-row-b"></b></span></span>
           <span class="arg-sub">one call · one deep path</span>
@@ -674,11 +675,11 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
           <div class="cat-demo" data-demo="between-a">
             <div class="split split-2 op-between">
               <div class="split-col">
-                <div class="col-head"><span class="col-head-label">bounds</span><span class="col-head-count">a value handle — drag to write it</span></div>
+                <div class="col-head"><span class="col-head-label">bounds</span><span class="col-head-count">a value lens — drag to write it</span></div>
                 <label class="op-bound"><span>lo</span><input type="range" id="op-bw-lo-a" min="0" max="500" step="5" value="100" aria-label="lower bound"><b id="op-bw-lo-v-a">100</b></label>
                 <label class="op-bound"><span>hi</span><input type="range" id="op-bw-hi-a" min="0" max="500" step="5" value="200" aria-label="upper bound"><b id="op-bw-hi-v-a">200</b></label>
                 <div class="op-bigcount"><b id="op-bw-n-a">—</b><span>of <i id="op-bw-total-a">12</i> rows · px ∈ [<i id="op-bw-range-a">100, 200</i>]</span></div>
-                <p class="op-law" id="op-bw-law-a"><b>const bounds = $([100, 200])</b> · trades.between('px', bounds) · a drag is one write — <i>bounds.set(0, 100)</i> — and the view re-bounds</p>
+                <p class="op-law" id="op-bw-law-a"><b>const bounds = $([100, 200])</b> · trades.between('px', bounds) · a drag is one write — <i>bounds.at(0).set(100)</i> — and the view re-bounds</p>
               </div>
               <div class="split-col">
                 <div class="col-head"><span class="col-head-label" id="op-bw-label-a">between('px', [100, 200])</span><span class="col-head-count" id="op-bw-count-a">—</span></div>
@@ -783,17 +784,14 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
       </div>
 
       <!-- ---- iter ---- -->
-      <div class="op-kicker"><span class="op-kicker-label">iter <b>3</b></span><span class="op-kicker-def">side effects and projections — no view state of their own</span></div>
+      <div class="op-kicker"><span class="op-kicker-label">iter <b>2</b></span><span class="op-kicker-def">projections — no view state of their own</span></div>
       <div class="catalogue">
-        <details class="cat-item">
-          <summary class="cat-row"><span class="cat-op">tap</span><span class="cat-desc">a side effect per change record</span><code class="cat-sig">trades.tap(c =&gt; log(c))</code><span class="cat-x">O(1)</span></summary>
-        </details>
         <details class="cat-item">
           <summary class="cat-row"><span class="cat-op">keys / values</span><span class="cat-desc">projections over the shape</span><code class="cat-sig">trades.keys()</code><span class="cat-x">O(1)</span></summary>
         </details>
       </div>
 
-      <p class="cat-foot muted">Every row is the real operator on a live feed; the cost column is the class of work a change costs, not a benchmark. 33 operators in 4 categories — exactly what <code>exportContract()</code> reports.</p>
+      <p class="cat-foot muted">Every row is the real operator on a live feed; the cost column is the class of work a change costs, not a benchmark. 32 operators in 4 categories — exactly what <code>exportContract()</code> reports.</p>
     </div>
 
     <!-- ======================= b · the reference grid, one shared panel (THE PICK — wired to the real engine) ======================= -->
@@ -827,7 +825,7 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
         </div>
         <div class="op-card" data-cat="iter">
           <span class="op-kicker-label">iter <b data-cat-n></b></span>
-          <p class="op-card-def">side effects and projections — no view state of their own</p>
+          <p class="op-card-def">projections — no view state of their own</p>
           <div class="demo-chips op-chips" data-cat="iter"></div>
         </div>
       </div>
@@ -900,7 +898,7 @@ const buys    = trades.filter(t =&gt; t.side === 'buy')
 const largest = buys.za('qty', 2)
 const volume  = buys.sum('qty')
 
-trades.t3.qty.update(380)   // → update t3 .qty 500 → 380</pre>
+trades.t3.qty.set(380)   // → update t3 .qty 500 → 380</pre>
         </div>
         <div class="snip">
           <h3>bound to the DOM</h3>
@@ -912,8 +910,8 @@ render(ol, list(largest, t =&gt;
   el('li', null, el('b', null, t.sym), t.qty)))
 
 batch(() =&gt; {
-  trades.t3.qty.update(380)
-  trades.t1.qty.update(260)
+  trades.t3.qty.set(380)
+  trades.t1.qty.set(260)
 })   // one commit, one paint</pre>
         </div>
       </div>
@@ -956,7 +954,7 @@ batch(() =&gt; {
         <div class="row"><span class="n"></span><span class="src" data-literal>trades.sink({ apply: b =&gt; console.log(b) })</span><span class="out"></span></div>
         <div class="row"><span class="n"></span><span class="src" data-literal>render(ol, list(largest, t =&gt; el('li', null, el('b', null, t.sym), t.qty)))</span><span class="out"></span></div>
         <div class="row"><span class="n"></span><span class="src" data-literal></span><span class="out"></span></div>
-        <div class="row"><span class="n"></span><span class="src" data-literal id="start-write-b">batch(() =&gt; trades.t3.qty.update(380))</span><span class="out"></span></div>
+        <div class="row"><span class="n"></span><span class="src" data-literal id="start-write-b">batch(() =&gt; trades.t3.qty.set(380))</span><span class="out"></span></div>
       </div>
 
       <!-- the ol line 10 renders into — the engine's real DOM output, live -->
@@ -1101,10 +1099,10 @@ batch(() =&gt; {
           <div class="law-l"><span class="clause-no" data-literal>01</span><span class="law-title">Apply phase</span><span class="law-gist">every write routes through the runtime's commit</span><span class="law-n" id="law-n-1-b"></span></div>
 <pre class="code law-proof" id="law-proof-1-b">const trades = $({ t3: { sym: 'AAPL', qty: 500 } }), got = []
 trades.sink({ apply: b =&gt; got.push(b) })
-trades.t3.qty.update(380)  // a bare write = a synchronous batch of one
-print(`seq ${got[0].seq}: ${show(got[0].rows[0])} — delivered before update() returned`)
+trades.t3.qty.set(380)  // a bare write = a synchronous batch of one
+print(`seq ${got[0].seq}: ${show(got[0].rows[0])} — delivered before set() returned`)
 // →
-trades.t3.qty.update(380)  // Object.is-equal at the leaf
+trades.t3.qty.set(380)  // Object.is-equal at the leaf
 print(`nothing emitted: still ${got.length} batch, seq still ${runtime().seq}`)
 // →</pre>
           <span class="law-ok" id="law-ok-1-b">·</span>
@@ -1130,7 +1128,7 @@ const big = rows.filter(r =&gt; r.qty &gt; 100), n = big.length()  // height 1, 
 const name = { [rows[node].id]: 'source', [big[node].id]: 'filter', [n[node].id]: 'length' }
 const hook = runtime().onCommit(c =&gt; print(`seq ${c.seq} settled ${c.nodes.map(x =&gt; name[x.id]).join(' → ')}, each once`))
 big.sink({ apply: () =&gt; print(`the sink fires after settle: n already reads ${n[value]}`) })
-rows.get(0).set('qty', 500); hook.dispose()  // 50 → 500 joins big; n 2 → 3
+rows.at(0, 'qty').set(500); hook.dispose()  // 50 → 500 joins big; n 2 → 3
 // →
 // →</pre>
           <span class="law-ok" id="law-ok-3-b">·</span>
@@ -1151,9 +1149,9 @@ print(`state intact: rowCount ${was} → ${rows.rowCount()}, the write committed
         <div class="law-row pending" data-clause="5">
           <div class="law-l"><span class="clause-no" data-literal>05</span><span class="law-title">Re-entrancy</span><span class="law-gist">a write inside an effect queues as the next commit</span><span class="law-n" id="law-n-5-b"></span></div>
 <pre class="code law-proof" id="law-proof-5-b">const a = $({ n: 1 }), b = $({ n: 0 }), log = []
-a.sink({ apply: c =&gt; { log.push(`seq ${c.seq}: a.n = ${a.n[value]}`); b.n.update(a.n[value] * 2) } })
-b.sink({ apply: c =&gt; log.push(`seq ${c.seq}: b.n = ${b.n[value]}`) })
-a.n.update(21)  // an effect that writes
+a.sink({ apply: c =&gt; { log.push(`seq ${c.seq}: a.n = ${a.n.get()}`); b.n.set(a.n.get() * 2) } })
+b.sink({ apply: c =&gt; log.push(`seq ${c.seq}: b.n = ${b.n.get()}`) })
+a.n.set(21)  // an effect that writes
 print(`${log.join(' · ')} — the effect's write became the NEXT commit`)
 // →</pre>
           <span class="law-ok" id="law-ok-5-b">·</span>
@@ -1176,7 +1174,7 @@ print(`peer-A's own sink: ${calls.mine} applies, skipped · the other sink: ${ca
 const sink = { init: s =&gt; (got.init = s.size), apply: b =&gt; (got.first ??= b.seq) }
 batch(() =&gt; { rows.insert({ qty: 3 }); rows.sink(sink); rows.insert({ qty: 4 }) })  // attached mid-batch
 print(`init saw ${got.init} rows — the settled batch (seq ${runtime().seq}), both inserts · applies so far: ${got.first ?? 'none'}`)
-rows.get(0).set('qty', 9)
+rows.at(0, 'qty').set(9)
 print(`apply first fired at seq ${got.first} — the NEXT commit`)
 // →
 // →</pre>
@@ -1187,9 +1185,9 @@ print(`apply first fired at seq ${got.first} — the NEXT commit`)
           <div class="law-l"><span class="clause-no" data-literal>08</span><span class="law-title">Emission legality</span><span class="law-gist">at most one row delta per key per batch; add on an existing key is illegal</span><span class="law-n" id="law-n-8-b"></span></div>
 <pre class="code law-proof" id="law-proof-8-b">const rows = $([{ qty: 1 }]), t = $({ t: { qty: 500 } }), got = []
 rows.sink({ apply: b =&gt; got.push(b) }); t.sink({ apply: b =&gt; got.push(b) })
-batch(() =&gt; { const k = rows.insert({ qty: 2 }); rows.get(k).remove() })  // add + remove, one batch
+batch(() =&gt; { const k = rows.insert({ qty: 2 }); rows.at(k).remove() })  // add + remove, one batch
 print(`add + remove annihilated: ${got.length} batches delivered, no delta`)
-batch(() =&gt; { t.t.qty.update(1); t.t.qty.update(2); t.t.qty.update(3) })  // three writes, one key
+batch(() =&gt; { t.t.qty.set(1); t.t.qty.set(2); t.t.qty.set(3) })  // three writes, one key
 print(`${got.length} batch, ${got[0].rows.length} delta: ${show(got[0].rows[0])} — first prev, last value`)
 // →
 // →</pre>
@@ -1213,7 +1211,7 @@ print(`default: ${q().length} chunks → ${commits.sync} commits · coalesce('mi
 <pre class="code law-proof" id="law-proof-10-b">const t = $({ t3: { meta: { tag: 'old', book: null } } }), got = []; t.sink({ apply: b =&gt; got.push(...b.rows) })
 t.t3.meta.tag.remove()  // nested remove: first-class (pathDelete)
 t.t9.meta.tag.remove()  // absent target: idempotent no-op
-t.t3.meta.book.depth.update(3)  // null intermediate: vivified (pathCopy)
+t.t3.meta.book.depth.set(3)  // null intermediate: vivified (pathCopy)
 print(`${show(got[0])} · deleted: ${got[0].deleted} · row.meta = ${JSON.stringify(got[0].row.meta)}`)
 print(`${got.length} deltas for three writes — the absent-target remove emitted nothing · ${show(got[1])}, vivified from null`)
 // →
@@ -1225,7 +1223,7 @@ print(`${got.length} deltas for three writes — the absent-target remove emitte
           <div class="law-l"><span class="clause-no" data-literal>11</span><span class="law-title">The value-domain portability table</span><span class="law-gist">which JS values cross the wire intact</span><span class="law-n" id="law-n-11-b"></span></div>
 <pre class="code law-proof" id="law-proof-11-b">const src = $({})
 ingest(src, [{ t: 'add', k: '\x00key', v: { px: NaN, at: undefined } }])
-const row = src.get('\x00key')[value]
+const row = src.at('\x00key').get()
 print(`${src.rowCount()} row · key ${JSON.stringify('\x00key')} live: ${row !== undefined} — a NUL byte is just a key`)
 print(`px is NaN: ${Number.isNaN(row.px)} · row owns 'at': ${'at' in row}, at === undefined: ${row.at === undefined} — both first-class`)
 // →

@@ -3,14 +3,14 @@
  * The old multidim data lane (ref/multidim/lib-data.js), re-shaped for v4:
  *   source  = $(flights)                                   array-born, minted int keys
  *   filters = $({ time: [], delay: [], distance: [], date: [] })
- *   dims.X  = source.between(X, filters.get(X))             reactive bounds — a brush is
- *                                                           ONE filters.get(X).update([lo, hi])
+ *   dims.X  = source.between(X, filters.at(X))              reactive bounds — a brush is
+ *                                                           ONE filters.at(X).set([lo, hi])
  *   hist.X  = source.intersect(...the other three dims).length(binX)   leave-one-out
  *   active  = source.intersect(all four dims);  count = active.length()
- * A brush write lands as two synchronous commits inside update() — the filters commit,
+ * A brush write lands as two synchronous commits inside set() — the filters commit,
  * whose effect (the reactive-arg binder) writes the between's hidden bounds source, then
  * the bounds commit: between's O(Δ) boundary walk → the intersects → the histograms →
- * the taps. performance.now() around update() is therefore the whole settle, effects
+ * the links. performance.now() around set() is therefore the whole settle, effects
  * included; that is the ms/brush figure. The histograms' bars are the buckets' values
  * (`{ [bucket]: { value: N } }` wrappers, read AFTER the write returns); the readout is
  * count[value] and source.rowCount().
@@ -212,7 +212,7 @@ export function makeBrushLane ({ api, host, widths, height = 104, style, onBrush
     out.fill(0)
     for (const k in obj) { const i = Math.round((+k - def.domain[0]) / def.step); if (i >= 0 && i < out.length) out[i] = obj[k].value }
   }
-  // repaint the charts whose histogram emitted this commit (the taps set the flags)
+  // repaint the charts whose histogram emitted this commit (the links set the flags)
   function repaint () {
     for (const c of charts) {
       if (!dirty[c.def.name]) continue
@@ -230,7 +230,7 @@ export function makeBrushLane ({ api, host, widths, height = 104, style, onBrush
     if (same(written[name], bounds)) return null
     written[name] = bounds
     const t0 = performance.now()
-    filters.get(name).update(bounds)
+    filters.at(name).set(bounds)
     const ms = performance.now() - t0
     stats.seq = api.runtime().seq
     return ms
@@ -297,7 +297,7 @@ export function makeBrushLane ({ api, host, widths, height = 104, style, onBrush
     const seed = { time: [], delay: [], distance: [], date: [], [INITIAL_BRUSH.name]: INITIAL_BRUSH.range.slice() }
     S.push(['$(flights)', () => { rows = flights; source = $(flights); onSource?.(source) }])
     S.push(['filters', () => { filters = $(seed); written[INITIAL_BRUSH.name] = INITIAL_BRUSH.range.slice() }])
-    for (const def of DEFS) S.push([`between('${def.name}')`, () => { dims[def.name] = source.between(def.name, filters.get(def.name)) }])
+    for (const def of DEFS) S.push([`between('${def.name}')`, () => { dims[def.name] = source.between(def.name, filters.at(def.name)) }])
     for (const def of DEFS) {
       const others = () => DEFS.filter(d => d !== def).map(d => dims[d.name])
       S.push([`intersect · ${def.title}`, () => { hist[def.name] = source.intersect(...others()) }])
@@ -305,10 +305,10 @@ export function makeBrushLane ({ api, host, widths, height = 104, style, onBrush
     }
     S.push(['intersect · all four', () => { active = source.intersect(...DEFS.map(d => dims[d.name])) }])
     S.push(['length()', () => { count = active.length() }])
-    S.push(['tap × 4', () => {
+    S.push(['connect × 4', () => {
       for (const c of charts) {
         const name = c.def.name
-        hist[name].tap(() => { dirty[name] = true })   // fires once now, then once per commit, as an effect
+        hist[name].connect(() => { dirty[name] = true })   // called once now, then once in each commit that changes it, as an effect
         // the background bars: each chart's histogram as constructed (its own dimension
         // unbrushed — the leave-one-out shape never empties its own bars)
         const bg = new Float64Array(c.n); flatInto(c.def, hist[name][value], bg); c.setBins(bg)

@@ -604,7 +604,7 @@ test("between fails fast on v2's two-handle bounds tuple (was: silently empty)",
   const rt = new Runtime()
   const src = new SourceNode<Row>(rt, { a: { val: 5, cat: 'x' } })
   const fakeHandle = { [Symbol.for('data.v4.node')]: src } // handle shape
-  assert.throws(() => between(src, 'val', [fakeHandle, fakeHandle] as any), /ONE bounds child/)
+  assert.throws(() => between(src, 'val', [fakeHandle, fakeHandle] as any), /ONE bounds lens/)
   assert.throws(() => between(src, 'val', ['3' as any, 9]), /must be numbers, got string/)
   const ok5 = between(src, 'val', [1, 9]) // runtime unharmed, op still works
   assert.strictEqual(ok5.hasRow('a'), true)

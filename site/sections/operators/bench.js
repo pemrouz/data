@@ -3,7 +3,7 @@
    - data: a SEPARATE 20,000-row source on a SECOND Runtime (the page's feed is untouched),
      the selected operator's real view attached — a sink counts its deltas, a scalar is read
      through [value] — and K single-row writes replayed through the public write path
-     (src.get(k).set(field, v)).
+     (src.at(k, field).set(v)).
    - peers (loaded only on the visitor's "load peers ▸"): a version signal + a computed /
      memo / derived / map / useMemo wrapping the idiomatic plain-JS recompute of the SAME
      operator over the same 20,000 rows, re-run per change; crossfilter uses its dimension /
@@ -67,7 +67,6 @@ const buy = t => t.side === 'buy'
 const num = (a, b) => a - b
 const q7 = (sorted, p) => { const n = sorted.length; if (!n) return undefined; const h = (n - 1) * p, lo = Math.floor(h), hi = Math.ceil(h); return sorted[lo] + (h - lo) * (sorted[hi] - sorted[lo]) }
 const pxs = rows => { const a = new Array(rows.length); for (let i = 0; i < rows.length; i++) a[i] = rows[i].px; return a.sort(num) }
-let tapN = 0
 export const SPECS = {
   filter: { data: s => s.filter(buy), plain: rows => rows.filter(buy), cf: cf => { const g = cf.dimension(r => r.side).group().reduceCount(); return () => g.all() } },
   map: { data: s => s.map(t => ({ ...t, notional: t.qty * t.px })), plain: rows => rows.map(r => ({ ...r, notional: r.qty * r.px })) },
@@ -99,7 +98,6 @@ export const SPECS = {
   quantile: { data: s => s.quantile('px', 0.9), plain: rows => q7(pxs(rows), 0.9) },
   percentile: { data: s => s.percentile('px', 90), plain: rows => q7(pxs(rows), 0.9) },
   median: { data: s => s.median('px'), plain: rows => q7(pxs(rows), 0.5) },
-  tap: { data: s => s.tap(c => { tapN++ }), plain: () => ++tapN },
   keys: { data: s => s.keys(), plain: rows => rows.map(r => r.k) },
   values: { data: s => s.values(), plain: rows => rows.slice() },
 }
@@ -118,7 +116,7 @@ function dataEngine(op, rows) {
   if (view[node].kind === 'scalar') read = () => view[value]
   else { view.sink({ wantsOrder: true, apply(b) { n += b.rows.length + (b.order ? b.order.length : 0) } }); read = () => n }
   read()
-  return { rowCount: () => src.rowCount(), write: w => { src.get(w.k).set(w.field, w.v) }, read, dispose() { view.dispose(); src.dispose() } }
+  return { rowCount: () => src.rowCount(), write: w => { src.at(w.k, w.field).set(w.v) }, read, dispose() { view.dispose(); src.dispose() } }
 }
 
 /* peer modules — loaded ONLY on the visitor's action, cached per page */

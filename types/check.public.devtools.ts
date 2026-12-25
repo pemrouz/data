@@ -23,7 +23,7 @@ const d = $({ a: { v: 1 }, b: { v: 2 } })
 const big = d.filter((r) => r.v > 1)
 
 // ── resolution + inspect ─────────────────────────────────────────────────────
-const n: DataNode<any> = resolveNode(d) // expect: a handle resolves to public.d.ts's DataNode
+const n: DataNode<any> = resolveNode(d) // expect: a lens resolves to public.d.ts's DataNode
 const n2: DataNode<any> = resolveNode(d[node]) // expect: a raw node passes through
 const info: InspectInfo = inspect(big)
 const kind: 'source' | 'operator' | 'scalar' = info.kind
@@ -40,7 +40,7 @@ const edge: [number, number] = [ge.from, ge.to]
 const target: DevtoolsTarget = undefined
 
 // ── trace / profile / cascades share (target, fn) ────────────────────────────
-const commits: CommitInfo[] = trace(d, () => { d.a.v.update(3) }) // expect: public.d.ts's CommitInfo
+const commits: CommitInfo[] = trace(d, () => { d.a.v.set(3) }) // expect: public.d.ts's CommitInfo
 const seq: number = commits[0].seq
 const origin: symbol = commits[0].origin // expect: OriginToken = symbol
 const stat: { id: number; deltas: number; ms: number } = commits[0].nodes[0]

@@ -3,27 +3,28 @@
 //   some/every       — boolean scalars with counter state (v2 empty-set contracts)
 //   reduce           — 2-arg general fold (O(N) rebuild) + 3-arg incremental fold
 //   distinct         — keyed first-seen-value view with deterministic representative
-//   tap              — effect passthrough with v2 param-presence dispatch
 //   toValue ('to')   — whole-value projection scalar (v2's .to())
 //   keysView/valuesView ('keys'/'values') — incremental key / identity views
 //
-// v2 IP carried over (see operators/{aggregate,tap,reduce,distinct,to,keys}):
+// v2 IP carried over (see operators/{aggregate,reduce,distinct,to,keys}):
 // projection normalization (undefined/null excluded), max/min evict-recompute,
 // some/every truthy counters with vacuous-truth empty set, reduce's
 // remove(prev)+add(row) inversion (v2's P3 BU2 fallback is CLOSED here — the
 // v3 update delta carries prev), assertPlainInit's fail-fast on a reactive
-// fold seed, distinct's first-seen representative + promotion-on-removal, and
-// tapHasParam's source-inspecting arity dispatch. The v2 verb machinery
+// fold seed, and distinct's first-seen representative + promotion-on-removal
+// (v2's tap, an effect passthrough, went with data 5's lens: connect(fn)
+// does its job, and values() is a view whose rows are its parent's). The
+// v2 verb machinery
 // (BR1A/BH1/BF0/positional rebuild fallbacks) has no v3 equivalent: keys are
 // stable, membership changes are honest add/remove, order is its own channel.
 
                                                                                       
-import { DataNode, parentKeysThen, parentOrderThen, parentRowThen, setOwn,                         } from '../kernel/node.js'
-import { inTextOrder, keyOrderOf, keyText, outward, plainOf, textKeyed3 } from '../kernel/textkeys.js'
+import { DataNode, parentKeysThen, parentRowThen, setOwn } from '../kernel/node.js'
+import { inTextOrder, keyOrderOf, keyText, plainOf, textKeyed3 } from '../kernel/textkeys.js'
                                                    
 import { ScalarNode, fieldOf } from './aggregate.js'
 import { defineOperator } from './registry.js'
-import { V2RecordSink, materialize } from '../compat/v2-records.js'
+import { materialize } from '../compat/v2-records.js'
 
 // ── shared: projection-tracked scalar base ───────────────────────────────────
 //
@@ -2447,101 +2448,6 @@ export class DistinctNode    extends DataNode          {
   }
 }
 
-// ── tap ──────────────────────────────────────────────────────────────────────
-
-// v2's param-presence dispatch, ported verbatim from operators/tap/index.ts:
-// `fn.length` excludes defaulted/destructured params, so source inspection
-// catches `(c = {}) => …` / `({type}) => …` (and is robust to minification —
-// a USED param is never dropped).
-export function tapHasParam(fn     )          {
-  if (typeof fn !== 'function') return false
-  if (fn.length > 0) return true
-  const s = Function.prototype.toString.call(fn)
-  // bare single-identifier arrow: `x => …` / `async x => …`
-  if (/^\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*=>/.test(s)) return true
-  // first parenthesised parameter list has any content (`(c = {})`, `({k})`, …)
-  const m = s.match(/\(([^)]*)\)/)
-  return !!(m && m[1].trim() !== '')
-}
-
-// Effect operator: forwards its input batch UNCHANGED (view = parent
-// passthrough; snapshot/currentOrder delegate) and calls fn as an EFFECT —
-// per SCHEDULE clause 4 tap fns run after all operator state settles,
-// exception-isolated (the v2 inline-during-propagation timing is gone by
-// contract). Dispatch:
-//   fn with ANY declared parameter → per-row v2-SHAPED records
-//     ({type, key, value, at?}, structuredClone'd) via the permanent
-//     V2RecordSink wire profile — one call per row delta, positional keys
-//     for ordered parents, plus the v2 initial whole-value update record.
-//   genuinely parameterless fn → called ONCE per batch, no allocation
-//     (and once at construction, matching v2 TapBareValue's XU0).
-export class TapNode    extends DataNode    {
-                                            // records on a view with no arrival order: through its translator
-
-  constructor(runtime         , parent             , fn                        ) {
-    super(runtime, 'operator', 'tap', [parent])
-    this.recSub = null
-    if (typeof fn !== 'function') throw new Error('data: tap(fn) requires a function')
-    if (tapHasParam(fn)) {
-      // V2RecordSink's constructor emits the initial whole-value update
-      // record ({type:'update', key:[], value: snapshot}) exactly like v2.
-      // A view with no arrival order gives its records through its
-      // translator (text keys, in text-key order); either way the sink is
-      // on this node, so it runs at its place.
-      if (!this.noArrival) this.connect(new V2RecordSink   (this, (r) => fn(r)))
-      else {
-        const e = outward   (this)
-        this.recSub = e.connect(new V2RecordSink   (e, (r) => fn(r)))
-      }
-    } else {
-      fn() // v2 TapBareValue fired on the construction XU0
-      this.connect({ wantsOrder: false, origin: null, apply: () => fn() })
-    }
-    this.keepMade()
-  }
-
-  // Its rows and order are its parent's (DataNode.readsThrough): cut off
-  // while they can change, it keeps a copy (DataNode.kept).
-  readsThrough()          {
-    return true
-  }
-
-  lastKeys()                   {
-    return parentKeysThen(this, 0)
-  }
-
-  lastRow(key        )          {
-    return parentRowThen(this, 0, key)
-  }
-
-  lastOrder()                           {
-    return parentOrderThen(this, 0)
-  }
-
-  snapshot()                 {
-    if (this.kept !== null) return new Map(this.kept.rows)                  
-    return this.parents[0].snapshot()
-  }
-
-  currentOrder()                           {
-    if (this.kept !== null) return this.kept.order
-    return this.parents[0].currentOrder()
-  }
-
-  keepsOrderOf(p               )          {
-    return this.parents[0] === p
-  }
-
-  settle()                        {
-    return this.in0                          // pure passthrough
-  }
-
-  dispose()       {
-    super.dispose()
-    if (this.recSub !== null) this.recSub.dispose()
-  }
-}
-
 // ── toValue (v2's .to()) ─────────────────────────────────────────────────────
 //
 // Whole-value projection scalar: every parent batch collapses to
@@ -2766,9 +2672,6 @@ export function reduce   (
 export function distinct   (src             , fn                      )                  {
   return new DistinctNode(src.runtime, src, fn)
 }
-export function tap   (src             , fn                        )             {
-  return new TapNode(src.runtime, src, fn)
-}
 export function toValue   (src             , fn                                         )                 {
   return new ToValueNode(src.runtime, src, fn)
 }
@@ -2812,11 +2715,6 @@ defineOperator({
   name: 'distinct', kind: 'bucket', category: 'holistic', declarative: false,
   create: (src, fn) => distinct(src, fn),
   dedupKey: (fn) => (fn === undefined ? 'distinct' : null),
-})
-defineOperator({
-  name: 'tap', kind: 'effect', category: 'iter', declarative: false,
-  create: (src, fn) => tap(src, fn),
-  dedupKey: () => null,
 })
 defineOperator({
   name: 'to', kind: 'rebuild', category: 'holistic', declarative: false,

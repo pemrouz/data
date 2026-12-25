@@ -47,7 +47,7 @@ test('versionAt: a source gives its column, and a whole-row remove the version i
   w([{ type: HOT.remove, key: ['b'] }], [11])
   assert.deepStrictEqual(take(), [['remove', 'b', 11]])
   // the commit is over: the remove's version is not read after it
-  other.set('x', 2)
+  other.at('x').set(2)
   assert.strictEqual(d[node].versionAt('b'), undefined)
   assert.strictEqual(versionOf(d, 'b'), undefined) // no tombstone in the column, as before
 
@@ -118,14 +118,13 @@ const KEEPS: [string, (s: any, ctl: any) => any][] = [
   ['filter(fn, dep)', (s, ctl) => s.filter((r: R) => r.v >= (ctl[node].get('k') as number), ctl)],
   ['map', (s) => s.map((r: R) => ({ w: r.v * 2 }))],
   ['gt', (s) => s.gt('v', 2)],
-  ['gt(reactive)', (s, ctl) => s.gt('v', ctl.get('t'))],
+  ['gt(reactive)', (s, ctl) => s.gt('v', ctl.at('t'))],
   ['between', (s) => s.between('v', [1, 4])],
   ['az', (s) => s.az('v')],
   ['za(n)', (s) => s.za('v', 3)],
   ['top', (s) => s.top(2)],
   ['limit', (s) => s.limit(3)],
   ['reverse', (s) => s.reverse()],
-  ['tap', (s) => s.tap(() => {})],
   ['values', (s) => s.values()],
   ['keys', (s) => s.keys()],
   ['filter.map', (s) => s.filter((r: R) => r.g !== 'z').map((r: R) => r.v)],
@@ -215,8 +214,8 @@ test('versionAt: through every view that keeps its source\'s keys, a union, an i
         continue
       }
       if (rand.chance(0.08)) {
-        ctl.set('t', rand.int(5))
-        ctl.set('k', rand.int(5))
+        ctl.at('t').set(rand.int(5))
+        ctl.at('k').set(rand.int(5))
         continue
       }
       rt.batch(() => {
@@ -266,7 +265,7 @@ test('versionAt: a row a union takes out carries the version of the operand whos
   lane(O2)([{ type: HOT.update, key: ['k'], value: { g: 'y', v: 3 } }], [7])
   const u = O1.filter((r: any) => r.g !== 'x').union(O2.gt('v', 1))
   const calls: any[] = []
-  u.sink((_v: unknown, c: any) => calls.push(c))
+  u.connect((_v: unknown, c: any) => calls.push(c))
   lane(O2)([{ type: HOT.remove, key: ['k'] }], [8]) // the remove names 8
   lane(O2)([{ type: HOT.update, key: ['k'], value: { g: 'y', v: 3 } }], [9])
   lane(O2)([{ type: HOT.update, key: ['k', 'v'], value: 0 }], [10]) // leaves O2's view, stays in O2
@@ -283,7 +282,7 @@ test('versionAt: a row a mirror\'s move takes out carries the version of the vie
   lane(B)([{ type: HOT.update, key: ['a'], value: { v: -1 } }, { type: HOT.update, key: ['s'], value: { v: 2 } }], [99, 98])
   const m: any = A.filter(() => true).mirror()
   const mc: any[] = []
-  m.sink((_v: unknown, c: any) => mc.push(c))
+  m.connect((_v: unknown, c: any) => mc.push(c))
   m.set(B.filter((r: any) => r.v > 0)) // B holds a outside that view, at 99
   assert.deepStrictEqual(diffs(mc.slice(1)).map((d) => d.sort()), [[['remove', 'a', 5], ['update', 's', 98]]])
   const C: any = $({} as Record<string, any>) // C holds no a at all
@@ -305,7 +304,7 @@ test('versionAt: none from a disposed union, intersect or except, whose rows are
     assert.ok(h[node].versionAt(h[node].snapshot().keys().next().value) !== undefined, `${name} gives versions while live`)
     h.dispose()
     const calls: any[] = []
-    h.sink((_v: unknown, c: any) => calls.push(c))
+    h.connect((_v: unknown, c: any) => calls.push(c))
     assert.ok(calls[0].diff.length > 0)
     assert.deepStrictEqual(calls[0].diff.map((e: any) => e.version), calls[0].diff.map(() => undefined), `${name}, disposed: no version`)
   }
@@ -315,7 +314,7 @@ test('versionAt: none from group or distinct, even where their keys are keys of 
   const d: any = $({} as Record<string, any>)
   lane(d)([{ type: HOT.update, key: ['a'], value: { g: 'b' } }, { type: HOT.update, key: ['b'], value: { g: 'a' } }], [1, 2])
   const calls: any[] = []
-  for (const v of [d.group((r: any) => r.g), d.distinct((r: any) => r.g)]) v.sink((_v: unknown, c: any) => calls.push(c))
+  for (const v of [d.group((r: any) => r.g), d.distinct((r: any) => r.g)]) v.connect((_v: unknown, c: any) => calls.push(c))
   lane(d)([{ type: HOT.update, key: ['c'], value: { g: 'c' } }], [3]) // a bucket c, and a source row c
   const seen = calls.flatMap((c) => c.diff.map((e: any) => [e.key, e.version]))
   assert.deepStrictEqual(seen.map((x: any) => x[0]).sort(), ['a', 'a', 'b', 'b', 'c', 'c'])

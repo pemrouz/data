@@ -4,16 +4,16 @@
      volume = buys.sum('qty'). The DOM card's cell is render(host, text(trades.t3.qty))
      — the engine's own text node — watched by a MutationObserver (text / added /
      removed per commit, read with takeRecords() right after the write).
-     "run it ▸" issues trades.t3.qty.update(v) with v alternating 500 ↔ 380 (a
+     "run it ▸" issues trades.t3.qty.set(v) with v alternating 500 ↔ 380 (a
      same-value write is a kernel no-op — no phantom commits — so it must alternate;
      the call issued is printed). The DELTA card prints the RowDelta trades.sink()
      delivered (op / key / path / prev / row) and its batch's seq; the VIEWS card
      reads the views' own sinks: buys via sink() (what filter emitted), largest via
      sink({ wantsOrder: true }) with the order channel replayed onto a local rank
      mirror (a WINDOWED za emits the survivor's orderMove, so t3's rank before → after
-     is derived, not read off a delta's key), volume via connect(anchor, fn) records
-     (sink() throws on scalars by design — prev → next is the previous and the
-     current record's value); the per-node line and the status line's seq · origin ·
+     is derived, not read off a delta's key), volume via connect(fn) on the scalar
+     (sink() throws on scalars by design — prev → next is the value it was handed
+     before and the one it is handed now); the per-node line and the status line's seq · origin ·
      nodes come from runtime().onCommit's CommitInfo (the hook lives only around the
      write, so other sections' commits stay unmeasured). The status ms is ONE
      performance.now() interval around the write call (commit + effects, the DOM
@@ -98,10 +98,10 @@ if (vb) {
       last.largest = { batch: b, before, after: rank.indexOf(KEY) }
     },
   })
-  // the scalar: the v2 record profile — the opening record is the current value,
-  // then one { type: 'update', key: [], value } per scalar delta
+  // the scalar's link: called at once with the current value, then once in
+  // each commit that changes it
   let vol = { prev: undefined, next: undefined }
-  volume.connect({}, (r) => { if (r.type === 'update' && r.key.length === 0) vol = { prev: vol.next, next: r.value } })
+  volume.connect((v) => { vol = { prev: vol.next, next: v } })
 
   /* ---------- the DOM card: the engine's text node, under observation ---------- */
   render(host, text(trades.t3.qty))
@@ -117,7 +117,7 @@ if (vb) {
     const hook = runtime().onCommit((c) => { if (c.nodes.some((n) => n.id === srcId)) last.info = c })
     const t0 = performance.now()
     try {
-      trades.t3.qty.update(v) // one deep-path write → one synchronous commit (settle + effects + the DOM text)
+      trades.t3.qty.set(v) // one deep-path write → one synchronous commit (settle + effects + the DOM text)
     } finally {
       last.ms = performance.now() - t0
       hook.dispose()
@@ -253,6 +253,6 @@ if (vb) {
   btn.addEventListener('click', run)
   vb.addEventListener('varianthide', rest) // hidden mid-sweep: drop the timers, keep the (real) figures
 
-  // probe hook for the scratch checks (read-only handles; the engine itself is window.__engine)
+  // probe hook for the scratch checks (read-only lenses; the engine itself is window.__engine)
   window.__argument = { trades, buys, largest, volume, last, rank: () => rank.slice(), vol: () => vol }
 }

@@ -27,16 +27,16 @@ const rows = () => ({ a: { x: 1, n: { y: 1 }, l: [{ z: 1 }] }, b: { x: 2, n: { y
 
 test('a write freezes nothing; [value] of a source freezes its rows, not its container', () => {
   const d: any = $(rows())
-  d.a.x.update(5)
-  d.set('c', { x: 3, n: { y: 3 }, l: [] })
+  d.a.x.set(5)
+  d.at('c').set({ x: 3, n: { y: 3 }, l: [] })
   const stored = (k: string) => d[node].get(k)
   assert.ok(!Object.isFrozen(stored('a')) && !Object.isFrozen(stored('c')) && !Object.isFrozen(stored('b').n))
   const all = d[value]
   assert.ok(!Object.isFrozen(all), 'the container is the reader\'s own')
   for (const k of ['a', 'b', 'c']) assert.ok(deep(all[k]), `row ${k} is frozen deeply`)
   // writes still work on a frozen row, and the new row is frozen only when read
-  d.a.n.y.update(9)
-  d.a.l.update([{ z: 7 }])
+  d.a.n.y.set(9)
+  d.a.l.set([{ z: 7 }])
   assert.strictEqual(d[node].get('a').n.y, 9)
   assert.ok(!Object.isFrozen(stored('a')))
   assert.ok(deep(d.a[value]))
@@ -46,15 +46,15 @@ test('child reads freeze the row, or the part the path names', () => {
   const d: any = $(rows())
   const n = d.b.n[value]
   assert.ok(Object.isFrozen(n) && !Object.isFrozen(d[node].get('b')), 'the part, not the whole row')
-  assert.ok(deep(d.get('a')[value]))
+  assert.ok(deep(d.at('a')[value]))
   assert.ok(deep(d.first()[value]) && deep(d.last()[value]))
   const arr: any = $([{ x: 1, n: { y: 1 } }, { x: 2, n: { y: 2 } }])
   const got = arr[value]
   assert.ok(Array.isArray(got) && !Object.isFrozen(got) && got.every(deep))
-  assert.ok(deep(arr.get(1)[value]))
+  assert.ok(deep(arr.at(1)[value]))
 })
 
-test('a view freezes what it hands out: [value], a child, rowOf, each, the iterator', () => {
+test('a view freezes what it hands out: [value], a path, rowOf, each, the rows of get()', () => {
   const d: any = $(rows())
   const f = d.filter((r: any) => r.x > 0)
   const v = f[value]
@@ -70,7 +70,7 @@ test('a view freezes what it hands out: [value], a child, rowOf, each, the itera
   d4.filter((r: any) => r.x > 0).each((_k: unknown, r: unknown) => seen.push(r))
   assert.ok(seen.length === 2 && seen.every(deep))
   const d5: any = $(rows())
-  const it = [...d5.az('x')]
+  const it = [...d5.az('x').get()] // a lens is not iterable: its value is
   assert.ok(it.length === 2 && it.every(deep))
 })
 
@@ -84,9 +84,9 @@ test('snapshot() freezes its rows; { freeze: true } its container too; connect(o
   const obj: any = {}
   const h = d2.connect(obj, 'rows')
   assert.ok(deep(obj.rows.a))
-  d2.set('c', { x: 3, n: { y: 3 }, l: [] })
+  d2.at('c').set({ x: 3, n: { y: 3 }, l: [] })
   assert.ok(deep(obj.rows.c))
-  h.dispose()
+  h.disconnect()
 })
 
 test('a scalar is not a row: its value is not frozen; bytes stay as they are; a frozen part is not walked', () => {
@@ -106,7 +106,7 @@ test('a scalar is not a row: its value is not frozen; bytes stay as they are; a 
   assert.ok(!Object.isFrozen(inner), 'a part already frozen is taken as frozen deeply')
 })
 
-test('only plain data is walked: a data handle, a class instance, a Date, a Map, a Set in a row are handed out as they are', () => {
+test('only plain data is walked: a data lens, a class instance, a Date, a Map, a Set in a row are handed out as they are', () => {
   class Svc {
     count = 0
     bump() {
@@ -121,12 +121,12 @@ test('only plain data is walked: a data handle, a class instance, a Date, a Map,
   const bare = Object.assign(Object.create(null), { n: { y: 1 } })
   const row = { h: inner, svc, m, s, dt, bare, l: [{ z: 1 }] }
   const d: any = $({ a: row })
-  const got = d[value] // a handle in a row used to throw here (its ownKeys trap)
+  const got = d[value] // a handle in a row used to throw here (its ownKeys trap); a lens is a function, a leaf
   assert.strictEqual(got.a, row)
   assert.ok(Object.isFrozen(row) && Object.isFrozen(row.l) && Object.isFrozen(row.l[0]))
   assert.ok(Object.isFrozen(bare) && Object.isFrozen(bare.n), 'an object with no prototype is plain data')
   assert.strictEqual(got.a.h, inner)
-  inner.set('q2', { z: 2 }) // the handle is untouched
+  inner.at('q2').set({ z: 2 }) // the lens is untouched
   assert.deepStrictEqual(inner[value].q2, { z: 2 })
   for (const leaf of [svc, m, s, dt]) assert.ok(!Object.isFrozen(leaf), `${leaf.constructor.name} is an opaque leaf`)
   svc.bump()
@@ -137,9 +137,9 @@ test('only plain data is walked: a data handle, a class instance, a Date, a Map,
   // through a sink's commit object too
   const e: any = $({} as Record<string, unknown>)
   const seen: unknown[] = []
-  e.sink((_v: unknown, c: any) => seen.push(...c.diff.map((x: any) => x.row)))
+  e.connect((_v: unknown, c: any) => seen.push(...c.diff.map((x: any) => x.row)))
   const r2 = { h: inner, svc: new Svc() }
-  e.set('k', r2)
+  e.at('k').set(r2)
   assert.strictEqual(seen[0], r2)
   assert.ok(Object.isFrozen(r2) && !Object.isFrozen(r2.svc))
 })
@@ -176,7 +176,7 @@ test('a view over a backed source freezes the rows it makes: [value], a child an
   const all = m[value]
   assert.ok(!Object.isFrozen(all) && deep(all.a) && deep(all.b))
   const m2 = h.map((r: any) => ({ w: r.v, n: { z: r.v } }))
-  assert.ok(deep(m2.get('b')[value]))
+  assert.ok(deep(m2.at('b')[value]))
   const m3 = h.map((r: any) => ({ w: r.v, n: { z: r.v } }))
   assert.ok(Object.isFrozen(m3.a.n[value]))
 })

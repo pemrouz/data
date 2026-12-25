@@ -1,5 +1,5 @@
 {
- "builtAt": "2026-12-25T21:04:22.646Z",
+ "builtAt": "2026-12-25T22:37:35.631Z",
  "entries": [
   "api/index.ts",
   "conformance/harness.ts",
@@ -10,6 +10,7 @@
  ],
  "modules": [
   "api/index.js",
+  "api/lens.js",
   "compat/v2-records.js",
   "conformance/backing-ref.js",
   "conformance/harness.js",
@@ -57,6 +58,7 @@
  ],
  "preload": [
   "api/index.js",
+  "api/lens.js",
   "compat/v2-records.js",
   "contract/build.js",
   "contract/delta.js",

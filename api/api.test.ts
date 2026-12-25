@@ -1,6 +1,8 @@
-// M3 API tests: the non-callable handle — chaining, child sugar, reserved
-// names, methods-only writes, connect arities, deterministic dedup, and the
-// traps that v2's callable/thenable proxy carried (killed here by design).
+// M3 API tests, on the lens since data 5's switch (D2, B6): chaining,
+// property steps, names that are keys until they are called, writes as
+// verbs at a path, connect arities, deterministic dedup (one view, a new
+// lens each call), and the traps that v2's callable/thenable proxy carried
+// (killed here by design).
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -12,6 +14,7 @@ import type { Teller } from '../seam/backing.ts'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { scope, runInScope, onCleanup } from '../kernel/scope.ts'
+import { into, heard } from '../conformance/model/records.ts'
 
 const same = assert.deepStrictEqual
 const ok = assert.ok
@@ -31,8 +34,8 @@ test('$ + chaining: filter → za window → snapshot, conformant', () => {
   const top = north.za('val', 2)
   // ordered views materialize as ARRAYS in rank order (the v2 sort shape)
   same(top[value], [{ region: 'north', val: 30 }, { region: 'north', val: 10 }])
-  d.get('b').set('region', 'north')
-  d.get('b').get('val').update(99)
+  d.at('b').at('region').set('north')
+  d.at('b').at('val').set(99)
   same(top[value].length, 2)
   same(top[value][0].val, 99) // b entered and ranks first
 })
@@ -41,13 +44,13 @@ test('child sugar: read via properties, write via methods only', () => {
   const d = $(rows())
   same(d.a[value], { region: 'north', val: 10 })
   same(d.a.val[value], 10)
-  d.a.val.update(11)
+  d.a.val.set(11)
   same(d.a.val[value], 11)
-  d.a.set('val', 12)
+  d.a.at('val').set(12)
   same(d.a.val[value], 12)
   assert.throws(() => {
-    d.a.val = 13 // bare assignment is not the write surface
-  }, /bare assignment/)
+    d.a.val = 13 // assignment is not a write
+  }, /assignment \(\.val = v\) is not a write — write with set\(v\) at the path: \.at\("val"\)\.set\(v\)/)
   assert.throws(() => {
     delete d.a // nor delete
   }, /delete is not/)
@@ -57,11 +60,11 @@ test('child sugar: read via properties, write via methods only', () => {
 
 test('nested writes compose; scalar aggregates read via [value]', () => {
   const d = $({ x: { region: 'north', val: 1, nested: { deep: 1 } } } as Record<string, Row>)
-  d.x.nested.deep.update(7)
+  d.x.nested.deep.set(7)
   same(d.x.nested.deep[value], 7)
   const s = d.sum('val')
   same(s[value], 1)
-  d.x.val.update(5)
+  d.x.val.set(5)
   same(s[value], 5)
 })
 
@@ -71,54 +74,53 @@ test('reserved names are operators; get() is the total escape hatch', () => {
   const f = d.filter((r: Row) => r.val > 0)
   same(typeof f.snapshot, 'function')
   // the row named "filter" is reachable via get()
-  same(d.get('filter')[value], { region: 'north', val: 1 })
-  d.get('filter').set('val', 42)
-  same(d.get('filter').val[value], 42)
+  same(d.at('filter')[value], { region: 'north', val: 1 })
+  d.at('filter').at('val').set(42)
+  same(d.at('filter').val[value], 42)
 })
 
 test('NOT thenable: a key named "then" is data; await does not snapshot', async () => {
   const d = $({ then: { region: 'north', val: 1 } } as Record<string, Row>)
-  same(d.get('then')[value], { region: 'north', val: 1 })
+  same(d.at('then')[value], { region: 'north', val: 1 })
   // the handle has no callable .then → await resolves to the handle itself
   const awaited = await Promise.resolve(d)
   same(awaited[node] !== undefined, true)
 })
 
-test('connect arities: array sink (v2 records), (anchor, fn), (obj, prop); bare fn throws', () => {
+test('connect arities: array sink (v2 records), records handed to a function, (obj, prop); (anchor, fn) throws', () => {
   const d = $(rows())
   const recs: any[] = []
   const h = d.connect(recs)
   same(recs[0].type, 'update')
-  d.a.val.update(99)
+  d.a.val.set(99)
   same(recs[1], { type: 'update', key: ['a', 'val'], value: 99 })
-  h.dispose()
-  d.a.val.update(100)
+  h.disconnect()
+  d.a.val.set(100)
   same(recs.length, 2) // disposed — synchronous detach
 
   const seen: any[] = []
-  const anchor = {}
-  d.connect(anchor, (r: any) => seen.push(r))
-  d.b.val.update(50)
+  d.connect(into((r: any) => seen.push(r)))
+  d.b.val.set(50)
   same(seen.length, 2) // initial snapshot record + the update
 
   const mirror: any = {}
   d.sum('val').connect(mirror, 'total')
   same(mirror.total, 100 + 50 + 30) // the post-dispose write still applied — dispose detaches the sink, not the data
 
-  assert.throws(() => d.connect(() => {}), /connect\(fn\) is not a valid sink/)
+  assert.throws(() => d.connect({}, () => {}), /connect\(anchor, fn\) is gone from the lens/)
 })
 
 test('dedup: value-identity args return the SAME view; closures never dedup', () => {
   const d = $(rows())
   const a = d.sum('val')
   const b = d.sum('val')
-  assert.strictEqual(a, b) // deterministic — never a GC coincidence
+  assert.strictEqual(a[node], b[node]) // deterministic — never a GC coincidence (a lens each call, one view)
   const f1 = d.filter((r: Row) => r.val > 0)
   const f2 = d.filter((r: Row) => r.val > 0)
-  assert.notStrictEqual(f1, f2) // opaque closures: independent by design
+  assert.notStrictEqual(f1[node], f2[node]) // opaque closures: independent by design
   const g1 = d.gt('val', 15)
   const g2 = d.gt('val', 15)
-  assert.strictEqual(g1, g2)
+  assert.strictEqual(g1[node], g2[node])
 })
 
 test('dedup: a DISPOSED cached view is evicted, not handed back', () => {
@@ -130,10 +132,10 @@ test('dedup: a DISPOSED cached view is evicted, not handed back', () => {
   same(s1[value], 1)
   s1.dispose()
   const s2 = d.sum('val')
-  assert.notStrictEqual(s2, s1) // fresh view, not the disposed one
-  d.set('b', { name: 'b', val: 2 })
+  assert.notStrictEqual(s2[node], s1[node]) // fresh view, not the disposed one
+  d.at('b').set({ name: 'b', val: 2 })
   same(s2[value], 3) // and it is LIVE
-  assert.strictEqual(d.sum('val'), s2) // the fresh one dedups from here on
+  assert.strictEqual(d.sum('val')[node], s2[node]) // the fresh one dedups from here on
 })
 
 test('mirror repoint at a TALLER view re-heights descendants (no stale double-path settle)', () => {
@@ -154,34 +156,35 @@ test('mirror repoint at a TALLER view re-heights descendants (no stale double-pa
   const x = m.intersect(d) // h2, built BEFORE the repoint
   m.set(u) // u is h2 → mirror h3 → x must be re-heighted past it
   same((x[value] as any).a.v, 1)
-  d.get('a').set('v', 9) // ONE write, two paths into x
+  d.at('a').at('v').set(9) // ONE write, two paths into x
   same((x[value] as any).a.v, 9) // pre-fix: stale 1 until a later re-settling commit
 })
 
 test('array sources: minted keys via sugar, insert/patch, iteration', () => {
   const d = $([10, 20, 30] as unknown as object)
   same(d[value], [10, 20, 30])
-  same(d.get(1)[value], 20)
+  same(d.at(1)[value], 20)
   const k = d.insert(15, 1)
   same(k, 3)
   same(d[value], [10, 15, 20, 30])
-  same([...d], [10, 15, 20, 30]) // finite snapshot iterator
+  same([...d.get()], [10, 15, 20, 30]) // its value is an array
+  assert.throws(() => [...d], /not iterable/) // a lens is an address, not its rows (L2)
   // NATIVE SEMANTICS: patch/sugar/get address KEYS, not positions — key 3 is
   // the row minted by the insert (at position 1). Positional addressing is a
   // lens/compat concern (v2 profile, DOM sink), not the native surface.
   d.patch([[0, 11], [1, 21]])
   same(d[value], [11, 15, 21, 30])
-  same(d.get(3)[value], 15)
+  same(d.at(3)[value], 15)
 })
 
 test('batch(): one commit; effects once; read-your-writes inside', () => {
   const d = $(rows())
   let events = 0
-  d.connect({}, () => events++)
+  d.connect(into(() => events++))
   events = 0 // discard the initial snapshot record
   batch(() => {
-    d.a.val.update(1)
-    d.b.val.update(2)
+    d.a.val.set(1)
+    d.b.val.set(2)
     same(d.a.val[value], 1) // read-your-writes mid-batch
   })
   same(events, 2) // one commit → the record sink saw 2 row records
@@ -191,18 +194,18 @@ test('operator-view children are read-only projections', () => {
   const d = $(rows())
   const north = d.filter((r: Row) => r.region === 'north')
   same(north.a[value], { region: 'north', val: 10 })
-  assert.throws(() => north.a.update({ region: 'x', val: 0 }), /derived projection/)
+  assert.throws(() => north.a.set({ region: 'x', val: 0 }), /derived projection/)
 })
 
 test('crossfilter chain through the API reads naturally', () => {
   const d = $(rows())
   const count = d.between('val', [15, 100]).length()
   same(count[value], 2)
-  d.get('a').set('val', 50)
+  d.at('a').at('val').set(50)
   same(count[value], 3)
 })
 
-test('v2-idiom fail-fasts: flat patch and $(handle) throw with migration hints', () => {
+test('v2-idiom fail-fasts: flat patch and $(lens) throw with migration hints', () => {
   const d = $(rows())
   // v2's flat patch form: strings are iterable, so pre-fix a string element
   // destructured char-wise and could COMMIT a garbage row before any throw.
@@ -210,8 +213,9 @@ test('v2-idiom fail-fasts: flat patch and $(handle) throw with migration hints',
   assert.throws(() => d.patch(['a', { region: 'x', val: 1 } as any] as any), /TUPLE pairs/)
   assert.throws(() => d.patch([['a', { region: 'x', val: 1 }], 'b' as any] as any), /TUPLE pairs/)
   same(d[value], snap) // fail-FAST: nothing partially applied
-  // $(handle) minted a proxy-row source pre-fix (frozen membership, leaking reads).
-  assert.throws(() => $(d), /use handle\.mirror\(\)/)
+  // $(handle) minted a proxy-row source pre-fix (frozen membership, leaking
+  // reads); $(lens) would make an empty one (a lens has no keys of its own)
+  assert.throws(() => $(d), /data: \$\(lens\) would copy through the live lens — use lens\.mirror\(\)/)
 })
 
 test('scalar connect(): aggregates support the v2 change-stream capture forms', () => {
@@ -223,16 +227,15 @@ test('scalar connect(): aggregates support the v2 change-stream capture forms', 
   const recs: any[] = []
   const h = s.connect(recs)
   same(recs, [{ type: 'update', key: [], value: 60 }]) // initial whole-value record
-  d.a.val.update(50)
+  d.a.val.set(50)
   same(recs[1], { type: 'update', key: [], value: 100 })
-  h.dispose()
-  d.b.val.update(0)
+  h.disconnect()
+  d.b.val.set(0)
   same(recs.length, 2) // detached
 
   const seen: any[] = []
-  const anchor = {}
-  d.length().connect(anchor, (r: any) => seen.push(r))
-  d.set('e', { region: 'east', val: 5 })
+  d.length().connect(into((r: any) => seen.push(r)))
+  d.at('e').set({ region: 'east', val: 5 })
   same(seen.map((r) => r.value), [3, 4]) // initial + the insert's delta
 })
 
@@ -240,23 +243,23 @@ test('REVIEW FIX (flip phase 2): nested child reads on an OPERATOR VIEW extend t
   const d = $({ a: { tenor: '5Y', pnl: 10 }, b: { tenor: '5Y', pnl: -3 }, c: { tenor: '1Y', pnl: 7 } })
   const counts = d.length((r: any) => r.tenor)
   // one level: the { value: N } wrapper
-  same(counts.get('5Y')[value], { value: 2 })
+  same(counts.at('5Y')[value], { value: 2 })
   // two levels: the count itself — pre-fix childState dropped the parent
   // segment (path became ['value']) and this SILENTLY read undefined
-  same(counts.get('5Y').get('value')[value], 2)
+  same(counts.at('5Y').at('value')[value], 2)
   // and it tracks: a rebucketing write moves both reads
-  d.get('c').set('tenor', '5Y')
-  same(counts.get('5Y').get('value')[value], 3)
+  d.at('c').at('tenor').set('5Y')
+  same(counts.at('5Y').at('value')[value], 3)
 })
 
 test('nested-field remove (clause 10a/b): d.get(k).get(f).remove() deletes the property; absent targets no-op', () => {
   const d = $({ r: { a: { b: 1, c: 2 }, keep: 9 } } as any)
-  d.get('r').get('a').get('b').remove()
-  same(d.get('r')[value], { a: { c: 2 }, keep: 9 }) // property GONE
-  ok(!Object.hasOwn((d.get('r') as any)[value].a, 'b'))
-  d.get('r').get('a').get('b').remove() // redelivery — idempotent no-op
-  d.get('r').get('ghost').get('x').remove() // absent ancestor — no-op
-  same(d.get('r')[value], { a: { c: 2 }, keep: 9 })
+  d.at('r').at('a').at('b').remove()
+  same(d.at('r')[value], { a: { c: 2 }, keep: 9 }) // property GONE
+  ok(!Object.hasOwn((d.at('r') as any)[value].a, 'b'))
+  d.at('r').at('a').at('b').remove() // redelivery — idempotent no-op
+  d.at('r').at('ghost').at('x').remove() // absent ancestor — no-op
+  same(d.at('r')[value], { a: { c: 2 }, keep: 9 })
 })
 
 // ── W2: origin-capable, clone-free public subscription ───────────────────────
@@ -273,7 +276,7 @@ test('W2 connect opts: clone:false delivers BY REFERENCE; initial:false skips th
   same(cloned.length, 1) // the v2 opening whole-value record
   same(byRef.length, 0) // initial:false — no opening record
 
-  d.set('a', rowIn)
+  d.at('a').set(rowIn)
   same(byRef.length, 1)
   ok(byRef[0].value === rowIn) // IDENTITY — zero clones on the by-ref surface
   ok(cloned[1].value !== rowIn) // v2 parity still clones
@@ -292,7 +295,7 @@ test('W2 connect opts: origin suppresses the subscriber\'s own echoes on the pub
   same(asMine.length, 0) // own echo suppressed — no cell/value matching needed
   same(asOther.length, 1)
 
-  d.set('b', { n: 2 }) // a local user write — not ours, must arrive
+  d.at('b').set({ n: 2 }) // a local user write — not ours, must arrive
   same(asMine.length, 1)
 })
 
@@ -309,7 +312,7 @@ test('W2 sink(): native CommitBatch by reference, optional init, origin, sync di
 
   same(initSnap!.size, 1) // clause 7: snapshot at attach
   const row = { n: 2 }
-  d.set('b', row)
+  d.at('b').set(row)
   same(batches.length, 1)
   ok(batches[0].rows[0].row === row) // the delta's row IS the written reference
 
@@ -317,7 +320,7 @@ test('W2 sink(): native CommitBatch by reference, optional init, origin, sync di
   same(batches.length, 1) // own origin suppressed
 
   h.dispose() // synchronous detach
-  d.set('d', { n: 4 })
+  d.at('d').set({ n: 4 })
   same(batches.length, 1)
 
   assert.throws(() => d.sink({} as any), /sink\(\) takes/)
@@ -333,7 +336,7 @@ test('W11: promote() pre-pays adoption — idempotent, state/emission identical,
   const recs: any[] = []
   d.connect(recs, { initial: false })
   const t0 = performance.now()
-  d.get('k100').remove() // the first structural write — no promote spike left to pay
+  d.at('k100').remove() // the first structural write — no promote spike left to pay
   const dt = performance.now() - t0
   same(recs.length, 1)
   same(recs[0].type, 'remove')
@@ -343,7 +346,7 @@ test('W11: promote() pre-pays adoption — idempotent, state/emission identical,
   // array-born: promote materializes keys + order
   const a = $([{ v: 1 }, { v: 2 }])
   a.promote()
-  a.get('0').remove()
+  a.at('0').remove()
   same((a as any)[value].length, 1)
 })
 
@@ -355,7 +358,7 @@ test('W9: each()/rowCount() — no-copy reads on root views; guarded elsewhere',
   same(d.rowCount(), 2)
   const f = d.filter((r: any) => r.n > 1)
   same(f.rowCount(), 1)
-  assert.throws(() => d.get('a').each(() => {}), /child path/)
+  assert.throws(() => d.at('a').each(() => {}), /each\(\) applies to a view's root lens, not a path below it/)
   assert.throws(() => (d.sum('n') as any).each(() => {}), /collection views/)
 })
 
@@ -370,7 +373,7 @@ test('W9: snapshot({freeze:true}) — deep-frozen safe hand-out; writers unaffec
     safe.a.nested.deep = 999
   }, TypeError) // deep mutation is LOUD, not silent store corruption
   same((d as any)[value].a.nested.deep, 1)
-  d.get('a').get('n').update(2) // path-copy writes mint fresh objects — unaffected
+  d.at('a').at('n').set(2) // path-copy writes mint fresh objects — unaffected
   same((d as any)[value].a.n, 2)
   const plain: any = d.snapshot()
   ok(!Object.isFrozen(plain)) // the default container stays plain
@@ -381,21 +384,21 @@ test('W9: snapshot({freeze:true}) — deep-frozen safe hand-out; writers unaffec
 test('W14: depth-1 connect — partition-scoped records, relative keys, other rows invisible', () => {
   const d = $({ p1: { a: 1, deep: { x: 1 } }, p2: { b: 2 } } as any)
   const recs: any[] = []
-  const h = d.get('p1').connect(recs)
+  const h = d.at('p1').connect(recs)
   same(recs, [{ type: 'update', key: [], value: { a: 1, deep: { x: 1 } } }]) // initial, subtree-rooted
 
-  d.get('p2').get('b').update(3) // a SIBLING partition — invisible
+  d.at('p2').at('b').set(3) // a SIBLING partition — invisible
   same(recs.length, 1)
-  d.get('p1').get('a').update(5) // field edit → relative key ['a']
+  d.at('p1').at('a').set(5) // field edit → relative key ['a']
   same(recs[1], { type: 'update', key: ['a'], value: 5 })
-  d.get('p1').get('deep').get('x').remove() // nested delete → relative remove
+  d.at('p1').at('deep').at('x').remove() // nested delete → relative remove
   same(recs[2], { type: 'remove', key: ['deep', 'x'], value: 1 })
-  d.set('p1', { a: 9 }) // whole-row replace from ABOVE → subtree root update
+  d.at('p1').set({ a: 9 }) // whole-row replace from ABOVE → subtree root update
   same(recs[3], { type: 'update', key: [], value: { a: 9 } })
-  d.get('p1').remove() // row removal → root remove with prev
+  d.at('p1').remove() // row removal → root remove with prev
   same(recs[4], { type: 'remove', key: [], value: { a: 9 } })
-  h.dispose()
-  d.set('p1', { back: 1 })
+  h.disconnect()
+  d.at('p1').set({ back: 1 })
   same(recs.length, 5) // disposed — silent
 })
 
@@ -403,24 +406,24 @@ test('W14: deep-scalar mode — leaf-scoped subscription sees only its leaf; opt
   const d = $({ cfg: { limits: { rate: 10, burst: 5 } } } as any)
   const mine = Symbol('me')
   const leaf: any[] = []
-  d.get('cfg').get('limits').get('rate').connect({}, (r: any) => leaf.push(r), { initial: false, origin: mine })
+  d.at('cfg').at('limits').at('rate').connect(into((r: any) => leaf.push(r)), { initial: false, origin: mine })
 
-  d.get('cfg').get('limits').get('burst').update(6) // sibling leaf — invisible
+  d.at('cfg').at('limits').at('burst').set(6) // sibling leaf — invisible
   same(leaf.length, 0)
-  d.get('cfg').get('limits').get('rate').update(20) // our leaf
+  d.at('cfg').at('limits').at('rate').set(20) // our leaf
   same(leaf[0], { type: 'update', key: [], value: 20 })
-  d.set('cfg', { limits: { rate: 30 } }) // ancestor replace → leaf diff
+  d.at('cfg').set({ limits: { rate: 30 } }) // ancestor replace → leaf diff
   same(leaf[1], { type: 'update', key: [], value: 30 })
-  d.set('cfg', { limits: {} }) // leaf vanished via ancestor → remove
+  d.at('cfg').set({ limits: {} }) // leaf vanished via ancestor → remove
   same(leaf[2], { type: 'remove', key: [], value: 30 })
   d.ingest([{ t: 'update', k: 'cfg', path: ['limits', 'rate'], v: 99 }], { origin: mine })
   same(leaf.length, 3) // own origin suppressed on the scoped subscription too
 
   // connect(obj, prop) mirrors the leaf
   const box: any = {}
-  d.get('cfg').get('limits').get('rate').connect(box, 'rate')
+  d.at('cfg').at('limits').at('rate').connect(box, 'rate')
   same(box.rate, 99)
-  d.get('cfg').get('limits').get('rate').update(100)
+  d.at('cfg').at('limits').at('rate').set(100)
   same(box.rate, 100)
 })
 
@@ -434,32 +437,33 @@ test('data 5: versions through the public entry — lane(handle)(records, versio
   })
   same([versionOf(d, 'a'), versionOf(d, 'z'), versionOf(d, 'b')], [5, 6, undefined])
   // The version is not a field: the handle reads the row exactly as before.
-  same(d.get('a')[value], { region: 'north', val: 11 })
-  ok(d.get('a')[value] === d.get('a')[value])
+  same(d.at('a')[value], { region: 'north', val: 11 })
+  ok(d.at('a')[value] === d.at('a')[value])
   same(d[value].a, { region: 'north', val: 11 })
   // Handle writes name no version: a change clears it, as on the kernel write.
-  d.get('a').set('val', 12)
+  d.at('a').at('val').set(12)
   same(versionOf(d, 'a'), undefined)
 })
 
-test('data 5: versionOf refuses a child handle, naming what to pass (as rowOf refuses one), on a plain and on a backed source', () => {
-  // A child handle's node is its source's: before the fix versionOf(d.get('a'),
-  // 'z') answered for the source's row z, whatever the child's path.
+test('data 5: versionOf refuses a lens at a path, naming what to pass (as rowOf refuses one), on a plain and on a backed source', () => {
+  // A path lens's node is its source's (as a child handle's was): before the
+  // fix versionOf(d.get('a'), 'z') answered for the source's row z, whatever
+  // the child's path.
   const said = (k: string) =>
     (e: Error): boolean =>
       e.message ===
-      `data: versionOf() reads the version of a source's row, not of a child path — pass the source's handle and the row's key (versionOf(d, "${k}"), not versionOf(d.get("${k}"), key))`
+      `data: versionOf() reads the version of a source's row, not of a path below it — pass the source's root lens and the row's key (versionOf(d, "${k}"), not versionOf(d.at("${k}"), key))`
   const d = $(rows())
   lane(d)([{ type: HOT.insert, key: ['z'], value: { region: 'x', val: 1 } }], [6])
   same(versionOf(d, 'z'), 6)
-  assert.throws(() => versionOf(d.get('a'), 'z'), said('a'))
-  assert.throws(() => versionOf(d.get('a').get('region'), 'z'), said('a'))
+  assert.throws(() => versionOf(d.at('a'), 'z'), said('a'))
+  assert.throws(() => versionOf(d.at('a').at('region'), 'z'), said('a'))
   same(versionOf(d[node], 'z'), 6) // a raw SourceNode, as before
   const ref = new RefBacking({ rows: { a: { v: 1 }, z: { v: 2 } } })
   const h = backed(ref)
   ref.take()
   same(typeof versionOf(h, 'z'), 'number')
-  assert.throws(() => versionOf(h.get('a'), 'z'), said('a'))
+  assert.throws(() => versionOf(h.at('a'), 'z'), said('a'))
   // a view is refused as before
   assert.throws(() => versionOf(d.filter(() => true), 'z'), /versionOf\(\) target must be a source/)
 })
@@ -484,7 +488,7 @@ test('data 5: $(value, { runtime, name }) commits only on that runtime; lane() a
   d.sink({ apply: (b: any) => rows.push(...b.rows.map((x: any) => x.key)) })
   const seq = rt.seq
   const seqDefault = runtime().seq
-  d.get('a').set('val', 5)
+  d.at('a').at('val').set(5)
   assert.deepStrictEqual(seen, ['rt'])
   assert.strictEqual(rt.seq, seq + 1)
   assert.strictEqual(runtime().seq, seqDefault)
@@ -501,18 +505,18 @@ test('data 5: $(value, { runtime, name }) commits only on that runtime; lane() a
   // once, on rt; a write to a default-runtime source waits for the batch's
   // end. rt.batch() is d's own: one commit at its end.
   batch(() => {
-    d.get('a').set('val', 6)
+    d.at('a').at('val').set(6)
     assert.deepStrictEqual(seen, ['rt', 'rt', 'rt', 'rt'])
     assert.strictEqual(rt.seq, seq + 4)
-    plain.get('a').set('val', 2)
+    plain.at('a').at('val').set(2)
     assert.strictEqual(runtime().seq, seqDefault) // held to the batch's end
   })
   assert.deepStrictEqual(seen, ['rt', 'rt', 'rt', 'rt', 'default'])
   assert.strictEqual(runtime().seq, seqDefault + 1)
   assert.strictEqual(sum[value], 116)
   rt.batch(() => {
-    d.get('a').set('val', 7)
-    d.get('b').set('val', 11)
+    d.at('a').at('val').set(7)
+    d.at('b').at('val').set(11)
     assert.strictEqual(rt.seq, seq + 4) // held to rt's batch's end
   })
   assert.strictEqual(rt.seq, seq + 5)
@@ -590,11 +594,11 @@ test('a view whose making throws after it is linked leaves nothing behind: no ch
   // a reactive argument on another runtime is refused before anything is made
   const other = $({ t: 1, c: 'n', w: [0, 2] })
   const refused: [string, () => unknown][] = [
-    ['gt', () => d.gt('n', other.get('t'))],
-    ['az', () => d.az('n', other.get('t'))],
-    ['sum', () => d.sum(other.get('c'))],
-    ['max', () => d.max(other.get('c'))],
-    ['between', () => d.between('n', other.get('w'))],
+    ['gt', () => d.gt('n', other.at('t'))],
+    ['az', () => d.az('n', other.at('t'))],
+    ['sum', () => d.sum(other.at('c'))],
+    ['max', () => d.max(other.at('c'))],
+    ['between', () => d.between('n', other.at('w'))],
   ]
   for (const [name, make] of refused) {
     assert.throws(make, /belongs to a different runtime/, name)
@@ -611,7 +615,7 @@ test('a view whose making throws after it is linked leaves nothing behind: no ch
   assert.throws(() => m[node].set(f), /mirror\.set\(\) on a disposed mirror/)
   assert.deepStrictEqual([kids(), f[node].children.length], [1, 0])
   // and the source goes on: a view made now is right
-  d.get('b').update({ n: 2 })
+  d.at('b').set({ n: 2 })
   assert.deepStrictEqual(d.filter((r: any) => r.n > 0)[value], { a: { n: 1 }, b: { n: 2 } })
 })
 
@@ -632,7 +636,7 @@ test('a reactive view whose making throws after its hidden nodes are made leaves
     return x.n - y.n
   }
   for (const name of ['az', 'za'] as const) {
-    assert.throws(() => d[name](cmp, arg.get('k')), (e: unknown) => e === cmpErr, name)
+    assert.throws(() => d[name](cmp, arg.at('k')), (e: unknown) => e === cmpErr, name)
     assert.deepStrictEqual(ops(), ['source', 'source'], `${name}: a node was left`)
     assert.strictEqual(d[node].children.length, 0, `${name}: the source kept a child`)
     assert.strictEqual(arg[node].effects.length, 0, `${name}: the argument kept a subscription`)
@@ -642,7 +646,7 @@ test('a reactive view whose making throws after its hidden nodes are made leaves
   const h = backed(b, { runtime: rt })
   const s = h.sum('price')
   const before = b.listens.length
-  assert.throws(() => h.az(cmp, arg.get('k')), (e: unknown) => e === cmpErr)
+  assert.throws(() => h.az(cmp, arg.at('k')), (e: unknown) => e === cmpErr)
   assert.deepStrictEqual(b.listens.slice(before), [{ on: true, fields: null }, { on: true, fields: ['price'] }])
   assert.strictEqual(h[node].children.length, 1)
   assert.strictEqual(arg[node].effects.length, 0)
@@ -676,8 +680,8 @@ test('data 5: a view over a backed source whose making throws leaves its listeni
   // a reactive argument on another runtime: refused before anything is made, so no call
   const b2 = new RefBacking({ rows: { a: { price: 1 } } })
   const X = backed(b2, { runtime: new Runtime() })
-  assert.throws(() => X.sum($({ c: 'price' }).get('c')), /belongs to a different runtime/)
-  assert.throws(() => X.max($({ c: 'price' }).get('c')), /belongs to a different runtime/)
+  assert.throws(() => X.sum($({ c: 'price' }).at('c')), /belongs to a different runtime/)
+  assert.throws(() => X.max($({ c: 'price' }).at('c')), /belongs to a different runtime/)
   assert.deepStrictEqual(b2.listens, [])
   assert.strictEqual(X[node].children.length, 0)
   // a disposed mirror moved back: refused, no call
@@ -694,14 +698,14 @@ test('data 5: a view over a broken backed source is told nothing more from any p
   const X = backed(b)
   const P = $({ t: 2, col: 'price', w: [0, 2], k: 2 })
   const f = X.filter((r: any) => r.n > P.t[value], P) // a filter's dependency
-  const gt = X.gt('n', P.get('t')) // a reactive threshold
-  const sum = X.sum(P.get('col')) // a reactive column
-  const bw = X.between('n', P.get('w')) // reactive bounds
+  const gt = X.gt('n', P.at('t')) // a reactive threshold
+  const sum = X.sum(P.at('col')) // a reactive column
+  const bw = X.between('n', P.at('w')) // reactive bounds
   const len = X.length()
   const pw = P.filter((_v: unknown, k: string) => k !== 'w' && k !== 'k', len) // a plain view with a dependency over the source
   // views two levels below the source, fed by P
-  const lim = X.az('n').limit(P.get('k')) // a reactive window
-  const agt = X.az('n').gt('n', P.get('t')) // a reactive threshold
+  const lim = X.az('n').limit(P.at('k')) // a reactive window
+  const agt = X.az('n').gt('n', P.at('t')) // a reactive threshold
   const commits: string[] = []
   P.sink({ apply: (bt: any) => commits.push(bt.rows.map((d: any) => d.key).join()) })
   b.take() // listening is on from here
@@ -714,10 +718,10 @@ test('data 5: a view over a broken backed source is told nothing more from any p
   const named = /is broken, since: the shell aborted a take.*the kernel take failed/
   assert.throws(() => X[value], named)
   // each write to the plain source commits, as if the views were not there
-  P.set('t', 0)
-  P.set('col', 'n')
-  P.set('w', [0, 9])
-  P.set('k', 1)
+  P.at('t').set(0)
+  P.at('col').set('n')
+  P.at('w').set([0, 9])
+  P.at('k').set(1)
   assert.deepStrictEqual(commits, ['t', 'col', 'w', 'k'])
   assert.deepStrictEqual(P[value], { t: 0, col: 'n', w: [0, 9], k: 1 })
   // the views keep their last state: what is served from their own state reads as it was
@@ -728,7 +732,7 @@ test('data 5: a view over a broken backed source is told nothing more from any p
   // and what needs the source's rows or keys throws, naming the fault, as before
   for (const v of [f, gt, bw, lim, agt]) assert.throws(() => v[value], named)
   // a plain view whose dependency is over the broken source goes on with its own rows
-  P.set('z', 1)
+  P.at('z').set(1)
   assert.deepStrictEqual(Object.keys(pw[value]), ['t', 'col', 'z'])
   assert.deepStrictEqual(commits, ['t', 'col', 'w', 'k', 'z'])
 })
@@ -794,8 +798,8 @@ const kViews: [string, (h: any, c: any) => any, boolean?][] = [
   ['map', (h) => h.map((r: KRow) => ({ m: r.n * 2 }))],
   ['az', (h) => h.az('n')],
   ['za, a window of 2', (h) => h.za('n', 2)],
-  ['za, a reactive window', (h, c) => h.za('n', c.get('k'))],
-  ['gt, a reactive threshold', (h, c) => h.gt('n', c.get('t'))],
+  ['za, a reactive window', (h, c) => h.za('n', c.at('k'))],
+  ['gt, a reactive threshold', (h, c) => h.gt('n', c.at('t'))],
   ['between', (h) => h.between('n', [2, 10])],
   ['group', (h) => h.group(kOdd)],
   ['length(fn)', (h) => h.length(kOdd), true], // keeps a bucket that empties
@@ -803,7 +807,6 @@ const kViews: [string, (h: any, c: any) => any, boolean?][] = [
   ['keys', (h) => h.keys()],
   ['values', (h) => h.values()],
   ['mirror', (h) => h.mirror()],
-  ['tap', (h) => h.tap(() => {})],
   ['filter, then az over it', (h) => h.filter((r: KRow) => r.n > 2).az('n')],
   ['map, then sum over it', (h) => h.map((r: KRow) => ({ n: r.n * 2 })).sum('n')],
   ['az, then limit(2)', (h) => h.az('n').limit(2), true],
@@ -816,71 +819,71 @@ const kShapes: [string, () => any, (h: any, c: any) => void, (h: any, c: any) =>
     'keyed rows',
     () => $({ a: { n: 1 }, b: { n: 2 }, e: { n: 5 } }),
     (h, c) => {
-      h.get('a').set('n', 10)
-      h.set('c', { n: 3 })
-      h.get('b').remove()
-      c.set('k', 3)
-      c.set('t', 4)
+      h.at('a').at('n').set(10)
+      h.at('c').set({ n: 3 })
+      h.at('b').remove()
+      c.at('k').set(3)
+      c.at('t').set(4)
     },
     (h, c) => {
-      h.set('d', { n: 4 })
-      h.get('a').set('n', 11)
-      h.get('c').remove() // a row the view was made with, gone in the end
-      h.set('b', { n: 7 }) // a row gone when the view was made, back in the end
-      c.set('t', 3)
+      h.at('d').set({ n: 4 })
+      h.at('a').at('n').set(11)
+      h.at('c').remove() // a row the view was made with, gone in the end
+      h.at('b').set({ n: 7 }) // a row gone when the view was made, back in the end
+      c.at('t').set(3)
     },
   ],
   [
     'keyed rows, every write put back after the view is made',
     () => $({ a: { n: 1 }, b: { n: 2 } }),
     (h, c) => {
-      h.get('a').set('n', 10)
-      h.get('b').remove()
-      c.set('t', 9)
+      h.at('a').at('n').set(10)
+      h.at('b').remove()
+      c.at('t').set(9)
     },
     (h, c) => {
-      h.get('a').set('n', 1)
-      h.set('b', { n: 2 })
-      c.set('t', 2)
+      h.at('a').at('n').set(1)
+      h.at('b').set({ n: 2 })
+      c.at('t').set(2)
     },
   ],
   [
     // the source's batch nets to nothing: no batch reaches the view at all
     'keyed rows, one write put back after the view is made',
     () => $({ a: { n: 1 }, b: { n: 2 } }),
-    (h) => h.get('a').set('n', 10),
-    (h) => h.get('a').set('n', 1),
+    (h) => h.at('a').at('n').set(10),
+    (h) => h.at('a').at('n').set(1),
   ],
   [
     'array rows',
     () => $([{ n: 1 }, { n: 2 }, { n: 5 }]),
     (h, c) => {
       h.insert({ n: 3 })
-      h.get(0).set('n', 10)
-      h.get(1).remove()
-      c.set('k', 1)
+      h.at(0).at('n').set(10)
+      h.at(1).remove()
+      c.at('k').set(1)
     },
     (h, c) => {
       h.insert({ n: 4 }, 0)
-      h.get(0).set('n', 11)
-      c.set('k', 3)
+      h.at(0).at('n').set(11)
+      c.at('k').set(3)
     },
   ],
-  ['keyed rows, the view made before any write', () => $({ a: { n: 1 }, b: { n: 2 } }), () => {}, (h) => h.get('a').set('n', 6)],
+  ['keyed rows, the view made before any write', () => $({ a: { n: 1 }, b: { n: 2 } }), () => {}, (h) => h.at('a').at('n').set(6)],
   [
     'keyed rows, each view made over a filter made before the batch',
     () => $({ a: { n: 1 }, b: { n: 2 }, e: { n: 5 }, f: { n: 6 } }),
     (h) => {
-      h.get('a').set('n', 10)
-      h.set('c', { n: 3 })
-      h.get('b').remove()
-      h.get('f').set('n', 7) // out of the filter
+      h.at('a').at('n').set(10)
+      h.at('c').set({ n: 3 })
+      h.at('b').remove()
+      h.at('f').at('n').set(7) // out of the filter
     },
     (h) => {
-      h.set('d', { n: 4 })
-      h.get('a').set('n', 11)
-      h.get('c').remove()
-      h.get('f').set('n', 8) // back in
+      h.at('d').set({ n: 4 })
+      h.at('a').at('n').set(11)
+      h.at('c').remove()
+      h.at('f').at('n').set(8) // back in
     },
     (h) => h.filter((r: KRow) => r.n !== 7),
   ],
@@ -920,7 +923,7 @@ test('a view made inside an open batch applies that batch once: its first state 
           }
         }
         check('')
-        for (const x of [h, h2]) Array.isArray(x[value]) ? x.insert({ n: 8 }) : x.set('z', { n: 8 })
+        for (const x of [h, h2]) Array.isArray(x[value]) ? x.insert({ n: 8 }) : x.at('z').set({ n: 8 })
         check(', a commit later')
       } catch (e: any) {
         bad.push(`${shape}, ${name}: ${(e.errors?.[0] ?? e).message}`)
@@ -959,12 +962,12 @@ test('a view made in a batch over a parent disposed later in that batch: the com
       let x: any
       try {
         rt.batch(() => {
-          s.get('d').set('n', 2) // a write above: x keeps a birth
+          s.at('d').at('n').set(2) // a write above: x keeps a birth
           if (!before) p = make(s)
           x = p.filter((r: KRow) => r.n % 3 === 0) // reads r.n
           p.dispose()
-          s.get('a').remove() // a row of p's parent goes
-          s.get('b').set('n', 12)
+          s.at('a').remove() // a row of p's parent goes
+          s.at('b').at('n').set(12)
         })
       } catch (e: any) {
         bad.push(`${name} (made ${before ? 'before' : 'in'} the batch): ${(e.errors?.[0] ?? e).message}`)
@@ -1008,12 +1011,12 @@ test('a view made in a batch below a mirror whose target is disposed later in th
         let V: any
         let check: () => void = () => {}
         rt.batch(() => {
-          if (write) S.set('c', { id: 'c', n: 3 }) // a write above: the view keeps a birth
+          if (write) S.at('c').set({ id: 'c', n: 3 }) // a write above: the view keeps a birth
           if (inBatch) {
             V = make(M, below)
             check = conform(V[node])
           }
-          if (!write) S.set('c', { id: 'c', n: 3 })
+          if (!write) S.at('c').set({ id: 'c', n: 3 })
           P.dispose()
         })
         if (!inBatch) {
@@ -1033,10 +1036,10 @@ test('a view made in a batch below a mirror whose target is disposed later in th
       }
       try {
         step('after the batch', () => {})
-        step('after a write', (x) => x.S.set('d', { id: 'd', n: 4 }))
+        step('after a write', (x) => x.S.at('d').set({ id: 'd', n: 4 }))
         step('after the mirror moves', (x) => x.M.set(x.S.filter((r: any) => r.n >= 2)))
-        step('after a write', (x) => x.S.set('e', { id: 'e', n: 5 }))
-        step('after a remove', (x) => x.S.get('c').remove())
+        step('after a write', (x) => x.S.at('e').set({ id: 'e', n: 5 }))
+        step('after a remove', (x) => x.S.at('c').remove())
       } catch (e: any) {
         fails.push(`${name}${write ? '' : ' (the write after the making)'}: ${(e.errors?.[0] ?? e).message.split('\n')[0]}`)
       }
@@ -1051,7 +1054,7 @@ test('a view made in a batch below a mirror whose target is disposed later in th
     const make = () => S.filter((r: any) => r.n > D[value].t.v, D)
     let F: any
     rt.batch(() => {
-      C.set('t', { v: 0 }) // a write above: the filter keeps a birth, all its rows pass
+      C.at('t').set({ v: 0 }) // a write above: the filter keeps a birth, all its rows pass
       if (inBatch) F = make()
       D.dispose()
     })
@@ -1062,8 +1065,8 @@ test('a view made in a batch below a mirror whose target is disposed later in th
   const twin = dep(false)
   same(Object.keys(born.F[value]), Object.keys(twin.F[value]), 'a filter whose dependency is disposed later in the batch')
   same(Object.keys(born.F[value]), ['c'])
-  born.S.set('d', { n: 4 })
-  twin.S.set('d', { n: 4 })
+  born.S.at('d').set({ n: 4 })
+  twin.S.at('d').set({ n: 4 })
   same(Object.keys(born.F[value]), Object.keys(twin.F[value]))
   same(fails, [])
 })
@@ -1111,15 +1114,15 @@ test('a view made in a batch over a parent whose own parent is disposed later in
         let x: any
         try {
           rt.batch(() => {
-            s.get('d').set('n', 2) // a write above: x keeps a birth
+            s.at('d').at('n').set(2) // a write above: x keeps a birth
             if (!before) {
               a = makeA(s)
               p = makeP(a, s)
             }
             x = p.filter((r: KRow) => r.n % 3 === 0) // reads r.n
             a.dispose()
-            s.get('a').remove() // a row of a's parent goes
-            s.get('b').set('n', 12)
+            s.at('a').remove() // a row of a's parent goes
+            s.at('b').at('n').set(12)
           })
         } catch (e: any) {
           bad.push(`${name}: ${(e.errors?.[0] ?? e).message}`)
@@ -1151,15 +1154,14 @@ test('a view made inside an open batch over a reactive view made before it, afte
     ['keys', (g) => g.keys()],
     ['values', (g) => g.values()],
     ['mirror', (g) => g.mirror()],
-    ['tap', (g) => g.tap(() => {})],
     ['to', (g) => g.to((o: object) => Object.keys(o).length)],
   ]
   const parents: [string, (s: any, c: any) => any, (c: any) => void][] = [
-    ['gt, a reactive threshold', (s, c) => s.gt('n', c.get('t')), (c) => c.set('t', 3)],
-    ['za, a reactive window', (s, c) => s.za('n', c.get('k')), (c) => c.set('k', 1)],
-    ['top over a map, a reactive window', (s, c) => s.map((r: KRow) => r.n).top(c.get('k')), (c) => c.set('k', 1)],
+    ['gt, a reactive threshold', (s, c) => s.gt('n', c.at('t')), (c) => c.at('t').set(3)],
+    ['za, a reactive window', (s, c) => s.za('n', c.at('k')), (c) => c.at('k').set(1)],
+    ['top over a map, a reactive window', (s, c) => s.map((r: KRow) => r.n).top(c.at('k')), (c) => c.at('k').set(1)],
     // the argument a view, not a source: the walk goes on up from it
-    ['za, a window that is a view of the argument\'s source', (s, c) => s.za('n', c.length()), (c) => c.set('x', 1)],
+    ['za, a window that is a view of the argument\'s source', (s, c) => s.za('n', c.length()), (c) => c.at('x').set(1)],
   ]
   const bad: string[] = []
   for (const [pn, parent, change] of parents)
@@ -1185,10 +1187,10 @@ test('a view made inside an open batch over a reactive view made before it, afte
           }
         }
         check('')
-        s.set('e', { n: 9 })
+        s.at('e').set({ n: 9 })
         change(c)
-        c.set('t', 6)
-        c.set('k', 2)
+        c.at('t').set(6)
+        c.at('k').set(2)
         check(', commits later')
       } catch (e: any) {
         bad.push(`${pn} > ${kn}: ${(e.errors?.[0] ?? e).message}`)
@@ -1232,10 +1234,10 @@ test('a view made in a batch queued by an effect, over a reactive view whose par
         })
       },
     })
-    const g = s.gt('n', c.get('t'))
+    const g = s.gt('n', c.at('t'))
     try {
       armed = true
-      c.set('t', 3)
+      c.at('t').set(3)
       assert.ok(v !== undefined)
       try {
         assert.deepStrictEqual(plain(v), plain(kid(g)))
@@ -1263,12 +1265,12 @@ test('a view made inside a batch over a map is given no update for a row whose c
   const recs: any[] = []
   let f: any
   batch(() => {
-    s.get('k0').set('n', -1) // before the making: in the first state
+    s.at('k0').at('n').set(-1) // before the making: in the first state
     f = m.filter((r: KRow) => r.n >= 0)
     conform(f[node])
     f[node].connect({ wantsOrder: true, origin: null, apply: (b: any) => given.push(...b.rows) })
-    m.tap((r: any) => recs.push(r))
-    s.get('k1').set('n', 7) // after it: the commit gives this alone
+    heard(m, (r: any) => recs.push(r))
+    s.at('k1').at('n').set(7) // after it: the commit gives this alone
   })
   assert.deepStrictEqual(given, [{ op: 'update', key: 'k1', row: { n: 70 }, prev: { n: 10 }, path: [] }])
   assert.deepStrictEqual(recs.slice(1), [{ type: 'update', key: ['k1'], value: { n: 70 } }])
@@ -1277,9 +1279,9 @@ test('a view made inside a batch over a map is given no update for a row whose c
   // no other row comes
   recs.length = 0
   batch(() => {
-    s.get('k2').set('n', 5)
-    m.filter((r: KRow) => r.n >= 0).tap((r: any) => recs.push(r))
-    s.get('k2').set('n', 2)
+    s.at('k2').at('n').set(5)
+    heard(m.filter((r: KRow) => r.n >= 0), (r: any) => recs.push(r))
+    s.at('k2').at('n').set(2)
   })
   assert.deepStrictEqual(recs.slice(1), [{ type: 'update', key: ['k2'], value: { n: 20 } }])
 })
@@ -1310,11 +1312,11 @@ test('a view made inside a batch over a map whose rows hold arrays, bytes, neste
     const m = s.map(make)
     const given: string[] = []
     rt.batch(() => {
-      s.get('k0').set('n', 100) // before the making: in the first state
+      s.at('k0').at('n').set(100) // before the making: in the first state
       const f = m.filter(() => true)
       conform(f[node])
       f[node].connect({ wantsOrder: true, origin: null, apply: (b: any) => given.push(...b.rows.map((d: any) => `${d.op} ${d.key}`)) })
-      s.get('k1').set('n', 50) // after it: the commit gives this alone
+      s.at('k1').at('n').set(50) // after it: the commit gives this alone
     })
     if (given.join() !== 'update k1') bad.push(`${name}: [${given.join(', ')}]`)
   }
@@ -1328,14 +1330,14 @@ test('a view made inside a batch takes a whole-row write that only puts the keys
   const recs: string[] = []
   let v: any
   batch(() => {
-    s.get('z').set('n', 1) // a write above: the views made next keep a birth
+    s.at('z').at('n').set(1) // a write above: the views made next keep a birth
     v = s.filter(() => true)
     conform(v[node])
-    s.filter(() => true).tap((r: any) => recs.push(`${r.type} ${r.key}`))
-    s.set('k', { b: 2, a: 1 })
+    heard(s.filter(() => true), (r: any) => recs.push(`${r.type} ${r.key}`))
+    s.at('k').set({ b: 2, a: 1 })
   })
   assert.strictEqual(v[node].snapshot().get('k'), s[node].snapshot().get('k'))
-  assert.deepStrictEqual(Object.keys(v.get('k')[value]), ['b', 'a'])
+  assert.deepStrictEqual(Object.keys(v.at('k')[value]), ['b', 'a'])
   assert.deepStrictEqual(recs.slice(1), ['update k'])
 })
 
@@ -1377,7 +1379,7 @@ test('data 5: a view made between two notices of a take, over rows that hold arr
   b.set('k2', { v: 2, a: [2, [2, 'y']], b: new Uint8Array([2, 253]) })
   b.take()
   assert.deepStrictEqual(given, ['update'])
-  assert.deepStrictEqual(f.get('k2')[value].a, [2, [2, 'y']])
+  assert.deepStrictEqual(f.at('k2')[value].a, [2, [2, 'y']])
 })
 
 // A scalar parent whose value is made again at each read (a to() that
@@ -1390,7 +1392,7 @@ test('a view made inside a batch with a dependency whose value is an object made
   let calls = 0
   let v: any
   batch(() => {
-    s.get('a').set('n', 5) // a write above: the view made next keeps a birth
+    s.at('a').at('n').set(5) // a write above: the view made next keeps a birth
     v = s.filter((r: KRow) => {
       calls++
       return r.n > 0
@@ -1432,9 +1434,9 @@ test('a view made inside a batch over rows that hold a cycle or nest 5,000 deep:
     let v: any
     try {
       rt.batch(() => {
-        s.get('z').set('n', 1) // a write above: the view made next keeps a birth
+        s.at('z').at('n').set(1) // a write above: the view made next keeps a birth
         v = make(s).filter(() => true)
-        s.get('k').set('n', 2) // and one after its making
+        s.at('k').at('n').set(2) // and one after its making
       })
     } catch (e: any) {
       bad.push(`${name}: ${(e.errors?.[0] ?? e).message}`)
@@ -1452,9 +1454,9 @@ test('a view made inside a batch over rows that hold a cycle or nest 5,000 deep:
   s.filter(() => true).sink({ apply() { told++ } })
   const recs: any[] = []
   rt.batch(() => {
-    s.get('z').set('n', 1)
-    s.filter(() => true).tap((r: any) => recs.push(r.key))
-    s.set('k', cyclic(1))
+    s.at('z').at('n').set(1)
+    heard(s.filter(() => true), (r: any) => recs.push(r.key))
+    s.at('k').set(cyclic(1))
   })
   assert.strictEqual(told, 1)
   assert.deepStrictEqual(recs.slice(1), [['k']]) // counted as changed: an update
@@ -1501,10 +1503,10 @@ test('a view made inside a batch over a row the compare cannot read (a getter th
     const recs: string[] = []
     try {
       rt.batch(() => {
-        s.get('z').set('n', 1) // a write above: the view made next keeps a birth
+        s.at('z').at('n').set(1) // a write above: the view made next keeps a birth
         v = s.filter(() => true)
         v[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => recs.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
-        s.set('k', make()) // written whole
+        s.at('k').set(make()) // written whole
       })
     } catch (e: any) {
       bad.push(`${name}: ${(e.errors?.[0] ?? e).message}`)
@@ -1540,7 +1542,7 @@ test('a view made inside a batch over rows that reach one object by a million pa
   s.filter(() => true).sink({ apply() { told++ } })
   let v: any
   rt.batch(() => {
-    s.get('k').set('n', 2) // a write above: the view made next keeps a birth
+    s.at('k').at('n').set(2) // a write above: the view made next keeps a birth
     v = m.filter(() => true)
   })
   assert.strictEqual(told, 1)
@@ -1574,10 +1576,10 @@ test('a view made inside a batch over a map whose rows are DAGs 14 levels deep i
   const recs: string[] = []
   let v: any
   rt.batch(() => {
-    s.get('z').set('n', 1) // a write to one row: the view made next keeps a birth
+    s.at('z').at('n').set(1) // a write to one row: the view made next keeps a birth
     v = m.filter(() => true)
     v[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => recs.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
-    s.get('y').set('n', 5) // and one after its making
+    s.at('y').at('n').set(5) // and one after its making
     reads = 0
   })
   assert.strictEqual(told, 1)
@@ -1612,7 +1614,7 @@ test('a view made inside a batch over rows whose cycle the compare meets after 1
     const m = s.map((r: KRow, key: string) => (key === 'z' ? { n: r.n } : make()))
     const recs: string[] = []
     rt.batch(() => {
-      s.get('z').set('n', 1) // a write above: the view made next keeps a birth
+      s.at('z').at('n').set(1) // a write above: the view made next keeps a birth
       const v = m.filter(() => true)
       v[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => recs.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
     })
@@ -1641,16 +1643,16 @@ test('a view made inside a batch takes a whole-row write that changes only a sym
     const recs: string[] = []
     let v: any
     rt.batch(() => {
-      s.get('z').set('n', 1) // a write above: the views made next keep a birth
+      s.at('z').at('n').set(1) // a write above: the views made next keep a birth
       v = s.filter(() => true)
       conform(v[node])
-      s.filter(() => true).tap((r: any) => recs.push(`${r.type} ${r.key}`))
-      s.set('k', after())
+      heard(s.filter(() => true), (r: any) => recs.push(`${r.type} ${r.key}`))
+      s.at('k').set(after())
     })
     const want = s[node].snapshot().get('k')
     const got = v[node].snapshot().get('k')
     if (got !== want) bad.push(`${name}: the view holds ${String(read(got))}, the source ${String(read(want))}`)
-    if (recs.slice(1).join() !== 'update k') bad.push(`${name}: a tap made in the batch was told [${recs.slice(1).join(', ')}]`)
+    if (recs.slice(1).join() !== 'update k') bad.push(`${name}: a view heard from its making in the batch was told [${recs.slice(1).join(', ')}]`)
   }
   assert.deepStrictEqual(bad, [])
 })
@@ -1682,7 +1684,7 @@ test('data 5: a view made between two notices of a take is given no update for a
       atMaking = { pass: b.calls.pass, read: b.calls.read }
       f = X.filter((r: any) => r.v >= 0)
       f[node].connect({ wantsOrder: true, origin: null, apply: (bt: any) => given.push(...bt.rows) })
-      X.tap((r: any) => recs.push(r))
+      heard(X, (r: any) => recs.push(r))
     },
   }
   const before = { pass: b.calls.pass, read: b.calls.read }
@@ -1693,10 +1695,10 @@ test('data 5: a view made between two notices of a take is given no update for a
   assert.deepStrictEqual(given, [])
   assert.deepStrictEqual(recs.slice(1), [])
   assert.strictEqual(f.rowCount(), 99)
-  assert.deepStrictEqual(f.get('k1')[value], { v: 50 })
+  assert.deepStrictEqual(f.at('k1')[value], { v: 50 })
   // Counted: the take reads the backing by passes only. Each of the two
   // views reads the whole source once at its making (the filter's first
-  // state, the tap's); their births share one pass at the making (no write
+  // state, the values view's records); their births share one pass at the making (no write
   // came between) and one at the commit. No read by key.
   assert.deepStrictEqual(
     { pass: b.calls.pass - before.pass, read: b.calls.read - before.read },
@@ -1724,10 +1726,10 @@ test('views made inside a batch over one parent, with no write between their mak
   const second: any[] = []
   let atMaking = -1
   batch(() => {
-    s.get('k0').set('n', -1)
+    s.at('k0').at('n').set(-1)
     snaps = 0
     for (let i = 0; i < 10; i++) first.push(s.filter((r: KRow) => r.n > i))
-    s.get('k1').set('n', 50) // a write between: the next views take another copy
+    s.at('k1').at('n').set(50) // a write between: the next views take another copy
     for (let i = 0; i < 5; i++) second.push(s.filter((r: KRow) => r.n > i))
     atMaking = snaps
     const births = (vs: any[]) => new Set(vs.map((v) => v[node].birth[0]))
@@ -1798,8 +1800,8 @@ test('after a batch queued by an effect and a queued write that changes nothing,
   })
   const none = { sharedBirths: 0, sharedNow: 0, born: 0, births: 0 }
   const shapes: [string, (s: any) => void][] = [
-    ['a write of the value already there', (s) => s.get('k1').set('n', 1)],
-    ['a remove of a key that is not there', (s) => s.get('nope').remove()],
+    ['a write of the value already there', (s) => s.at('k1').at('n').set(1)],
+    ['a remove of a key that is not there', (s) => s.at('nope').remove()],
   ]
   for (const [name, noop] of shapes) {
     const rt = new Runtime()
@@ -1814,11 +1816,11 @@ test('after a batch queued by an effect and a queued write that changes nothing,
         noop(s) // queued behind the batch
       },
     })
-    c.set('t', 1)
+    c.at('t').set(1)
     assert.strictEqual(vs.length, 2, name)
     assert.deepStrictEqual(held(rt, vs), none, name)
     // and a later commit gives them nothing more
-    s.get('k20').set('n', 100)
+    s.at('k20').at('n').set(100)
     assert.strictEqual(vs[0].rowCount(), 39, name)
     assert.strictEqual(vs[1][value], 1225 - 20 + 100, name)
   }
@@ -1845,13 +1847,13 @@ test('a view made inside a batch whose function throws at the batch\'s commit is
   assert.throws(
     () =>
       rt.batch(() => {
-        s.set('z', { w: { v: 3 } }) // a write above: the views made next keep a birth
+        s.at('z').set({ w: { v: 3 } }) // a write above: the views made next keep a birth
         f = s.filter(pred)
         o = s.az((a: any, b: any) => a.w.v - b.w.v)
         conform(f[node])
         conform(o[node])
-        s.set('q', { w: null }) // the function throws on q at the commit
-        s.set('y', { w: { v: 0 } })
+        s.at('q').set({ w: null }) // the function throws on q at the commit
+        s.at('y').set({ w: { v: 0 } })
       }),
     (e: any) =>
       e instanceof AggregateError &&
@@ -1866,9 +1868,9 @@ test('a view made inside a batch whose function throws at the batch\'s commit is
   // saying no where this one throws: the same rows, and the same batches
   const rt2 = new Runtime()
   const s2 = $(rows, { runtime: rt2 })
-  s2.set('z', { w: { v: 3 } })
-  s2.set('q', { w: null })
-  s2.set('y', { w: { v: 0 } })
+  s2.at('z').set({ w: { v: 3 } })
+  s2.at('q').set({ w: null })
+  s2.at('y').set({ w: { v: 0 } })
   const f2 = s2.filter(safe)
   assert.deepStrictEqual(f[value], f2[value])
   const a: string[] = []
@@ -1876,8 +1878,8 @@ test('a view made inside a batch whose function throws at the batch\'s commit is
   f.sink({ apply: (x: any) => void a.push(...x.rows.map((d: any) => `${d.op} ${d.key}`)) })
   f2.sink({ apply: (x: any) => void b.push(...x.rows.map((d: any) => `${d.op} ${d.key}`)) })
   for (const t of [s, s2]) {
-    t.set('q', { w: { v: 5 } }) // the left-out row is asked again, and comes in
-    t.set('x', { w: { v: 7 } })
+    t.at('q').set({ w: { v: 5 } }) // the left-out row is asked again, and comes in
+    t.at('x').set({ w: { v: 7 } })
   }
   assert.deepStrictEqual(a, ['add q', 'add x'])
   assert.deepStrictEqual(a, b)
@@ -1905,15 +1907,15 @@ test('a flush that ends at the cascade cap leaves no birth: the views made in it
         i++
         v?.dispose() // only the last batch's views stay
         f?.dispose()
-        s.set('k' + i, { n: i }) // a write above: the views made next keep a birth
+        s.at('k' + i).set({ n: i }) // a write above: the views made next keep a birth
         f = s.filter(() => true)
         conform(f[node])
         v = f.sum('n')
-        c.set('z', i) // and so on, past the cap
+        c.at('z').set(i) // and so on, past the cap
       })
     },
   })
-  assert.throws(() => c.set('z', -1), /re-entrant write cascade exceeded/)
+  assert.throws(() => c.at('z').set(-1), /re-entrant write cascade exceeded/)
   stop = true
   assert.strictEqual(i, 500) // the 501st batch was queued, and dropped
   assert.strictEqual(c.z[value], 500)
@@ -1929,8 +1931,8 @@ test('a flush that ends at the cascade cap leaves no birth: the views made in it
   const told2: string[] = []
   f[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => told.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
   f2[node].connect({ wantsOrder: false, origin: null, apply: (b: any) => told2.push(...b.rows.map((d: any) => `${d.op} ${String(d.key)}`)) })
-  s.get('b').set('n', 101) // conform() throws here on an illegal batch
-  s2.get('b').set('n', 101)
+  s.at('b').at('n').set(101) // conform() throws here on an illegal batch
+  s2.at('b').at('n').set(101)
   assert.deepStrictEqual(told, ['update b']) // k500 is in f's first state already
   assert.deepStrictEqual(told, told2)
   assert.strictEqual(v[value], 101 + (500 * 501) / 2) // 125,351
@@ -1958,7 +1960,7 @@ test('the cascade cap drops what its dropped writes left: no birth waits for the
         if (stop) return
         if (first) {
           first = false
-          for (let j = 0; j < pad; j++) d.set('p', j + 1)
+          for (let j = 0; j < pad; j++) d.at('p').set(j + 1)
         }
         i++
         rt.batch(() => {
@@ -1966,11 +1968,11 @@ test('the cascade cap drops what its dropped writes left: no birth waits for the
           f = s.filter(() => true) // made while s has a write in the queue
           conform(f[node])
         })
-        s.set('k' + i, { n: i })
-        c.set('z', i)
+        s.at('k' + i).set({ n: i })
+        c.at('z').set(i)
       },
     })
-    assert.throws(() => c.set('z', -1), /re-entrant write cascade exceeded/, `pad ${pad}`)
+    assert.throws(() => c.at('z').set(-1), /re-entrant write cascade exceeded/, `pad ${pad}`)
     stop = true
     assert.strictEqual(f[node].birth, null, `pad ${pad}: a view kept a birth for a write the cap dropped`)
     assert.strictEqual(s[node].queued, 0, `pad ${pad}: s counts a write the cap dropped`)
@@ -1984,8 +1986,8 @@ test('the cascade cap drops what its dropped writes left: no birth waits for the
     const s2 = $(s[value], { runtime: new Runtime() })
     const f2 = s2.filter(() => true)
     assert.deepStrictEqual(f[value], f2[value], `pad ${pad}`)
-    s.set('x', { n: -1 })
-    s2.set('x', { n: -1 })
+    s.at('x').set({ n: -1 })
+    s2.at('x').set({ n: -1 })
     assert.deepStrictEqual([f[value], g[value]], [f2[value], f2[value]], `pad ${pad}`)
   }
 })
@@ -2017,13 +2019,13 @@ test('the cascade cap keeps the errors its flush collected before it: a view sto
       i++
       if (i === 1) {
         bad = true
-        s.set('a', { n: 9 }) // queued: the sort is stopped, the filter leaves a out
+        s.at('a').set({ n: 9 }) // queued: the sort is stopped, the filter leaves a out
       }
-      c.set('z', i) // and so on, past the cap
+      c.at('z').set(i) // and so on, past the cap
     },
   })
   assert.throws(
-    () => c.set('z', -1),
+    () => c.at('z').set(-1),
     (e: any) => {
       // thrown alone, never inside an AggregateError: fero's main tells a
       // cut write loop by exactly this shape and this message's start
@@ -2047,9 +2049,9 @@ test('the cascade cap keeps the errors its flush collected before it: a view sto
   // with no error before it, the cap's error is thrown alone, as before
   let j = 0
   const c2 = $({ z: 0 }, { runtime: rt })
-  c2.sink({ apply: () => void (j < 2000 && c2.set('z', ++j)) })
+  c2.sink({ apply: () => void (j < 2000 && c2.at('z').set(++j)) })
   assert.throws(
-    () => c2.set('z', -1),
+    () => c2.at('z').set(-1),
     (e: any) => !(e instanceof AggregateError) && /^data: re-entrant write cascade exceeded 1000 commits/.test(e.message) && e.cause === undefined,
   )
   assert.strictEqual(c2.z[value], 500) // it counts each commit and each queued write run
@@ -2085,7 +2087,7 @@ test('the cascade cap runs the attaches a write-free queued batch asked for just
         lastRan = false
         if (first) {
           first = false
-          for (let j = 0; j < pad; j++) d.set('p', j + 1)
+          for (let j = 0; j < pad; j++) d.at('p').set(j + 1)
         }
         rt.batch(() => {
           const n = ++asked
@@ -2093,18 +2095,18 @@ test('the cascade cap runs the attaches a write-free queued batch asked for just
           s.sink({
             init() {
               inits++
-              s.set('w' + n, { n }) // queued: the cascade's
+              s.at('w' + n).set({ n }) // queued: the cascade's
               throw new Error('init ' + n)
             },
             apply() {},
           })
           s.sink({ init: () => void inits++, apply: () => void applies++ }) // attached
         })
-        c.set('z', asked)
+        c.at('z').set(asked)
       },
     })
     assert.throws(
-      () => c.set('z', -1),
+      () => c.at('z').set(-1),
       (e: any) => {
         assert.ok(!(e instanceof AggregateError), `pad ${pad}: thrown alone`)
         assert.match(e.message, /^data: re-entrant write cascade exceeded 1000 commits/)
@@ -2120,10 +2122,10 @@ test('the cascade cap runs the attaches a write-free queued batch asked for just
     // with the cascade: a later write starts clean, and every sink is told it once
     const rows = Object.keys(s[value]).length
     applies = 0
-    d.set('p', -1)
+    d.at('p').set(-1)
     assert.strictEqual(inits, 2 * asked)
     assert.strictEqual(Object.keys(s[value]).length, rows, `pad ${pad}: a dropped write ran later`)
-    s.set('x', { n: -1 })
+    s.at('x').set({ n: -1 })
     assert.strictEqual(applies, asked, `pad ${pad}`)
   }
   assert.strictEqual(hit, 1, 'one pad puts such a batch last before the cap')
@@ -2147,7 +2149,7 @@ test('a write-free batch runs its deferred attaches each isolated: a sink whose 
     (e: any) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0] === initErr && e.message === 'data: 1 attach(es) failed when the batch closed',
   )
   assert.deepStrictEqual(inits, [[['a', 1]]]) // the second attached, at the batch's close
-  s.set('a', 2)
+  s.at('a').set(2)
   assert.strictEqual(applied, 1)
 })
 
@@ -2186,7 +2188,7 @@ test('batch(fn): when fn throws and closing the batch throws too, both come in o
     assert.throws(
       () =>
         rt.batch(() => {
-          s.set('a', 2)
+          s.at('a').set(2)
           throw own
         }),
       (e: any) =>
@@ -2206,11 +2208,11 @@ test('batch(fn): when fn throws and closing the batch throws too, both come in o
     const c = $({ z: 0 }, { runtime: rt })
     const own = new Error('fn threw')
     let loop = true
-    c.sink({ apply: () => void (loop && c.set('z', c.z[value] + 1)) })
+    c.sink({ apply: () => void (loop && c.at('z').set(c.z[value] + 1)) })
     assert.throws(
       () =>
         rt.batch(() => {
-          c.set('z', 1)
+          c.at('z').set(1)
           throw own
         }),
       (e: any) =>
@@ -2230,7 +2232,7 @@ test('batch(fn): when fn throws and closing the batch throws too, both come in o
     assert.throws(
       () =>
         rt.batch(() => {
-          s.set('a', 2)
+          s.at('a').set(2)
           throw own
         }),
       (e: unknown) => e === own,
@@ -2239,7 +2241,7 @@ test('batch(fn): when fn throws and closing the batch throws too, both come in o
     const sinkErr = new Error('the sink threw')
     s.sink({ apply: () => { throw sinkErr } })
     assert.throws(
-      () => rt.batch(() => s.set('a', 3)),
+      () => rt.batch(() => s.at('a').set(3)),
       (e: any) => e instanceof AggregateError && e.errors.length === 1 && e.errors[0] === sinkErr && e.message !== both,
     )
   }
@@ -2260,12 +2262,12 @@ test('a write queued by an attach that runs at the end of a flush runs in that f
   C.sink({
     apply() {
       rt.batch(() => {
-        S.sink({ init() { T.set('x', 1) }, apply() {} })
-        S.sink({ init() { rt.batch(() => { S.get('a').set('n', 10); V = S.filter((r) => r.n > 5) }) }, apply() {} })
+        S.sink({ init() { T.at('x').set(1) }, apply() {} })
+        S.sink({ init() { rt.batch(() => { S.at('a').at('n').set(10); V = S.filter((r) => r.n > 5) }) }, apply() {} })
       })
     },
   })
-  C.set('t', 1)
+  C.at('t').set(1)
   assert.strictEqual(T.x[value], 1) // written before the flush returned
   assert.deepStrictEqual(seen, ['update x']) // and committed, its sink told
   assert.strictEqual((rt as any).queue.length, 0)
@@ -2284,7 +2286,7 @@ test('a queued write that throws does not strand the queue: the writes after it 
   const d = $({ a: { val: 100 }, b: { val: 500 }, c: { val: 900 } } as Record<string, { val: number }>, { runtime: rt })
   const C = $({ w: [0, 1000] as number[] }, { runtime: rt })
   const T = $({ t: { x: 1 } } as Record<string, { x: number }>, { runtime: rt })
-  const B = d.between('val', C.get('w'))
+  const B = d.between('val', C.at('w'))
   const got: string[] = []
   B.sink({ apply: (b: any) => got.push(b.rows.map((r: any) => r.op + ' ' + r.key).join()) })
   const order: string[] = []
@@ -2294,13 +2296,13 @@ test('a queued write that throws does not strand the queue: the writes after it 
     apply() {
       step++
       if (step !== 1) return
-      T.get('missing').set('x', 2) // queued; refuses when it runs
-      C.set('w', [0, 1000]) // queued after it
-      T.get('t').set('x', 3) // and one more
+      T.at('missing').at('x').set(2) // queued; refuses when it runs
+      C.at('w').set([0, 1000]) // queued after it
+      T.at('t').at('x').set(3) // and one more
     },
   })
   assert.throws(
-    () => C.set('w', [0, 200]),
+    () => C.at('w').set([0, 200]),
     (e: any) => !(e instanceof AggregateError) && /^data: deep write at \[missing\.x\]/.test(e.message),
   )
   assert.deepStrictEqual(C.w[value], [0, 1000]) // the write after the throw ran
@@ -2323,14 +2325,14 @@ test('a queued write that throws keeps the errors of the flush with its own, in 
     apply() {
       step++
       if (step !== 1) return
-      T.get('missing').set('x', 2)
-      rt.batch(() => { T.get('t').set('x', 5); throw new Error('the queued batch threw') })
-      S.set('n', 2)
+      T.at('missing').at('x').set(2)
+      rt.batch(() => { T.at('t').at('x').set(5); throw new Error('the queued batch threw') })
+      S.at('n').set(2)
     },
   })
   S.sink({ apply() { if (step === 1) throw fxErr } })
   assert.throws(
-    () => S.set('n', 1),
+    () => S.at('n').set(1),
     (e: any) =>
       e instanceof AggregateError &&
       e.errors.length === 3 &&
@@ -2466,23 +2468,23 @@ test('data 5: rowOf(d, k) is the row d.get(k)[value] gives, by reference; a miss
   const r = rows()
   const d = $(r)
   for (const k of ['a', 'b', 'c']) {
-    assert.strictEqual(rowOf(d, k), d.get(k)[value])
+    assert.strictEqual(rowOf(d, k), d.at(k)[value])
     assert.strictEqual(rowOf(d, k), r[k]) // the row itself, never a copy
     assert.strictEqual(rowOf(d[node], k), r[k])
     assert.strictEqual(rowOf(handleFor(d[node]), k), r[k])
   }
   assert.strictEqual(rowOf(d, 'nope'), undefined)
-  assert.strictEqual(rowOf(d, 'nope'), d.get('nope')[value])
+  assert.strictEqual(rowOf(d, 'nope'), d.at('nope')[value])
   // a key named as a builtin or an operator is a row like any other
   const odd = $({ get: { n: 1 }, filter: { n: 2 }, then: { n: 3 } } as Record<string, { n: number }>)
   same([rowOf(odd, 'get'), rowOf(odd, 'filter'), rowOf(odd, 'then')], [{ n: 1 }, { n: 2 }, { n: 3 }])
   // after a write, the row the write made
-  d.get('a').set('val', 11)
-  assert.strictEqual(rowOf(d, 'a'), d.get('a')[value])
+  d.at('a').at('val').set(11)
+  assert.strictEqual(rowOf(d, 'a'), d.at('a')[value])
   same(rowOf(d, 'a'), { region: 'north', val: 11 })
 })
 
-test('data 5: ten thousand rowOf reads of distinct keys make no handle and leave the child cache empty; get(k) makes and keeps one a key', () => {
+test('data 5: ten thousand rowOf reads of distinct keys make no lens and keep nothing; at(k) makes a lens a read and keeps none', () => {
   const init: Record<string, { n: number }> = {}
   for (let i = 0; i < 10_000; i++) init['k' + i] = { n: i }
   const d = $(init)
@@ -2495,31 +2497,31 @@ test('data 5: ten thousand rowOf reads of distinct keys make no handle and leave
   same(byRowOf, { handles: 0, mapSets: 0 }) // no handle made, nothing cached
   assert.strictEqual(runtime().graph().length, nodes) // no node made
   same(d[node].children, []) // nothing subscribed
-  // the instrument bites: get(k) makes a handle a key and keeps it
-  const byGet = counted(() => {
-    for (let i = 0; i < 10; i++) void d.get('k' + i)[value]
+  // the instrument bites: d.at(k) makes two lenses a read (the step named
+  // at, and the lens the call gives), and keeps none (the handle it replaced
+  // made one a key and kept it in its child cache)
+  const byAt = counted(() => {
+    for (let i = 0; i < 10; i++) void d.at('k' + i)[value]
   })
-  same(byGet, { handles: 10, mapSets: 10 })
-  // and keeps it: the same handle the next time, made by nothing new
-  const h0 = d.get('k0')
-  same(counted(() => assert.strictEqual(d.get('k0'), h0)), { handles: 0, mapSets: 0 })
+  same(byAt, { handles: 20, mapSets: 0 })
+  assert.notStrictEqual(d.at('k0'), d.at('k0')) // a new lens each time
 })
 
 test('data 5: rowOf gives undefined for a removed row once it is removed, and the row a batch wrote while the batch is open', () => {
   const d = $(rows())
   const north = d.filter((r: Row) => r.region === 'north')
-  d.get('a').remove()
+  d.at('a').remove()
   assert.strictEqual(rowOf(d, 'a'), undefined)
   assert.strictEqual(rowOf(north, 'a'), undefined)
   const row = { region: 'north', val: 5 }
   batch(() => {
-    d.set('z', row)
-    d.get('c').remove()
-    d.get('b').set('region', 'north')
+    d.at('z').set(row)
+    d.at('c').remove()
+    d.at('b').at('region').set('north')
     // a source reads its writes; a view gives what get(k)[value] gives in a batch
     assert.strictEqual(rowOf(d, 'z'), row)
     assert.strictEqual(rowOf(d, 'c'), undefined)
-    for (const k of ['z', 'c', 'b', 'a']) assert.strictEqual(rowOf(north, k), north.get(k)[value], k)
+    for (const k of ['z', 'c', 'b', 'a']) assert.strictEqual(rowOf(north, k), north.at(k)[value], k)
     assert.strictEqual(rowOf(north, 'z'), row)
     assert.strictEqual(rowOf(north, 'c'), undefined)
     same(rowOf(north, 'b'), { region: 'north', val: 20 })
@@ -2532,21 +2534,21 @@ test('data 5: rowOf takes keys as get() does: minted int keys as numbers or thei
   const r = [{ v: 1 }, { v: 2 }, { v: 3 }]
   const arr = $(r)
   for (const k of [0, 1, 2, '0', '1', '2', 3, '3', -1, '-1', 1.5, '1.5', '', '01', 'x', NaN, 2 ** 32 + 1])
-    assert.strictEqual(rowOf(arr, k as any), arr.get(k as any)[value], `array-born, key ${String(k)} (${typeof k})`)
+    assert.strictEqual(rowOf(arr, k as any), arr.at(String(k))[value], `array-born, key ${String(k)} (${typeof k})`)
   assert.strictEqual(rowOf(arr, 1), r[1])
   assert.strictEqual(rowOf(arr, '2'), r[2])
   assert.strictEqual(rowOf(arr, '01'), r[1]) // digits, as get() reads them
   const k = arr.insert({ v: 4 }) // a minted key
   assert.strictEqual(typeof k, 'number')
   same([rowOf(arr, k), rowOf(arr, String(k))], [{ v: 4 }, { v: 4 }])
-  arr.get(0).remove() // the order is real now; keys stay
+  arr.at(0).remove() // the order is real now; keys stay
   assert.strictEqual(rowOf(arr, 0), undefined)
   assert.strictEqual(rowOf(arr, 1), r[1])
   // an object-born source: its keys are text, and a number reads as its text
   const obj = $({ '7': { v: 7 }, a: { v: 0 } } as Record<string, { v: number }>)
   const k2 = obj.insert({ v: 8 }) // text, on an object-born source
   for (const key of [7, '7', k2, Number(k2), 'a', 8, 'nope'])
-    assert.strictEqual(rowOf(obj, key as any), obj.get(key as any)[value], `object-born, key ${String(key)} (${typeof key})`)
+    assert.strictEqual(rowOf(obj, key as any), obj.at(String(key))[value], `object-born, key ${String(key)} (${typeof key})`)
   same(rowOf(obj, 7), { v: 7 })
   // an array-born source's order stays virtual: a read makes nothing real
   const fresh = $([{ v: 1 }, { v: 2 }])
@@ -2555,10 +2557,11 @@ test('data 5: rowOf takes keys as get() does: minted int keys as numbers or thei
   assert.strictEqual(fresh[node].order, null)
 })
 
-test('data 5: rowOf with a Symbol or a BigInt key (keys the types refuse, but JavaScript can pass) answers as get(k)[value] does, on an array-born source too, never with a bare TypeError', () => {
+test('data 5: rowOf with a Symbol or a BigInt key (keys the types refuse, but JavaScript can pass) answers as at(String(k)).get() does, on an array-born source too, never with a bare TypeError', () => {
   // The whole-number check of an array-born source's key ran `>>> 0` on the
   // key first, which throws on a Symbol or a BigInt ("Cannot convert a
-  // Symbol value to a number"), where get() gives undefined or the row.
+  // Symbol value to a number"), where the handle's get(k) gave undefined or
+  // the row (it read the key's text, as rowOf does; at() refuses such a key).
   const r = [{ v: 0 }, { v: 1 }, { v: 2 }]
   const arr = $(r)
   const obj = $({ '1': { v: 'one' }, a: { v: 'a' } } as Record<string, { v: unknown }>)
@@ -2567,8 +2570,8 @@ test('data 5: rowOf with a Symbol or a BigInt key (keys the types refuse, but Ja
   for (const [name, h] of [['array-born', arr], ['object-born', obj], ['a filter over array-born', f]] as const)
     for (const k of keys) {
       const label = `${name}, key ${typeof k === 'bigint' ? `${k}n` : String(k)}`
-      assert.strictEqual(rowOf(h, k as any), h.get(k as any)[value], label)
-      assert.strictEqual(rowOf(h[node], k as any), h.get(k as any)[value], `${label} (raw node)`)
+      assert.strictEqual(rowOf(h, k as any), h.at(String(k))[value], label)
+      assert.strictEqual(rowOf(h[node], k as any), h.at(String(k))[value], `${label} (raw node)`)
     }
   assert.strictEqual(rowOf(arr, 1n as any), r[1])
   assert.strictEqual(rowOf(arr, Symbol('s') as any), undefined)
@@ -2586,7 +2589,7 @@ test('data 5: rowOf reads a raw array-born node as a source, turns a view\'s num
   const arr = $([{ v: 0 }, { v: 1 }, { v: 2 }])
   for (const k of ['', ' 1', '1e0', '0x1', '-0', '1 ', '+1']) {
     assert.strictEqual(rowOf(arr[node], k), undefined, `raw array-born node, key ${JSON.stringify(k)}`)
-    assert.strictEqual(rowOf(arr[node], k), arr.get(k)[value], `as get() reads it, key ${JSON.stringify(k)}`)
+    assert.strictEqual(rowOf(arr[node], k), arr.at(k)[value], `as get() reads it, key ${JSON.stringify(k)}`)
   }
   for (const k of [1, '1', '01']) same(rowOf(arr[node], k), { v: 1 })
   // A view's key is made text before it is read: a number reads a row keyed
@@ -2594,26 +2597,26 @@ test('data 5: rowOf reads a raw array-born node as a source, turns a view\'s num
   const obj = $({ '7': { v: 7 }, a: { v: 1 } } as Record<string, { v: number }>)
   const ov = obj.filter((r: { v: number }) => r.v > 0)
   same(rowOf(ov, 7), { v: 7 })
-  assert.strictEqual(rowOf(ov, 7), ov.get(7)[value])
-  assert.strictEqual(rowOf(ov, 7), obj.get('7')[value]) // the row itself
+  assert.strictEqual(rowOf(ov, 7), ov.at(7)[value])
+  assert.strictEqual(rowOf(ov, 7), obj.at('7')[value]) // the row itself
   const b = new RefBacking({ rows: { '1': { v: 1 }, a: { v: 2 } } })
   const bk = backed(b, { runtime: new Runtime() })
   b.take()
   const bv = bk.filter((r: any) => r.v > 0)
   same(rowOf(bv, 1), { v: 1 })
-  assert.strictEqual(rowOf(bv, 1), bv.get(1)[value])
+  assert.strictEqual(rowOf(bv, 1), bv.at(1)[value])
   same(rowOf(bk, 1), { v: 1 })
   // An array-born source probes a number as its key only when it is a whole
   // number: any other is its text, as get() reads it, and set() can store
   // such text keys.
   const arr2 = $([{ v: 0 }, { v: 1 }])
-  arr2.set('-1', { v: -1 })
-  arr2.set('1.5', { v: 1.5 })
-  arr2.set('NaN', { v: 'nan' })
-  arr2.set('4294967296', { v: 'big' })
+  arr2.at('-1').set({ v: -1 })
+  arr2.at('1.5').set({ v: 1.5 })
+  arr2.at('NaN').set({ v: 'nan' })
+  arr2.at('4294967296').set({ v: 'big' })
   for (const [k, want] of [[-1, { v: -1 }], [1.5, { v: 1.5 }], [NaN, { v: 'nan' }], [2 ** 32, { v: 'big' }]] as const) {
     same(rowOf(arr2, k), want)
-    assert.strictEqual(rowOf(arr2, k), arr2.get(k)[value], `array-born, key ${String(k)}`)
+    assert.strictEqual(rowOf(arr2, k), arr2.at(String(k))[value], `array-born, key ${String(k)}`)
   }
 })
 
@@ -2623,10 +2626,10 @@ test('data 5: rowOf over a filter view, and over every collection view, gives wh
   const obj = $({ a: { v: 1, g: 'x' }, b: { v: 2, g: 'y' }, c: { v: 3, g: 'x' } } as Record<string, V>)
   const f = arr.filter((r: V) => r.v > 1)
   // a filter view: by reference, its keys as numbers or text
-  assert.strictEqual(rowOf(f, 1), arr.get(1)[value])
-  assert.strictEqual(rowOf(f, '1'), arr.get(1)[value])
+  assert.strictEqual(rowOf(f, 1), arr.at(1)[value])
+  assert.strictEqual(rowOf(f, '1'), arr.at(1)[value])
   assert.strictEqual(rowOf(f, 0), undefined) // filtered out
-  assert.strictEqual(rowOf(f[node], 2), arr.get(2)[value]) // a raw view node
+  assert.strictEqual(rowOf(f[node], 2), arr.at(2)[value]) // a raw view node
   const views = (s: any): [string, any][] => [
     ['filter', s.filter((r: V) => r.v > 1)],
     ['map', s.map((r: V) => ({ w: r.v * 2 }))],
@@ -2645,7 +2648,6 @@ test('data 5: rowOf over a filter view, and over every collection view, gives wh
     ['distinct', s.distinct((r: V) => r.g)],
     ['keys', s.keys()],
     ['values', s.values()],
-    ['tap', s.tap(() => {})],
     ['mirror', s.filter((r: V) => r.v > 1).mirror()],
   ]
   const check = (where: string, list: [string, any][]): void => {
@@ -2653,10 +2655,10 @@ test('data 5: rowOf over a filter view, and over every collection view, gives wh
       const keys: unknown[] = [...h[node].snapshot().keys()]
       for (const k of [...keys, ...keys.map(String), 'nope', 99, '', 'x', 'y']) {
         const got = rowOf(h, k as any)
-        const want = h.get(k as any)[value]
-        // by reference, where get(k)[value] gives one row; inside a batch a
+        const want = h.at(k as any)[value]
+        // by reference, where at(k).get() gives one row; inside a batch a
         // map or a bucket view makes its rows again at each read
-        if (want === h.get(k as any)[value]) assert.strictEqual(got, want, `${where}: ${name}, key ${String(k)} (${typeof k})`)
+        if (want === h.at(k as any)[value]) assert.strictEqual(got, want, `${where}: ${name}, key ${String(k)} (${typeof k})`)
         else assert.deepStrictEqual(got, want, `${where}: ${name}, key ${String(k)} (${typeof k})`)
       }
     }
@@ -2666,11 +2668,11 @@ test('data 5: rowOf over a filter view, and over every collection view, gives wh
     check(`${label}, outside a batch`, list)
     batch(() => {
       if (s === arr) {
-        arr.get(0).set('v', 5)
+        arr.at(0).at('v').set(5)
         arr.insert({ v: 2, g: 'z' })
       } else {
-        obj.get('a').set('v', 5)
-        obj.set('d', { v: 2, g: 'z' })
+        obj.at('a').at('v').set(5)
+        obj.at('d').set({ v: 2, g: 'z' })
       }
       check(`${label}, inside a batch after a write`, list)
     })
@@ -2678,14 +2680,14 @@ test('data 5: rowOf over a filter view, and over every collection view, gives wh
   }
 })
 
-test('data 5: rowOf reads a view with no per-key read of its own (distinct, keys, values, tap) from one snapshot a read, as get(k)[value] does, and a view with its own (a filter) from none', () => {
+test('data 5: rowOf reads a view with no per-key read of its own (distinct, keys, values) from one snapshot a read, as at(k).get() does, and a view with its own (a filter) from none', () => {
   // Their rowAt and hasRow are DataNode's, which copy a snapshot a call:
   // read through them, a key of an array-born source (a number, made text,
   // missed as text) took three copies a read, rowAt, hasRow and rowAt again.
   const arr = $([{ v: 1, g: 'x' }, { v: 2, g: 'y' }, { v: 3, g: 'x' }])
   const obj = $({ a: { v: 1, g: 'x' }, b: { v: 2, g: 'y' } })
   for (const [label, s, k] of [['array-born', arr, 1], ['object-born', obj, 'b']] as const) {
-    for (const [name, h] of [['distinct', s.distinct()], ['keys', s.keys()], ['values', s.values()], ['tap', s.tap(() => {})], ['filter', s.filter(() => true)]] as const) {
+    for (const [name, h] of [['distinct', s.distinct()], ['keys', s.keys()], ['values', s.values()], ['filter', s.filter(() => true)]] as const) {
       const n = h[node] as any
       const snapshot = n.snapshot
       let copies = 0
@@ -2698,7 +2700,7 @@ test('data 5: rowOf reads a view with no per-key read of its own (distinct, keys
         const got = rowOf(h, key as any)
         const mine = copies
         copies = 0
-        assert.strictEqual(got, h.get(key as any)[value], `${label} ${name}, key ${String(key)}`)
+        assert.strictEqual(got, h.at(key as any)[value], `${label} ${name}, key ${String(key)}`)
         assert.strictEqual(mine, name === 'filter' ? 0 : copies, `${label} ${name}, key ${String(key)}: rowOf copies as many snapshots as get(k)[value]`)
         if (name !== 'filter') assert.strictEqual(mine, 1, `${label} ${name}, key ${String(key)}: one snapshot`)
       }
@@ -2717,7 +2719,7 @@ test('data 5: rowOf over a backed source and a view of it: text keys, a new froz
   same(b.calls, { ...before, find: before.find + 1 })
   const two = rowOf(bk, 'a') as any
   same(one, { v: 1, list: [1, { y: 2 }] })
-  same(one, bk.get('a')[value])
+  same(one, bk.at('a')[value])
   assert.notStrictEqual(one, two) // a new value each read
   ok(deeplyFrozen(one))
   same(rowOf(bk[node], 'b'), { v: 2 }) // the raw node
@@ -2733,13 +2735,13 @@ test('data 5: rowOf over a backed source and a view of it: text keys, a new froz
   const rb = rowOf(f, 'b')
   same(b.calls, { ...before, numOf: before.numOf + 1 })
   same(rb, { v: 2 })
-  assert.strictEqual(rb, f.get('b')[value])
+  assert.strictEqual(rb, f.at('b')[value])
   ok(deeplyFrozen(rb))
   assert.strictEqual(rowOf(f, 'a'), undefined) // filtered out
   // never a row number: the number data holds for 'b' does not read 'b'
   const num = bk[node].numOfText('b')
   assert.strictEqual(typeof num, 'number')
-  assert.strictEqual(rowOf(f, num), f.get(num)[value])
+  assert.strictEqual(rowOf(f, num), f.at(num)[value])
   if (num !== 2) assert.strictEqual(rowOf(f, num), undefined) // ('2' is no key here)
   assert.strictEqual(JSON.stringify(b.listens), listens, 'rowOf changes no listening')
   // a take moves them both
@@ -2774,7 +2776,7 @@ test('data 5: rowOf over a broken backed source, or a view of it, throws naming 
   same(rowOf(f, 'a'), { v: 1 })
   gone.dispose()
   assert.throws(() => rowOf(gone, 'c'), /a read of a view over a backed source that was disposed \(the view itself\)/)
-  assert.throws(() => gone.get('c')[value], /a read of a view over a backed source that was disposed \(the view itself\)/)
+  assert.throws(() => gone.at('c')[value], /a read of a view over a backed source that was disposed \(the view itself\)/)
   ;(teller as unknown as Teller).begin(new Uint8Array(4))
   ;(teller as unknown as Teller).abort('the kernel take failed')
   const calls = JSON.stringify(b.calls)
@@ -2782,24 +2784,24 @@ test('data 5: rowOf over a broken backed source, or a view of it, throws naming 
   assert.throws(() => rowOf(bk, 'a'), named, 'the source')
   assert.throws(() => rowOf(bk[node], 'a'), named, 'the raw source')
   assert.throws(() => rowOf(f, 'a'), named, 'a view made before the fault')
-  assert.throws(() => f.get('a')[value], named) // as get(k)[value] does
+  assert.throws(() => f.at('a')[value], named) // as get(k)[value] does
   assert.strictEqual(JSON.stringify(b.calls), calls, 'no read asked the backing')
 })
 
-test('data 5: rowOf refuses a target that is not a view, a scalar, and a child path, naming what to pass', () => {
+test('data 5: rowOf refuses a target that is not a view, a scalar, and a lens at a path, naming what to pass', () => {
   const d = $(rows())
   for (const t of [{}, null, undefined, 42, 'a', [], () => {}, Symbol('s')])
-    assert.throws(() => rowOf(t as any, 'a'), /data: rowOf\(\) target must be a view — pass the api handle of a \$\(\) or backed\(\) source or of any collection view, or a raw node/)
-  assert.throws(() => rowOf({}, 'a'), /\(got an object that is not a handle\)/)
+    assert.throws(() => rowOf(t as any, 'a'), /data: rowOf\(\) target must be a view — pass the root lens of a \$\(\) or backed\(\) source or of any collection view, or a raw node/)
+  assert.throws(() => rowOf({}, 'a'), /\(got an object that is not a node\)/)
   assert.throws(() => rowOf(null as any, 'a'), /\(got null\)/)
   assert.throws(() => rowOf(d.sum('val'), 'a'), /data: rowOf\(\) reads a row of a collection view — a scalar view has no rows/)
   assert.throws(() => rowOf(d.sum('val')[node], 'a'), /a scalar view has no rows/)
-  assert.throws(() => rowOf(d.get('a'), 'val'), /data: rowOf\(\) reads a row of a view, not of a child path/)
-  assert.throws(() => rowOf(d.a, 'val'), /not of a child path/)
+  assert.throws(() => rowOf(d.at('a'), 'val'), /data: rowOf\(\) reads a row of a view, not of a path below it — pass the view's root lens/)
+  assert.throws(() => rowOf(d.a, 'val'), /not of a path below it/)
 })
 
 // data 4's own: a mirror whose order is another mirror's (a mirror of it,
-// or of a tap of it) kept an empty order once the inner mirror moved from
+// or of a view of it) kept an empty order once the inner mirror moved from
 // an ordered view to an unordered one, and so read [] (and hid every row
 // added later); moved the other way between two views with no rows, it
 // stayed unordered. After any move it reads what a mirror made now over
@@ -2826,11 +2828,11 @@ test('mirror.set() from an effect after a write queued there moves the mirror in
     const check = conform(M[node])
     T.sink({
       apply: () => {
-        S.get('b').set('n', 3) // queued first
+        S.at('b').at('n').set(3) // queued first
         M.set(Y) // queued after it
       },
     })
-    T.set('go', 1)
+    T.at('go').set(1)
     check()
     same(M[value], { b: { n: 3 } })
   }
@@ -2842,13 +2844,13 @@ test('mirror.set() from an effect after a write queued there moves the mirror in
     const seen: unknown[] = []
     T.sink({
       apply: () => {
-        S.get('b').set('n', 3)
-        seen.push(S.get('b')[value]) // the value before the queued write
+        S.at('b').at('n').set(3)
+        seen.push(S.at('b')[value]) // the value before the queued write
         M.set(Y)
         seen.push(M[value], M[node].current() === X[node]) // the rows it had: it has not moved yet
       },
     })
-    T.set('go', 1)
+    T.at('go').set(1)
     same(seen, [{ n: 2 }, { a: { n: 1 } }, true])
     same(told, ['remove:a,add:b'])
     same(M[value], { b: { n: 3 } })
@@ -2863,11 +2865,11 @@ test('mirror.set() from an effect after a write queued there moves the mirror in
     T.sink({
       apply: () => {
         M.set(Y)
-        S.get('a').set('n', 0)
+        S.at('a').at('n').set(0)
         M.set(X)
       },
     })
-    T.set('go', 1)
+    T.at('go').set(1)
     check()
     same(M[node].current() === X[node], true)
     same(M[value], { a: { n: 0 } })
@@ -2879,22 +2881,22 @@ test('mirror.set() from an effect after a write queued there moves the mirror in
     T.sink({
       apply: () => {
         M.set(S.sum('n') as any)
-        S.get('a').set('n', 0)
+        S.at('a').at('n').set(0)
       },
     })
-    assert.throws(() => T.set('go', 1), /mirror\.set\(\) expects a collection view/)
-    same(S.get('a')[value], { n: 0 })
+    assert.throws(() => T.at('go').set(1), /mirror\.set\(\) expects a collection view/)
+    same(S.at('a')[value], { n: 0 })
     same(M[value], { a: { n: 0 } })
   }
 })
 
-test('a mirror over a mirror, or over a tap of one, reads what a mirror made now over it reads after the inner mirror moves (ordered and unordered, in a batch and not, over a plain source and a backed one)', () => {
+test('a mirror over a mirror, or over a values view of one, reads what a mirror made now over it reads after the inner mirror moves (ordered and unordered, in a batch and not, over a plain source and a backed one)', () => {
   const start = { a: { n: 3 }, b: { n: 1 }, c: { n: 2 } }
   const moves = [['ord', 'un'], ['un', 'ord'], ['ord', 'ord2'], ['ordEmpty', 'unEmpty'], ['unEmpty', 'ordEmpty']] as const
   let cases = 0
   const fails: string[] = []
   for (const kind of ['plain', 'backed'] as const)
-    for (const outer of ['mirror', 'tap'] as const)
+    for (const outer of ['mirror', 'values'] as const)
       for (const [from, to] of moves)
         for (const inBatch of [false, true]) {
           const rt = new Runtime()
@@ -2902,8 +2904,8 @@ test('a mirror over a mirror, or over a tap of one, reads what a mirror made now
           const S: any = ref !== null ? backed(ref, { runtime: rt }) : $(structuredClone(start), { runtime: rt })
           const write = (k: string, row: { n: number } | null) => {
             if (ref === null) {
-              if (row === null) S.get(k).remove()
-              else S.set(k, row)
+              if (row === null) S.at(k).remove()
+              else S.at(k).set(row)
             } else {
               if (row === null) ref.remove(k)
               else ref.set(k, row)
@@ -2918,25 +2920,33 @@ test('a mirror over a mirror, or over a tap of one, reads what a mirror made now
             unEmpty: S.filter((r: any) => r.n > 100),
           }
           const inner = views[from].mirror()
-          const mid = outer === 'tap' ? inner.tap(() => {}) : inner
+          const mid = outer === 'values' ? inner.values() : inner
           const m = mid.mirror()
           conform(m[node]) // connected before the move: every batch legal, replayed onto its state
           const told: any[] = []
           m.sink({ init() {}, apply: (b: any) => void told.push(b) })
           const name = `${kind}, over a ${outer}, ${from} to ${to}${inBatch ? ', in a batch' : ''}`
+          // the keys in order too, where the mirror has an order; with none
+          // (over a values view) its rows, as a set
+          const shown = (h: any): string => {
+            const v = h[value]
+            return h[node].currentOrder() === null && !Array.isArray(v)
+              ? JSON.stringify(Object.keys(v).sort().map((k) => [k, v[k]]))
+              : JSON.stringify(v)
+          }
           const check = (when: string) => {
             const fresh = mid.mirror()
-            const got = [JSON.stringify(m[value]), JSON.stringify(m[node].currentOrder())] // the keys in order too
-            const want = [JSON.stringify(fresh[value]), JSON.stringify(fresh[node].currentOrder())]
+            const got = [shown(m), JSON.stringify(m[node].currentOrder())]
+            const want = [shown(fresh), JSON.stringify(fresh[node].currentOrder())]
             fresh.dispose()
             if (got[0] !== want[0] || got[1] !== want[1]) throw new Error(`${when}: ${got.join(' ')}, not ${want.join(' ')}`)
           }
           try {
             if (inBatch && ref === null)
               rt.batch(() => {
-                S.get('b').set('n', 1.5)
+                S.at('b').at('n').set(1.5)
                 inner.set(views[to])
-                S.get('c').set('n', 2.5)
+                S.at('c').at('n').set(2.5)
               })
             else if (inBatch) rt.batch(() => inner.set(views[to]))
             else inner.set(views[to])
@@ -2959,11 +2969,12 @@ test('a mirror over a mirror, or over a tap of one, reads what a mirror made now
 
 // A mirror that moves between an ordered view and an unordered one, both
 // with no rows, gives no batch: every mirror below it whose order is its
-// own turns with it at once, through taps and mirrors, however deep.
-test('a mirror three or four levels below a mirror that moves between an ordered view and an unordered one, both with no rows, turns with it (through taps and mirrors, in a batch and not)', () => {
+// own turns with it at once, through mirrors, however deep (and a mirror
+// below a values view, which has no order, reads as one made now).
+test('a mirror three or four levels below a mirror that moves between an ordered view and an unordered one, both with no rows, turns with it (through values views and mirrors, in a batch and not)', () => {
   const fails: string[] = []
   let cases = 0
-  for (const shape of ['m-m-m', 'm-t-m-m', 'm-m-t-m', 'm-t-m-t-m'])
+  for (const shape of ['m-m-m', 'm-v-m-m', 'm-m-v-m', 'm-v-m-v-m'])
     for (const [from, to] of [['ordEmpty', 'unEmpty'], ['unEmpty', 'ordEmpty']])
       for (const inBatch of [false, true]) {
         const rt = new Runtime()
@@ -2976,7 +2987,7 @@ test('a mirror three or four levels below a mirror that moves between an ordered
         const chain = [inner]
         for (const step of shape.split('-').slice(1)) {
           const h = chain[chain.length - 1]
-          chain.push(step === 't' ? h.tap(() => {}) : h.mirror())
+          chain.push(step === 'v' ? h.values() : h.mirror())
         }
         const last = chain[chain.length - 1]
         const above = chain[chain.length - 2]
@@ -2992,11 +3003,11 @@ test('a mirror three or four levels below a mirror that moves between an ordered
           if (inBatch) rt.batch(() => inner.set(views[to]))
           else inner.set(views[to])
           check('after the move')
-          S.set('d', { n: 200 }) // a row every view holds now
+          S.at('d').set({ n: 200 }) // a row every view holds now
           check('after an add')
-          S.set('e', { n: 300 })
+          S.at('e').set({ n: 300 })
           check('after a second add')
-          S.get('d').remove()
+          S.at('d').remove()
           check('after a remove')
         } catch (e: any) {
           fails.push(`${shape}, ${from} to ${to}${inBatch ? ', in a batch' : ''}: ${(e.errors?.[0] ?? e).message}`)
@@ -3052,8 +3063,8 @@ test('a mirror made in a batch over a mirror that then moves between an ordered 
   same(cases, 4)
 })
 
-// Two mirrors moved in one commit: the outer onto the inner (or onto a tap
-// of it), while the inner moves between an unordered view and an ordered
+// Two mirrors moved in one commit: the outer onto the inner (or onto a
+// values view of it), while the inner moves between an unordered view and an ordered
 // one that both hold no rows. The inner gives no batch, so it turned the
 // mirrors whose order is its own at once, the outer too, whose order was
 // then emptied (or dropped) under the rows it still held until its own move
@@ -3065,7 +3076,7 @@ test('a mirror moved onto a mirror in the commit that mirror moves between an un
   for (const how of ['plain', 'backed', 'take'] as const)
     for (const [from, to] of [['unEmpty', 'ordEmpty'], ['ordEmpty', 'unEmpty']] as const)
       for (const was of ['ord', 'un'] as const)
-        for (const onto of ['mirror', 'tap'] as const) {
+        for (const onto of ['mirror', 'values'] as const) {
           const rt = new Runtime()
           const start = { a: { n: 1 }, b: { n: 2 } }
           const ref = how !== 'plain' ? new RefBacking({ rows: structuredClone(start) }) : null
@@ -3077,10 +3088,10 @@ test('a mirror moved onto a mirror in the commit that mirror moves between an un
             unEmpty: S.filter((r: any) => r.n > 100),
           }
           const inner = views[from].mirror()
-          const tap = inner.tap(() => {})
+          const vals = inner.values()
           const outer = views[was].mirror()
           const below = outer.mirror()
-          const name = `${how}, from ${from} to ${to}, the outer over ${was} onto the inner${onto === 'tap' ? "'s tap" : ''}`
+          const name = `${how}, from ${from} to ${to}, the outer over ${was} onto the inner${onto === 'values' ? "'s values" : ''}`
           // each batch legal, replayed onto the state it was connected with
           const checks = [conform(outer[node]), conform(below[node])]
           // and a sink's order holds no key that is not one of its rows
@@ -3109,11 +3120,11 @@ test('a mirror moved onto a mirror in the commit that mirror moves between an un
             })
           }
           const move = () => {
-            outer.set(onto === 'tap' ? tap : inner)
+            outer.set(onto === 'values' ? vals : inner)
             inner.set(views[to])
           }
           const check = (when: string) => {
-            for (const [m, over] of [[outer, onto === 'tap' ? tap : inner], [below, outer]]) {
+            for (const [m, over] of [[outer, onto === 'values' ? vals : inner], [below, outer]]) {
               const fresh = over.mirror()
               const got = [JSON.stringify(m[value]), JSON.stringify(m[node].currentOrder())]
               const want = [JSON.stringify(fresh[value]), JSON.stringify(fresh[node].currentOrder())]
@@ -3125,8 +3136,8 @@ test('a mirror moved onto a mirror in the commit that mirror moves between an un
           }
           const write = (k: string, row: { n: number } | null) => {
             if (ref === null) {
-              if (row === null) S.get(k).remove()
-              else S.set(k, row)
+              if (row === null) S.at(k).remove()
+              else S.at(k).set(row)
             } else {
               if (row === null) ref.remove(k)
               else ref.set(k, row)
@@ -3193,10 +3204,10 @@ test('a view whose parent is disposed is cut off: a filter with a dependency kee
   let bornCalls = 0
   let born: any = null
   rt.batch(() => {
-    S.get('c').set('n', 8)
+    S.at('c').at('n').set(8)
     born = P.filter((r: any) => (bornCalls++, r.n > D.t[value] + 1), D)
     P.dispose()
-    D.set('t', 2)
+    D.at('t').set(2)
   })
   const bornState = { b: { n: 5 }, c: { n: 8 } } // its first state, with the batch's write so far
   same(born[value], bornState, 'made in the batch: it keeps the state it was made with')
@@ -3208,13 +3219,13 @@ test('a view whose parent is disposed is cut off: a filter with a dependency kee
   const late = P.filter((r: any) => (lateCalls++, r.n > D.t[value] + 2), D)
   const lateState = late[value]
   const was = [calls, bornCalls, lateCalls]
-  S.get('a').remove()
-  D.set('t', 4)
+  S.at('a').remove()
+  D.at('t').set(4)
   rt.batch(() => {
-    D.set('t', 6)
+    D.at('t').set(6)
     same(C[value], last, 'a read in a batch gives its last state')
     same(late[value], lateState)
-    S.set('d', { n: 7 })
+    S.at('d').set({ n: 7 })
   })
   same([calls, bornCalls, lateCalls], was, 'no function called after the dispose')
   same(C[value], last)
@@ -3242,15 +3253,15 @@ test('a view cut off below a view data stopped (a sort whose comparator throws) 
   // the dependency changes in the commit where the sort is stopped
   assert.throws(
     () => rt.batch(() => {
-      S.set('c', { n: 99 })
-      D.set('t', 1)
+      S.at('c').set({ n: 99 })
+      D.at('t').set(1)
     }),
     (e: any) => e instanceof AggregateError && e.errors.length === 1 && /az view threw during a commit and is stopped/.test(e.errors[0].message),
   )
   same(Z[node].disposed, true)
   same(calls, was, 'not settled in the commit that stopped the sort')
-  S.get('a').remove()
-  D.set('t', 3) // no error: before, the filter threw on the row the sort no longer had
+  S.at('a').remove()
+  D.at('t').set(3) // no error: before, the filter threw on the row the sort no longer had
   same(calls, was, 'nor at a later change')
   same([C[value], two[value]], last)
 })
@@ -3260,8 +3271,8 @@ test('a reactive between over a disposed parent keeps its last state when its bo
   const S = $({ a: { n: 1 }, b: { n: 5 }, c: { n: 9 } }, { runtime: rt })
   const W = $({ w: [0, 6] }, { runtime: rt })
   const P = S.filter((r: any) => r.n > 0)
-  const B = P.between('n', W.get('w'))
-  const deep = P.filter(() => true).between('n', W.get('w')) // two deep
+  const B = P.between('n', W.at('w'))
+  const deep = P.filter(() => true).between('n', W.at('w')) // two deep
   conformScalar(B.length()[node])
   same(B[value], { a: { n: 1 }, b: { n: 5 } })
   // its subscriptions: a child handle given as a reactive argument is a
@@ -3269,8 +3280,8 @@ test('a reactive between over a disposed parent keeps its last state when its bo
   const subs = () => W[node].effects.length + (W[node].paths?.readers ?? 0)
   const fx = subs()
   P.dispose()
-  S.get('a').remove()
-  W.set('w', [0, 10])
+  S.at('a').remove()
+  W.at('w').set([0, 10])
   same(B[value], { a: { n: 1 }, b: { n: 5 } }, 'not the disposed parent\'s stale rows within the new bounds')
   same(deep[value], { a: { n: 1 }, b: { n: 5 } })
   same(subs(), fx - 2, 'the reactive arguments of both are dropped')
@@ -3284,15 +3295,15 @@ test('a chain two deep below a disposed node is cut off: the dependency of the l
   let calls = 0
   const Q = P.map((r: any) => (calls++, { n: r.n * 2 }))
   const C = Q.filter((r: any) => (calls++, r.n > D.t[value]), D)
-  const G = Q.gt('n', D.get('t'))
+  const G = Q.gt('n', D.at('t'))
   const total = C.sum('n')
   const last = [Q[value], C[value], G[value], total[value]]
   const was = calls
   P.dispose()
-  S.set('d', { n: 20 })
-  D.set('t', 3)
+  S.at('d').set({ n: 20 })
+  D.at('t').set(3)
   rt.batch(() => {
-    D.set('t', 11)
+    D.at('t').set(11)
     same([Q[value], C[value], G[value], total[value]], last, 'reads in a batch')
   })
   same(calls, was)
@@ -3302,35 +3313,34 @@ test('a chain two deep below a disposed node is cut off: the dependency of the l
 
 // A source disposed by its owner still takes writes, as in data 4. The
 // views below it are cut off, and the ones whose rows are the source's
-// (an order, between, tap, values) read them through it: they kept no copy
+// (an order, between, values) read them through it: they kept no copy
 // (the source was taken as one that cannot change), so a write after the
 // dispose showed in them, as a row gone (null) in an order.
-test('views cut off below a disposed source keep their last state when the source is written after its dispose (an order, a between, a tap, values, a filter, a length; in a batch too), and the source still takes the writes', () => {
+test('views cut off below a disposed source keep their last state when the source is written after its dispose (an order, a between, values, a filter, a length; in a batch too), and the source still takes the writes', () => {
   const rt = new Runtime()
   const S = $({ a: { id: 'a', n: 1 }, b: { id: 'b', n: 2 } }, { runtime: rt })
   const views: Record<string, any> = {
     az: S.az((x: any, y: any) => x.n - y.n),
     between: S.between('n', [0, 100]),
-    tap: S.tap(() => {}),
     values: S.values(),
     filter: S.filter(() => true),
     length: S.length(),
   }
-  views.below = views.az.tap(() => {}) // through a cut view too
+  views.below = views.az.values() // through a cut view too
   const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.parse(JSON.stringify(h[value]))]))
   const was = read()
   S.dispose()
   same(Object.values(views).map((h) => h[node].held), Object.values(views).map(() => true))
   same(read(), was)
   rt.batch(() => {
-    S.set('a', { id: 'a', n: 50 })
-    S.get('b').remove()
-    S.set('c', { id: 'c', n: 3 })
+    S.at('a').set({ id: 'a', n: 50 })
+    S.at('b').remove()
+    S.at('c').set({ id: 'c', n: 3 })
     same(read(), was, 'in the batch')
   })
   same(read(), was)
   same(S[value], { a: { id: 'a', n: 50 }, c: { id: 'c', n: 3 } }, 'the disposed source took the writes')
-  S.set('d', { id: 'd', n: 4 })
+  S.at('d').set({ id: 'd', n: 4 })
   same(read(), was)
 })
 
@@ -3344,14 +3354,14 @@ test('a view asked for again over a cut-off view is made again, not handed back 
   const C = $({ t: 6 }, { runtime: rt })
   const X = S.filter(() => true)
   const V = X.filter(() => true)
-  const G1 = V.gt('n', C.get('t'))
+  const G1 = V.gt('n', C.at('t'))
   const Z1 = V.za('n', 1)
-  same(V.gt('n', C.get('t'))[node], G1[node], 'made once while it is live')
+  same(V.gt('n', C.at('t'))[node], G1[node], 'made once while it is live')
   same(Object.keys(G1[value]), ['c'])
   X.dispose()
   same([V[node].held, G1[node].held, Z1[node].held], [true, true, true])
-  C.set('t', 0)
-  const G2 = V.gt('n', C.get('t'))
+  C.at('t').set(0)
+  const G2 = V.gt('n', C.at('t'))
   const Z2 = V.za('n', 1)
   same(G2[node] === G1[node], false, 'a cut-off view is not handed back')
   same(Z2[node] === Z1[node], false)
@@ -3363,13 +3373,12 @@ test('a view asked for again over a cut-off view is made again, not handed back 
 
 // A mirror pointed at a disposed view is not cut off, and inside a batch a
 // mirror reads its view (clause 2b). A disposed view whose rows are its
-// parents' (values, tap, an order, between, a set operator) gives the copy
+// parents' (values, an order, between, a set operator) gives the copy
 // it keeps, so the mirror reads its last state there too, not its live
 // parent's rows with the batch's writes.
-test('a mirror over a disposed read-through view (values, tap, an order, a between, a union) reads that view\'s last state inside a batch after a write, and after it', () => {
+test('a mirror over a disposed read-through view (values, an order, a between, a union) reads that view\'s last state inside a batch after a write, and after it', () => {
   const kinds: [string, (s: any) => any][] = [
     ['values', (s) => s.values()],
-    ['tap', (s) => s.tap(() => {})],
     ['az', (s) => s.az('n')],
     ['between', (s) => s.between('n', [0, 100])],
     ['union', (s) => s.union(s.filter((r: any) => r.n > 1))],
@@ -3382,8 +3391,8 @@ test('a mirror over a disposed read-through view (values, tap, an order, a betwe
     const was = JSON.stringify(M[value])
     V.dispose()
     rt.batch(() => {
-      S.set('c', { n: 3 })
-      S.get('a').set('n', 4)
+      S.at('c').set({ n: 3 })
+      S.at('a').at('n').set(4)
       same(JSON.stringify(M[value]), was, `${name}: in the batch`)
     })
     same(JSON.stringify(M[value]), was, `${name}: after it`)
@@ -3407,13 +3416,13 @@ test('a reactive view made over a cut-off view after the cut (gt, za with a reac
     let calls = 0
     const byN = (a: any, b: any) => (calls++, a.n - b.n)
     const views: Record<string, any> = {
-      gt: V.gt('n', C.get('t')),
-      za: V.za(byN, C.get('k')),
-      sum: V.sum(C.get('col')),
-      avg: V.avg(C.get('col')),
-      max: V.max(C.get('col')),
-      min: V.min(C.get('col')),
-      between: V.between('n', C.get('w')),
+      gt: V.gt('n', C.at('t')),
+      za: V.za(byN, C.at('k')),
+      sum: V.sum(C.at('col')),
+      avg: V.avg(C.at('col')),
+      max: V.max(C.at('col')),
+      min: V.min(C.at('col')),
+      between: V.between('n', C.at('w')),
     }
     const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.parse(JSON.stringify(h[value]))]))
     const made = read()
@@ -3443,11 +3452,11 @@ test('a reactive view made over a cut-off view after the cut (gt, za with a reac
     same(C[node].effects.length, 0, 'the argument keeps no view alive')
     calls = 0
     const move = () => {
-      C.set('t', 0)
-      C.set('k', 3)
-      C.set('col', 'm')
-      C.set('w', [0, 100])
-      S.set('d', { id: 'd', n: 3, m: 1 })
+      C.at('t').set(0)
+      C.at('k').set(3)
+      C.at('col').set('m')
+      C.at('w').set([0, 100])
+      S.at('d').set({ id: 'd', n: 3, m: 1 })
     }
     if (inBatch)
       rt.batch(() => {
@@ -3476,14 +3485,14 @@ test('views cut off below a disposed view, and reactive views made over one afte
     const X = S.filter(() => true)
     const make = (base: any, tag: string) => {
       const views: Record<string, any> = {
-        dependency: base.filter((r: any) => r.n > D.get('t')[value], D),
-        gt: base.gt('n', C.get('t')),
-        za: base.za((a: any, b: any) => a.n - b.n, C.get('k')),
-        between: base.between('n', C.get('w')),
-        sum: base.sum(C.get('col')),
-        max: base.max(C.get('col')),
+        dependency: base.filter((r: any) => r.n > D.at('t')[value], D),
+        gt: base.gt('n', C.at('t')),
+        za: base.za((a: any, b: any) => a.n - b.n, C.at('k')),
+        between: base.between('n', C.at('w')),
+        sum: base.sum(C.at('col')),
+        max: base.max(C.at('col')),
         union: base.union(S),
-        tap: base.tap(() => {}),
+        values: base.values(),
       }
       for (const [k, h] of Object.entries(views)) refs[`${tag} ${k}`] = new WeakRef(h[node])
     }
@@ -3497,8 +3506,8 @@ test('views cut off below a disposed view, and reactive views made over one afte
   gc()
   same(Object.entries(refs).filter(([, w]) => w.deref() !== undefined).map(([k]) => k), [])
   // the parents stay live and in use
-  C.set('t', 0)
-  D.set('t', 0)
+  C.at('t').set(0)
+  D.at('t').set(0)
   same([S[value], D[value].t, C[value].t], [{ a: { id: 'a', n: 1 }, b: { id: 'b', n: 5 } }, 0, 0])
 })
 
@@ -3513,8 +3522,8 @@ test('a mirror pointed at a disposed node is not cut off: until it is moved it r
   const told: unknown[] = []
   M.sink({ init() {}, apply: (b: unknown) => void told.push(b) })
   P.dispose()
-  S.get('a').remove()
-  S.set('c', { n: 7 })
+  S.at('a').remove()
+  S.at('c').set({ n: 7 })
   same(M[value], { a: { n: 1 }, b: { n: 5 } }, 'the rows the disposed node held')
   rt.batch(() => same(M[value], { a: { n: 1 }, b: { n: 5 } }, 'in a batch too'))
   same(told.length, 0)
@@ -3523,19 +3532,19 @@ test('a mirror pointed at a disposed node is not cut off: until it is moved it r
   same(M[value], { b: { n: 5 }, c: { n: 7 } })
   same(below[value], { b: { n: 5 }, c: { n: 7 } })
   same(told.length, 1)
-  S.set('d', { n: 9 })
+  S.at('d').set({ n: 9 })
   same(below[value], { b: { n: 5 }, c: { n: 7 }, d: { n: 9 } })
 })
 
 // A view cut off keeps its last state. A view whose rows are its parents'
-// (between, an order, a set operator, tap, values) holds no rows of its
+// (between, an order, a set operator, values) holds no rows of its
 // own: it read them through its parents, and so went on giving rows that
 // changed after it was cut off (a set operator's other operand is live),
 // or rows a source had removed (read through a disposed order to its live
 // parent, where the order's keys still named them). Now such a view keeps
 // a copy of the rows it had at its last commit, and a disposed one keeps
 // its own while a view below it still reads it.
-test("a view cut off whose rows are its parents' keeps them as they were: a set operator with one operand disposed and the other live, and an order, a between, a tap and values below a disposed order, outside a batch and in one after a write", () => {
+test("a view cut off whose rows are its parents' keeps them as they were: a set operator with one operand disposed and the other live, and an order, a between and values below a disposed order, outside a batch and in one after a write", () => {
   const fails: string[] = []
   for (const inBatch of [false, true]) {
     const rt = new Runtime()
@@ -3547,12 +3556,11 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
     const Z = S.az('n') // disposed: its rows are S's
     const T = Z.limit(2)
     const B = Z.between('n', [0, 6])
-    const P = Z.tap(() => {})
     const V = Z.values()
     const W = S.za('n').limit(1) // live, its rows S's: c only
     const M = S.map((r: any) => ({ n: r.n * 10 })) // disposed
     const U2 = W.union(M) // c from W; a and b from M, which W does not hold
-    const views: Record<string, any> = { U, T, B, P, V, U2 }
+    const views: Record<string, any> = { U, T, B, V, U2 }
     const read = () => Object.fromEntries(Object.entries(views).map(([k, h]) => [k, JSON.stringify([h[value], h[node].currentOrder()])]))
     const was = read()
     const told: unknown[] = []
@@ -3564,8 +3572,8 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
     }
     if (inBatch)
       rt.batch(() => {
-        S.get('a').set('n', 2) // before the dispose, in the batch: not in the last state
-        S.get('b').remove()
+        S.at('a').at('n').set(2) // before the dispose, in the batch: not in the last state
+        S.at('b').remove()
         cut()
         const now = read()
         for (const k in was) if (now[k] !== was[k]) fails.push(`in the batch, ${k}: ${now[k]}, not ${was[k]}`)
@@ -3573,9 +3581,9 @@ test("a view cut off whose rows are its parents' keeps them as they were: a set 
         same(JSON.stringify(I[value]), '{"c":{"n":90}}', 'the intersect, in the batch')
       })
     else cut()
-    S.get('a').set('n', 3)
-    S.get('c').remove()
-    S.set('d', { n: 0 })
+    S.at('a').at('n').set(3)
+    S.at('c').remove()
+    S.at('d').set({ n: 0 })
     const now = read()
     for (const k in was) if (now[k] !== was[k]) fails.push(`${inBatch ? 'after the batch' : 'after the writes'}, ${k}: ${now[k]}, not ${was[k]}`)
     if (told.length !== 0) fails.push(`told ${told.length} batches`)
@@ -3606,11 +3614,11 @@ test('an except or an intersect whose other operand is disposed is not cut off: 
     const E = A.except(B)
     const got = told(E)
     B.dispose()
-    S.set('c', { n: 3 })
+    S.at('c').set({ n: 3 })
     same(E[value], { a: { n: 1 }, c: { n: 3 } }, 'except: the kept side adds c')
-    S.get('a').set('n', 2)
+    S.at('a').at('n').set(2)
     same(E[value], { a: { n: 2 }, c: { n: 3 } }, 'except: the kept side updates a')
-    X.set('a', { n: 1 }) // the disposed operand is told nothing: it excludes nothing more
+    X.at('a').set({ n: 1 }) // the disposed operand is told nothing: it excludes nothing more
     same(E[value], { a: { n: 2 }, c: { n: 3 } })
     same(got, ['add:c', 'update:a'])
   }
@@ -3621,9 +3629,9 @@ test('an except or an intersect whose other operand is disposed is not cut off: 
     const I = A.intersect(B)
     const got = told(I)
     B.dispose()
-    S.get('b').set('n', 6)
+    S.at('b').at('n').set(6)
     same(I[value], { b: { n: 6 } }, 'intersect: the first operand updates b')
-    S.set('c', { n: 9 }) // B, disposed, does not hold c
+    S.at('c').set({ n: 9 }) // B, disposed, does not hold c
     same(I[value], { b: { n: 6 } })
     same(got, ['update:b'])
   }
@@ -3639,8 +3647,8 @@ test('an except or an intersect whose other operand is disposed reads it at its 
     same(Object.keys(E[value]), ['a'])
     Z.dispose()
     same(Z[node].kept !== null, true, 'the disposed order kept a copy for the except')
-    S.get('c').set('n', 0) // the order, disposed, still holds c
-    S.set('d', { n: 7 })
+    S.at('c').at('n').set(0) // the order, disposed, still holds c
+    S.at('d').set({ n: 7 })
     same(Object.keys(E[value]).sort(), ['a', 'd'])
     same(Object.keys(S.filter(() => true).except(Z)[value]).sort(), ['a', 'd'], 'as an except made now')
   }
@@ -3663,7 +3671,7 @@ test('an except or an intersect whose other operand is disposed reads it at its 
     const I2 = A.intersect(B)
     same(I2[node].held, false, 'an intersect made after with its second operand disposed')
     const u2 = JSON.stringify(U2[value])
-    S.set('c', { n: 9 })
+    S.at('c').set({ n: 9 })
     same(Object.keys(E2[value]), ['a', 'c'])
     same(JSON.stringify(U2[value]), u2, 'the union made after keeps its making state')
     same(Object.keys(I2[value]), ['b'])
@@ -3731,7 +3739,7 @@ test('a union cut off copies, for a key an operand did not hold, the row of the 
     M.dispose() // U is cut off with it, and copies its rows (the first operand is live)
     same(U[node].kept !== null, true, k)
     same(U[value], last, `${k}: b is the map's row, as it was`)
-    S.get('b').set('n', 10)
+    S.at('b').at('n').set(10)
     same(U[value], last, k)
   }
 })
@@ -3766,11 +3774,11 @@ test('the copy a view cut off keeps reads each parent it reads from once: a unio
     }
     same(U[node].held, true)
     same(U[node].kept.rows.size, N)
-    S.set('k0', { n: -1 })
+    S.at('k0').set({ n: -1 })
     same(JSON.stringify(U[value]), want, `${kind}: the copy holds the rows`)
     assert.ok(read <= N, `${kind}: the copy read ${read} rows from its parent's snapshots for ${N} rows`)
     // a second copy, after the parent changed, reads it as it is then
-    S.set('added', { n: N })
+    S.at('added').set({ n: N })
     const F2 = L.filter(() => false) // the union's rows are all the view's
     const U2 = L.union(F2)
     const want2 = JSON.stringify(U2[value])
@@ -3786,8 +3794,8 @@ test('the copy a view cut off keeps reads each parent it reads from once: a unio
 // cleanup may write in between: the next test). A view whose rows are its
 // parents' copies them as it goes while a parent can still change them
 // (SCHEDULE clauses 2b and 7: its reads give its last state from then on),
-// each once: here the az over a live source; the tap below it reads the
-// az's copy. And a cut took each view cut off out of each parent's
+// each once: here the az over a live source; the values view below it
+// reads the az's copy. And a cut took each view cut off out of each parent's
 // children with an indexOf and a splice, its parents' children squared for
 // a fan.
 test('a scope\'s end cuts off the views below a view it disposes at that dispose, copies a view\'s rows only while a parent can still change them, each view\'s once, keeping its order, and a cut takes the views cut off out of a parent\'s children in one pass (work counted)', () => {
@@ -3805,11 +3813,11 @@ test('a scope\'s end cuts off the views below a view it disposes at that dispose
   runInScope(sc, () => {
     Z = S.az('n')
     F = Z.filter(() => true)
-    T = Z.tap(() => {})
+    T = Z.values()
   })
   const outside = T.filter(() => true) // made outside the scope: it stays, cut off
   const order: string[] = []
-  for (const [name, h] of [['az', Z], ['filter', F], ['tap', T]] as const) {
+  for (const [name, h] of [['az', Z], ['filter', F], ['values', T]] as const) {
     const n = h[node]
     const d = n.dispose.bind(n)
     n.dispose = () => {
@@ -3818,14 +3826,14 @@ test('a scope\'s end cuts off the views below a view it disposes at that dispose
     }
   }
   sc.dispose()
-  same(order, ['az', 'filter (cut off)', 'tap (cut off)'], 'made first, disposed first; cut off at the az\'s dispose')
-  same(copies, ['az'], 'the az copied its rows, once; the tap reads them through it')
+  same(order, ['az', 'filter (cut off)', 'values (cut off)'], 'made first, disposed first; cut off at the az\'s dispose')
+  same(copies, ['az'], 'the az copied its rows, once; the values view reads them through it')
   same(T[node].kept, null)
   same(outside[node].held, true)
-  S.set('c', { n: 0 })
-  S.get('a').set('n', 5)
+  S.at('c').set({ n: 0 })
+  S.at('a').at('n').set(5)
   same(Z[value], [{ n: 1 }, { n: 2 }])
-  same(T[value], [{ n: 1 }, { n: 2 }])
+  same(T[value], { a: { n: 1 }, b: { n: 2 } }) // a values view has no order of its own
   same(outside[value], { a: { n: 1 }, b: { n: 2 } })
   same(copies, ['az'])
   // a fan below a filter, with a shared dependency: dispose the filter
@@ -3869,9 +3877,9 @@ test("a child scope's cleanup that writes between a scope's dispose of a view an
     const Y = scope() // a child scope (a child component), made before the views below P
     runInScope(Y, () =>
       onCleanup(() => {
-        D.set('t', 3)
-        S.set('q', { n: 200 })
-        S.get('a').set('n', 2)
+        D.at('t').set(3)
+        S.at('q').set({ n: 200 })
+        S.at('a').at('n').set(2)
       }),
     )
     C = P.filter((r: any) => (calls++, r.n > (D.t as any)[value]), D) // below P, with a dependency
@@ -3895,9 +3903,9 @@ test("a child scope's cleanup that writes between a scope's dispose of a view an
 // A view's function disposes P after P settled in the commit in flight:
 // P holds that commit's change. The views below P that had not settled in
 // it are cut off with their last commit's state, so a view among them whose
-// rows are P's (an order, a tap, values, a union) copies what P gave
+// rows are P's (an order, values, a union) copies what P gave
 // before, even when P holds its own rows (a filter), and even when P made
-// its own copy just then, with the change in it (an order, a tap, a union
+// its own copy just then, with the change in it (an order, values, a union
 // or a between over a live source). They used to read P's new rows under
 // their last order: a removed row read as null, and was counted.
 test("a view's function that disposes a view after it settled in the commit in flight leaves each view below it, cut off before it settled, the rows it had at the last commit, and nothing after", () => {
@@ -3906,13 +3914,12 @@ test("a view's function that disposes a view after it settled in the commit in f
   const above: Record<string, (S: any, P0: any) => any> = {
     filter: (_S, P0) => P0.filter(() => true),
     az: (_S, P0) => P0.az(byN),
-    tap: (_S, P0) => P0.tap(() => {}),
+    values: (_S, P0) => P0.values(),
     union: (S, P0) => P0.union(S.filter((r: any) => r.n > 1000)),
     between: (_S, P0) => P0.between('n', [0, 40]),
   }
   const below: Record<string, (S: any, P: any) => any> = {
     az: (_S, P) => P.az(byN),
-    tap: (_S, P) => P.tap(() => {}),
     values: (_S, P) => P.values(),
     'za 2': (_S, P) => P.za(byN, 2),
     union: (S, P) => P.union(S.filter((r: any) => r.n > 1000)),
@@ -3925,7 +3932,7 @@ test("a view's function that disposes a view after it settled in the commit in f
       const S = $({ a: { id: 'a', n: 1 }, b: { id: 'b', n: 5 }, c: { id: 'c', n: 9 } }, { runtime: rt })
       const P = mkP(S, S.filter((r: any) => r.n < 50))
       const V = mkV(S, P)
-      const W = V.tap(() => {})
+      const W = V.values()
       const checks = [conform(V[node]), conform(W[node])]
       let fire = false
       // as high as P, made after it: it settles after P, before V
@@ -3941,18 +3948,18 @@ test("a view's function that disposes a view after it settled in the commit in f
       fire = true
       try {
         rt.batch(() => {
-          S.get('b').set('n', 6)
-          S.get('c').remove()
-          S.set('z', { id: 'z', n: 77 })
-          S.set('y', { id: 'y', n: 3 })
+          S.at('b').at('n').set(6)
+          S.at('c').remove()
+          S.at('z').set({ id: 'z', n: 77 })
+          S.at('y').set({ id: 'y', n: 3 })
         })
         if (!P[node].disposed || !V[node].held) fails.push(`${at}: not disposed, or not cut off`)
         if (JSON.stringify(V[value]) !== last) fails.push(`${at}: reads ${JSON.stringify(V[value])}, not ${last}`)
         if (V[node].rowCount() !== count) fails.push(`${at}: counts ${V[node].rowCount()} rows, not ${count}`)
         for (const c of checks) c() // replayed, the batches told give its state
-        S.get('a').set('n', 2)
+        S.at('a').at('n').set(2)
         rt.batch(() => {
-          S.get('b').remove()
+          S.at('b').remove()
           if (JSON.stringify(V[value]) !== last) fails.push(`${at}: moved in a later batch`)
         })
         if (JSON.stringify(V[value]) !== last) fails.push(`${at}: moved after a later write`)
@@ -3997,8 +4004,8 @@ test("a view a view's function disposes while it waits to settle in the commit i
     const lastRows = scalar ? '' : JSON.stringify(Object.fromEntries(P[node].snapshot()))
     fire = true
     rt.batch(() => {
-      S.get('b').set('n', 6)
-      S.set('z', { n: 77 })
+      S.at('b').at('n').set(6)
+      S.at('z').set({ n: 77 })
     })
     if (!P[node].disposed) fails.push(`${k}: not disposed`)
     if (JSON.stringify(P[value]) !== last) fails.push(`${k}: reads ${JSON.stringify(P[value])}, not ${last}`)
@@ -4031,7 +4038,7 @@ test("a mirror moved in a batch to a view disposed in that batch reads its last 
     const below = M.filter((r: any) => r.n > 0)
     rt.batch(() => {
       M.set(Z)
-      S.get('a').remove()
+      S.at('a').remove()
       Z.dispose()
     })
     same(M[value], [{ n: 1 }, { n: 5 }])
@@ -4044,31 +4051,32 @@ test("a mirror moved in a batch to a view disposed in that batch reads its last 
     const F = S.filter((r: any) => r.n > 0)
     let B: any
     rt.batch(() => {
-      S.get('a').set('n', 2)
+      S.at('a').at('n').set(2)
       B = F.between('n', [0, 100])
       same(B[value], { a: { n: 2 }, b: { n: 5 } })
-      S.get('a').set('n', 4)
+      S.at('a').at('n').set(4)
       F.dispose()
       same(B[value], { a: { n: 2 }, b: { n: 5 } }, 'in the batch: the rows it was made with')
     })
     same(B[value], { a: { n: 2 }, b: { n: 5 } }, 'after it')
-    S.get('b').set('n', 6)
+    S.at('b').at('n').set(6)
     same(B[value], { a: { n: 2 }, b: { n: 5 } })
   })
-  part('a tap made in a batch and cut off in it', () => {
-    // its rows and its order, as it was made
+  part('a values view made in a batch and cut off in it', () => {
+    // its rows, as it was made (a values view has no order of its own)
     const rt = new Runtime()
     const A = $([{ n: 3 }, { n: 1 }, { n: 2 }], { runtime: rt })
     const Z = A.az('n')
     let P: any
+    const made = { 0: { n: 3 }, 1: { n: 1 }, 2: { n: 2 }, 3: { n: 0 } }
     rt.batch(() => {
       A.insert({ n: 0 }, 0)
-      P = Z.tap(() => {})
-      same([P[value], P[node].currentOrder()], [[{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }], [3, 1, 2, 0]])
+      P = Z.values()
+      same([P[value], P[node].currentOrder()], [made, null])
       A.insert({ n: -1 })
       Z.dispose()
     })
-    same([P[value], P[node].currentOrder()], [[{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }], [3, 1, 2, 0]])
+    same([P[value], P[node].currentOrder()], [made, null])
   })
   part('made over a disposed view and a live one', () => {
     // made over a disposed view and a live one: held as it is made, it keeps its first state
@@ -4079,8 +4087,8 @@ test("a mirror moved in a batch to a view disposed in that batch reads its last 
     F.dispose()
     const U = F.union(L)
     same(U[value], { b: { n: 5 }, a: { n: 10 } })
-    S.get('a').set('n', 2)
-    S.set('c', { n: 7 })
+    S.at('a').at('n').set(2)
+    S.at('c').set({ n: 7 })
     same(U[value], { b: { n: 5 }, a: { n: 10 } })
   })
   part('below a sort data stops', () => {
@@ -4097,9 +4105,9 @@ test("a mirror moved in a batch to a view disposed in that batch reads its last 
     const T = Z.limit(2)
     same(T[value], [{ n: 1 }, { n: 5 }])
     boom = true
-    assert.throws(() => S.get('a').set('n', 3), (e: any) => /az view threw/.test(e.errors[0].message))
+    assert.throws(() => S.at('a').at('n').set(3), (e: any) => /az view threw/.test(e.errors[0].message))
     same(T[value], [{ n: 1 }, { n: 5 }])
-    S.get('b').set('n', 6)
+    S.at('b').at('n').set(6)
     same(T[value], [{ n: 1 }, { n: 5 }])
   })
   same(fails, [])
@@ -4173,7 +4181,7 @@ test('a row keyed __proto__ is an own field of each object data builds from keys
     })
     // a write: the to() argument is kept in place, and over a backed source
     // put back in text-key order (its names taken out and set again)
-    if (kind === 'plain') h.set('_a', { g: 'x', n: 3 })
+    if (kind === 'plain') h.at('_a').set({ g: 'x', n: 3 })
     else {
       b.set('_a', { g: 'x', n: 3 })
       b.take()
@@ -4182,13 +4190,13 @@ test('a row keyed __proto__ is an own field of each object data builds from keys
     same(to[value], 3)
     // the row keyed __proto__ goes, and comes again: added to the objects
     // data keeps (the to() argument is kept in place)
-    if (kind === 'plain') h.get(P).remove()
+    if (kind === 'plain') h.at(P).remove()
     else {
       b.remove(P)
       b.take()
     }
     same(to[value], 2)
-    if (kind === 'plain') h.set(P, { g: 'x', n: 2 })
+    if (kind === 'plain') h.at(P).set({ g: 'x', n: 2 })
     else {
       b.set(P, { g: 'x', n: 2 })
       b.take()
@@ -4213,22 +4221,22 @@ test('a field named __proto__ written by path is an own field of the row: set, v
   const d = $({ a: { n: 1 }, b: { n: 2 }, c: { n: 3 }, e: { n: 5 } })
   const told: any[] = []
   d.sink({ init() {}, apply: (b: any) => void told.push(...b.rows) })
-  d.get('a').set(P, { evil: 1 })
+  d.at('a').at(P).set({ evil: 1 })
   isRow(d.a[value], { evil: 1 }, 'set')
   same(told.length, 1)
-  d.get('b').get(P).set('z', 1) // vivified: the row had no such field
+  d.at('b').at(P).at('z').set(1) // vivified: the row had no such field
   isRow(d.b[value], { z: 1 }, 'vivified')
   lane(d)([{ type: HOT.update, key: ['c', P], value: 7 }])
   isRow(d.c[value], 7, 'the lane')
   d.ingest([{ t: 'update', k: 'e', path: [P, 'deep'], v: 9 }])
   isRow(d.e[value], { deep: 9 }, 'ingest')
-  d.get('a').get(P).set('evil', 2) // below an own field: copied as a field
+  d.at('a').at(P).at('evil').set(2) // below an own field: copied as a field
   isRow(d.a[value], { evil: 2 }, 'written below')
   const n = told.length
   const before = d.e[value]
-  d.get('c').get('x').remove() // not there: nothing
+  d.at('c').at('x').remove() // not there: nothing
   const plainRow = $({ k: { n: 1 } })
-  plainRow.get('k').get(P).get('toString').remove() // a field below a __proto__ that is not there: nothing
+  plainRow.at('k').at(P).at('toString').remove() // a field below a __proto__ that is not there: nothing
   same(Object.getPrototypeOf(plainRow.k[value]), Object.prototype)
   same(plainRow.k[value], { n: 1 })
   same(d.e[value], before)
@@ -4238,16 +4246,16 @@ test('a field named __proto__ written by path is an own field of the row: set, v
   const arr: any = [1, 2]
   Object.defineProperty(arr, P, { value: { x: 1, y: 2 }, enumerable: true, writable: true, configurable: true })
   const r = $({ r: arr })
-  r.get('r').get(P).get('x').remove()
+  r.at('r').at(P).at('x').remove()
   same(Object.getPrototypeOf(r.r[value]), Array.prototype, 'a remove below it')
   same(r.r[value][P], { y: 2 })
-  r.get('r').get(P).set('z', 3)
+  r.at('r').at(P).at('z').set(3)
   same(Object.getPrototypeOf(r.r[value]), Array.prototype, 'a write below it')
   same(r.r[value][P], { y: 2, z: 3 })
   // a row whose prototype has fields of its own: a write below __proto__
   // makes the field new, and copies nothing of the prototype
   const proto = { inherited: 1 }
   const q = $({ k: Object.assign(Object.create(proto), { n: 1 }) })
-  q.get('k').get(P).set('z', 1)
+  q.at('k').at(P).at('z').set(1)
   isRow(q.k[value], { z: 1 }, 'vivified over a row with a prototype of its own')
 })

@@ -43,19 +43,19 @@ for (const [sym, side, qty, px] of [
   ['NVDA', 'buy', 1100, 118.20], ['AAPL', 'buy', 60, 187.44],
 ]) { const k = 't' + (++minted); seed[k] = { k, sym, side, qty, px: r2(px) } }
 const trades = $(seed)
-const bounds = $({ px: [150, 250] })   // the reactive bounds handle for between
+const bounds = $({ px: [150, 250] })   // the reactive bounds for between: the lens bounds.px
 
 const keysOf = h => { const ks = []; h.each(k => ks.push(k)); return ks }
 function tick() {   // ONE real write per tick — the engine does everything after this line
   const n = trades.rowCount(), roll = Math.random()
   if (roll < 0.045 && n < 16) {
     const sym = SYMS[rnd(SYMS.length)], k = 't' + (++minted)
-    trades.set(k, { k, sym, side: Math.random() < 0.5 ? 'buy' : 'sell', qty: 50 + rnd(24) * 50, px: r2(BASE[sym] * (1 + (Math.random() - 0.5) * 0.01)) })
+    trades.at(k).set({ k, sym, side: Math.random() < 0.5 ? 'buy' : 'sell', qty: 50 + rnd(24) * 50, px: r2(BASE[sym] * (1 + (Math.random() - 0.5) * 0.01)) })
     return
   }
   const ks = keysOf(trades)
-  if (roll < 0.09 && n > 12) { trades.get(ks[rnd(ks.length)]).remove(); return }
-  const k = ks[rnd(ks.length)], row = trades.get(k)[value]
+  if (roll < 0.09 && n > 12) { trades.at(ks[rnd(ks.length)]).remove(); return }
+  const k = ks[rnd(ks.length)], row = trades.at(k).get()
   const field = Math.random() < 0.6 ? 'px' : 'qty'
   let next
   if (field === 'px') {
@@ -66,7 +66,7 @@ function tick() {   // ONE real write per tick — the engine does everything af
     next = Math.max(20, Math.min(1400, row.qty + Math.round((Math.random() - 0.5) * 6) * 10))
     if (next === row.qty) next = Math.min(1400, row.qty + 10)
   }
-  trades.get(k).set(field, next)
+  trades.at(k, field).set(next)
 }
 
 /* gates: streaming × variant shown × on-screen × tab visible → the writer's interval */
@@ -78,7 +78,7 @@ VB.addEventListener('varianthide', () => { shown = false; sync() })
 document.addEventListener('visibilitychange', sync)
 new IntersectionObserver(es => { onScreen = es.some(e => e.isIntersecting); sync() }, { rootMargin: '160px 0px' }).observe(VB)
 // the lede says ALL the operators run live off the feed: build every chip's chain once, the first
-// time the section nears the viewport (14 rows · 33 nodes — a millisecond), not only the picked one
+// time the section nears the viewport (14 rows · 32 chains — a millisecond), not only the picked one
 let allBuilt = false
 const buildAll = () => { if (allBuilt) return; allBuilt = true; for (const o of OPS) o.view ??= o.build() }
 new IntersectionObserver((es, io) => { if (es.some(e => e.isIntersecting)) { buildAll(); io.disconnect() } }, { rootMargin: '600px 0px' }).observe(VB)
@@ -226,16 +226,15 @@ const buys = memo(() => trades.filter(t => t.side === 'buy'))
 const large = memo(() => trades.gt('qty', 300))
 const STD = ['k', 'sym', 'side', 'bar', 'qty', 'px'], RANK_PX = ['rank', 'k', 'sym', 'px'], RANK_Q = ['rank', 'k', 'sym', 'qty']
 const SETNOTE = "<code>buys = trades.filter(t => t.side === 'buy')</code> · <code>large = trades.gt('qty', 300)</code> · by key, never deduped"
-const tapLog = []   // the tap operator's side effect writes here; the panel paints it while tap is selected
 const OPS = [
   /* rowop */
   { name: 'filter', cost: 'O(Δ)', sig: "trades.filter(t => t.side === 'buy')", desc: 'Rows matching a predicate — a change re-tests one row.', kind: 'rows', cols: STD, build: () => buys() },
   { name: 'map', sig: 'trades.map(t => ({ ...t, notional: t.qty * t.px }))', desc: 'A per-row transform — one row in, one row out.', kind: 'rows', cols: ['k', 'sym', 'side', 'notional'], build: () => trades.map(t => ({ ...t, notional: t.qty * t.px })) },
-  { name: 'gt', sig: "trades.gt('qty', 300)", desc: 'Rows above a threshold — the threshold may itself be a handle.', kind: 'rows', cols: STD, build: () => large() },
+  { name: 'gt', sig: "trades.gt('qty', 300)", desc: 'Rows above a threshold — the threshold may itself be a lens.', kind: 'rows', cols: STD, build: () => large() },
   { name: 'lt', sig: "trades.lt('px', 200)", desc: 'Rows below a threshold.', kind: 'rows', cols: STD, build: () => trades.lt('px', 200) },
   { name: 'gte', sig: "trades.gte('qty', 500)", desc: 'Rows at or above a threshold.', kind: 'rows', cols: STD, build: () => trades.gte('qty', 500) },
   { name: 'lte', sig: "trades.lte('px', 180)", desc: 'Rows at or below a threshold.', kind: 'rows', cols: STD, build: () => trades.lte('px', 180) },
-  { name: 'between', sig: "const bounds = $({ px: [150, 250] })\ntrades.between('px', bounds.get('px'))", desc: 'A column in a range — the bounds are a value handle; a write to it re-selects only the rows that crossed.', note: "drag a bound: <code>bounds.get('px').update([lo, hi])</code> is one write — the view re-bounds and every row keeps its key", kind: 'rows', cols: STD, boundsUI: true, build: () => trades.between('px', bounds.get('px')) },
+  { name: 'between', sig: "const bounds = $({ px: [150, 250] })\ntrades.between('px', bounds.px)", desc: 'A column in a range — the bounds are a lens on a source; a write to it re-selects only the rows that crossed.', note: "drag a bound: <code>bounds.px.set([lo, hi])</code> is one write — the view re-bounds and every row keeps its key", kind: 'rows', cols: STD, boundsUI: true, build: () => trades.between('px', bounds.px) },
   { name: 'intersect', sig: 'buys.intersect(large)', desc: 'Rows in every view — by key, never deduped.', note: SETNOTE, kind: 'rows', cols: STD, build: () => buys().intersect(large()) },
   { name: 'union', sig: 'buys.union(large)', desc: 'Rows in any view — by key, never deduped.', note: SETNOTE, kind: 'rows', cols: STD, build: () => buys().union(large()) },
   { name: 'except', sig: 'buys.except(large)', desc: 'Rows in the first view and none of the others.', note: SETNOTE, kind: 'rows', cols: STD, build: () => buys().except(large()) },
@@ -244,14 +243,14 @@ const OPS = [
   { name: 'avg', sig: "trades.avg('px')", desc: 'A running mean — a sum and a count, both decomposable.', kind: 'scalar', dp: 2, build: () => trades.avg('px'), law: () => ['sum / n · n = ', ['n', trades.rowCount()]] },
   { name: 'length', sig: 'trades.length()', desc: 'The row count as a scalar — it moves by one per add or remove.', kind: 'scalar', dp: 0, build: () => trades.length(), law: () => ['the same number the feed line prints from rowCount()'] },
   { name: 'group', sig: 'trades.group(t => t.sym)', desc: 'Rows nested under a computed key — a key edit moves one row between buckets.', kind: 'groups', build: () => trades.group(t => t.sym) },
-  { name: 'lengthBuckets', label: 'length(t => t.sym)', sig: 'trades.length(t => t.sym)', desc: 'Counts per key — the histogram. On a handle it is spelled length(fn): the function form dispatches to the registry operator lengthBuckets; an emptied bucket persists at zero.', note: 'the crossfilter histogram: filter → length(fn) keeps its zero bars', kind: 'buckets', build: () => trades.length(t => t.sym) },
+  { name: 'lengthBuckets', label: 'length(t => t.sym)', sig: 'trades.length(t => t.sym)', desc: 'Counts per key — the histogram. On a view it is spelled length(fn): the function form dispatches to the registry operator lengthBuckets; an emptied bucket persists at zero.', note: 'the crossfilter histogram: filter → length(fn) keeps its zero bars', kind: 'buckets', build: () => trades.length(t => t.sym) },
   { name: 'some', sig: 'trades.some(t => t.qty > 1000)', desc: 'Any row matching — a match counter, not a rescan.', kind: 'bool', build: () => trades.some(t => t.qty > 1000), companion: () => trades.filter(t => t.qty > 1000), law: (m, n) => [['m', m], ' of ', ['n', n], ' rows match — the counter is the state'] },
   { name: 'every', sig: 'trades.every(t => t.px > 150)', desc: 'All rows matching — the same counter, compared to n.', kind: 'bool', build: () => trades.every(t => t.px > 150), companion: () => trades.filter(t => t.px > 150), law: (m, n) => [['m', m], ' of ', ['n', n], ' rows match — true when the counter equals n'] },
   /* holistic */
   { name: 'az', cost: 'O(Δ log n)', sig: "trades.az('px')", desc: 'Ascending by column or comparator — an ordered view; a rank change leaves as an orderMove.', kind: 'ordered', cols: RANK_PX, build: () => trades.az('px') },
-  { name: 'za', sig: "buys.za('qty', 5)", desc: 'Descending; with n, only the top-n.', note: 'n may be a handle — write it and the window resizes', kind: 'ordered', cols: RANK_Q, build: () => buys().za('qty', 5) },
+  { name: 'za', sig: "buys.za('qty', 5)", desc: 'Descending; with n, only the top-n.', note: 'n may be a lens — write it and the window resizes', kind: 'ordered', cols: RANK_Q, build: () => buys().za('qty', 5) },
   { name: 'top', sig: 'trades.map(t => t.qty * t.px).top(3)', desc: 'The largest n of a view of numbers — top ranks the row value itself, here the notional.', kind: 'ordered', cols: ['rank', 'k', 'num'], build: () => trades.map(t => t.qty * t.px).top(3) },
-  { name: 'limit', sig: 'trades.limit(4)', desc: 'A window of n over arrival order — n may be a handle.', kind: 'ordered', cols: ['rank', 'k', 'sym', 'side', 'qty'], build: () => trades.limit(4) },
+  { name: 'limit', sig: 'trades.limit(4)', desc: 'A window of n over arrival order — n may be a lens.', kind: 'ordered', cols: ['rank', 'k', 'sym', 'side', 'qty'], build: () => trades.limit(4) },
   { name: 'reverse', sig: 'trades.reverse()', desc: 'Arrival order, newest first — an added row surfaces at the top.', kind: 'ordered', cols: ['rank', 'k', 'sym', 'side', 'qty'], build: () => trades.reverse() },
   { name: 'max', sig: "trades.max('px')", desc: 'The extreme by column — or with no column, the extreme row.', kind: 'scalar', dp: 2, build: () => trades.max('px'), law: () => ['the holder evicted → one recompute; otherwise a compare'] },
   { name: 'min', sig: "trades.min('px')", desc: 'The extreme by column — or with no column, the extreme row.', kind: 'scalar', dp: 2, build: () => trades.min('px'), law: () => ['the holder evicted → one recompute; otherwise a compare'] },
@@ -262,7 +261,6 @@ const OPS = [
   { name: 'percentile', sig: "trades.percentile('px', 90)", desc: 'R-type-7 — the quantile at p / 100.', kind: 'scalar', dp: 2, build: () => trades.percentile('px', 90), law: () => [['lit', 'R-type-7 · h = (n − 1)·p + 1'], ' · n = ', ['n', trades.rowCount()]] },
   { name: 'median', sig: "trades.median('px')", desc: 'R-type-7 at one half.', kind: 'scalar', dp: 2, build: () => trades.median('px'), law: () => [['lit', 'R-type-7 · h = (n − 1)·½ + 1'], ' · n = ', ['n', trades.rowCount()]] },
   /* iter */
-  { name: 'tap', cost: 'O(1)', sig: 'trades.tap(c => log(c))', desc: 'A side effect per change record; the view passes through untouched.', note: 'c is a ChangeRecordV2 — the same record connect() delivers; it runs as an effect, after settle', kind: 'log', build: () => trades.tap(c => { tapLog.unshift({ c, seq: runtime().seq }); if (tapLog.length > 7) tapLog.length = 7; if (cur && cur.kind === 'log') paintLog() }) },
   { name: 'keys', sig: 'trades.keys()', desc: 'The row keys, as a view.', kind: 'keys', build: () => trades.keys() },
   { name: 'values', sig: 'trades.values()', desc: 'The rows, as a keyed view.', kind: 'rows', cols: STD, build: () => trades.values() },
 ]
@@ -336,7 +334,7 @@ function lawLine(el, parts) {   // prose with attested figures: ['n', 14] → <b
   }
 }
 function selectOp(name) {
-  for (const h of subs) h.dispose()
+  for (const h of subs) if (h.disconnect) h.disconnect(); else h.dispose()   // a link ends with disconnect(), a sink(obj) with dispose()
   subs = []
   cur = OPS.find(o => o.name === name)
   for (const [n, b] of chipOf) { const on = n === name; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)) }
@@ -359,9 +357,9 @@ function selectOp(name) {
         const ui = document.createElement('div'); ui.className = 'op-bounds-b'
         ui.innerHTML = '<label class="op-bound"><span>lo</span><input type="range" min="100" max="450" step="5" aria-label="lower bound"><b></b></label><label class="op-bound"><span>hi</span><input type="range" min="100" max="450" step="5" aria-label="upper bound"><b></b></label>'
         const [lo, hi] = ui.querySelectorAll('input'), [loV, hiV] = ui.querySelectorAll('b')
-        const cur0 = bounds.get('px')[value]; lo.value = String(cur0[0]); hi.value = String(cur0[1])
-        const paintBounds = () => { const [a, b] = bounds.get('px')[value]; attest(loV, a); attest(hiV, b); attest(host.querySelector('.col-head-label'), `between('px', [${a}, ${b}])`) }
-        const onInput = () => { const a = Math.min(+lo.value, +hi.value), b = Math.max(+lo.value, +hi.value); bounds.get('px').update([a, b]); paintBounds() }   // ONE write; the view re-bounds
+        const cur0 = bounds.px.get(); lo.value = String(cur0[0]); hi.value = String(cur0[1])
+        const paintBounds = () => { const [a, b] = bounds.px.get(); attest(loV, a); attest(hiV, b); attest(host.querySelector('.col-head-label'), `between('px', [${a}, ${b}])`) }
+        const onInput = () => { const a = Math.min(+lo.value, +hi.value), b = Math.max(+lo.value, +hi.value); bounds.px.set([a, b]); paintBounds() }   // ONE write; the view re-bounds
         lo.addEventListener('input', onInput); hi.addEventListener('input', onInput)
         host.append(ui); paintBounds()
       }
@@ -375,14 +373,14 @@ function selectOp(name) {
       host.innerHTML = '<div class="op-scalars"><div class="scalar-cell op-spark-cell"><code class="scalar-label"></code><div class="op-bigrow"><span class="scalar-val">—</span><span class="op-nudge"></span></div><canvas class="op-spark" height="40" aria-hidden="true"></canvas></div></div><p class="op-law"></p>'
       host.querySelector('.scalar-label').textContent = label
       P.spark = new Spark(host.querySelector('canvas'))
-      subs.push(view.connect({}, r => paintScalar(r.value)))   // v2 records: the initial value, then one per change
+      subs.push(view.connect(v => paintScalar(v)))   // called now with the value, then once in each commit that changes it
       break
     }
     case 'bool': {
       host.innerHTML = '<div class="bool-grid"><div class="bool-cell"><code class="bool-key"></code><span class="bool-val"></span></div></div><p class="op-law"></p>'
       host.querySelector('.bool-key').textContent = label
       P.companion = (cur.companionView ??= cur.companion())
-      subs.push(view.connect({}, r => paintBool(r.value)))
+      subs.push(view.connect(v => paintBool(v)))
       subs.push(P.companion.sink({ apply: () => paintBool(view[value]) }))   // the match count moves without the boolean flipping
       break
     }
@@ -390,7 +388,6 @@ function selectOp(name) {
     case 'groups': { host.append(head()); const b = document.createElement('div'); b.className = 'op-buckets op-buckets-b'; host.append(b); subs.push(view.sink({ init: () => paintGroups(), apply: () => paintGroups() })); break }
     case 'chips': { host.append(head()); const b = document.createElement('div'); b.className = 'distinct-chips'; host.append(b); subs.push(view.sink({ init: () => paintChips(), apply: () => paintChips() })); break }
     case 'keys': { host.append(head()); const b = document.createElement('div'); b.className = 'key-chips'; host.append(b); subs.push(view.sink({ init: () => paintKeys(), apply: () => paintKeys() })); break }
-    case 'log': { host.innerHTML = '<div class="col-head"><span class="col-head-label">change records</span><span class="col-head-count">newest first</span></div><div class="op-log"></div>'; paintLog(); break }
   }
   if (autoBench && !results.has(cur.name)) measureNow()
 }
@@ -456,20 +453,6 @@ function paintKeys() {
   const c = countEl(); c.textContent = ''; const nb = document.createElement('b'); attest(nb, P.view.rowCount()); c.append(nb, ' keys')
   const host = P.host.querySelector('.key-chips'); host.setAttribute('data-attested', 'runtime')
   syncList(host, ks, () => { const s = document.createElement('span'); s.className = 'kchip'; return s }, (s, x) => setText(s, x.v))
-}
-function paintLog() {
-  const log = P?.host.querySelector('.op-log')
-  if (!log) return
-  log.textContent = ''
-  for (const { c, seq } of tapLog) {
-    const row = document.createElement('div'); row.className = 'op-log-row'; row.setAttribute('data-attested', 'runtime')
-    const b = document.createElement('b'); b.textContent = c.type
-    const k = document.createElement('span'); k.className = 'op-k'; k.textContent = c.key.length ? c.key.join('.') : '(whole value)'
-    const s = document.createElement('span'); s.className = 'op-k'; s.textContent = ` · seq ${seq}`
-    const val = c.key.length === 0 ? '' : c.type === 'remove' ? '' : ` → ${typeof c.value === 'object' && c.value !== null ? `{ ${c.value.sym} ${c.value.side} ${c.value.qty} @ ${fixed(c.value.px, 2)} }` : fmtLeaf(c.key, c.value)}`
-    row.append(b, ' ', k, val, s)
-    log.append(row)
-  }
 }
 
 /* ======================================================================

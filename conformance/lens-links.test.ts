@@ -31,7 +31,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
-import { $, value, node, backed, Runtime } from '../api/index.ts'
+import { value, node, Runtime } from '../api/index.ts'
+// the handle the lens replaced: the model each link is checked against
+import { $, backed } from './model/handle.ts'
 import { lensOf, signalLinks } from '../api/lens.ts'
 import { Scope, runInScope } from '../kernel/scope.ts'
 import { Rand, sameValue, deeplyFrozen, show } from './value-kit.ts'

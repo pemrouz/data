@@ -74,7 +74,7 @@
         peer re-walks all 150,000 orders once per frame (O(N)), and the green baseline
         is <b>data</b> against the 16 ms budget. Bottom: the same library filtering
         231,083 flight rows as you brush — a brush is one
-        <code>filters.get(name).update([lo, hi])</code>, and <code>between</code> walks
+        <code>filters.at(name).set([lo, hi])</code>, and <code>between</code> walks
         only the rows entering or leaving the window. Every implementation is the real
         library doing the idiomatic thing; every number is this machine's.
       </p>
@@ -135,7 +135,7 @@
         ticks land in <b>one</b> consolidated commit, and <code>length(bucket)×2</code>,
         <code>filter→length</code> and <code>avg</code> move a counter apiece, so the frame
         cost is the flat line under the 16 ms budget. Right: 231,083 flight rows under four
-        brushes — a brush is one <code>filters.get(name).update([lo, hi])</code>;
+        brushes — a brush is one <code>filters.at(name).set([lo, hi])</code>;
         <code>between</code> walks only the rows crossing the boundary, and
         <code>intersect</code> and <code>length(fn)</code> fold the deltas. The figures
         are this machine's, measured as you watch.
@@ -145,7 +145,7 @@
     <!-- ===== c · follow one write — the write's journey in four cards ===== -->
     <div data-variant="c" data-label="follow one write">
       <div class="race-head">
-        <span class="race-title">follow one write · trades.t3.qty.update(v) · four sinks</span>
+        <span class="race-title">follow one write · trades.t3.qty.set(v) · four sinks</span>
         <div class="race-ctrl">
           <span class="ctrl fw-seq">seq <b id="race-seq-c">—</b></span>
           <span class="ctrl fw-dimctl">SCHEDULE_VERSION 6 · SCHEMA_VERSION 3</span>
@@ -158,9 +158,9 @@
         <div class="fw-plate" id="fw-write-c">
           <div class="fw-head"><span class="fw-no">1</span><h3>Write</h3><code class="fw-cap">render(list(trades))</code></div>
           <table class="fw-rows" id="fw-rows-c" aria-label="the trades source"></table>
-          <p class="fw-hint">drag the number — every move is <code>trades.t3.qty.update(v)</code></p>
+          <p class="fw-hint">drag the number — every move is <code>trades.t3.qty.set(v)</code></p>
 <pre class="code">const trades = $({ t3: { sym: 'NVDA', qty: 500, … }, … })
-batch(() => samples.forEach(v => trades.t3.qty.update(v)))</pre>
+batch(() => samples.forEach(v => trades.t3.qty.set(v)))</pre>
         </div>
 
         <!-- 2 · delta -->
@@ -328,7 +328,7 @@ wireSink(largest, wb => ingest(replica, wb.records))</pre>
         (<code>length(bucket)</code> is aggregate-decomposable: <span data-literal>O(1)</span> per delta) while every
         peer re-walks the whole book once per frame (O(N)); green is <b>data</b> against the
         <span data-literal>16 ms</span> budget. Right: <b id="race-cap-f-d">the</b> flight rows under four brushes — a brush is
-        one <code>filters.get(name).update([lo, hi])</code>; <code>between</code> walks only
+        one <code>filters.at(name).set([lo, hi])</code>; <code>between</code> walks only
         the rows crossing the boundary, <code>intersect</code> and <code>length(fn)</code>
         fold the deltas, and the ms/brush is that write, settle included, timed on every
         pointer move as you drag — under a peer, the same moves through that library's

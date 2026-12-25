@@ -105,8 +105,8 @@ function listener(kind: (typeof KINDS)[number], hs: [any, any]): Listener {
         return { read: () => J(h[value]), dispose: () => s.dispose() }
       }
       case 'fnSink': {
-        const s = h.sink((_v: unknown, c: any) => log.push(J([c.first, c.diff.map((e: any) => [e.op, e.key, e.row, e.prev, e.version]), c.order])))
-        return { read: () => J(h[value]), dispose: () => s.dispose() }
+        const s = h.connect((_v: unknown, c: any) => log.push(J([c.first, c.diff.map((e: any) => [e.op, e.key, e.row, e.prev, e.version]), c.order])))
+        return { read: () => J(h[value]), dispose: () => s.disconnect() }
       }
       case 'sorted': {
         const v = h.az('n')

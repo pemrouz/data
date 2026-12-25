@@ -1,6 +1,6 @@
 {
  "dependencies": 0,
- "tests": 830,
+ "tests": 826,
  "SCHEDULE_VERSION": 6,
  "SCHEMA_VERSION": 3,
  "operators": {
@@ -108,10 +108,6 @@
    "category": "holistic",
    "declarative": false
   },
-  "tap": {
-   "category": "iter",
-   "declarative": false
-  },
   "to": {
    "category": "holistic",
    "declarative": false
@@ -139,8 +135,8 @@
  },
  "reserved": [
   "get",
+  "at",
   "set",
-  "update",
   "insert",
   "remove",
   "patch",
@@ -182,7 +178,6 @@
   "map",
   "to",
   "reduce",
-  "tap",
   "median",
   "percentile",
   "quantile",
@@ -236,5 +231,5 @@
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-12-25T21:04:22.642Z"
+ "builtAt": "2026-12-25T22:37:35.628Z"
 }

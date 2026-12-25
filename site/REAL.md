@@ -58,19 +58,20 @@ the other variants stay on disk untouched and may keep their smoke.
 
 ## Engine facts you will use (verify signatures in the repo source before use; don't guess)
 - Sources: `$({ t1: {...}, … })` object-born (string keys); `$([ … ])` array-born (minted int keys,
-  order channel). Reads: `h[value]` (current value), `h.rowCount()`, `h.snapshot()`, `h.get(k)`.
-  Writes: `h.get(k).set('qty', 380)`, `h.t3.qty.update(380)`, `h.insert(row)`, `h.get(k).remove()`,
+  order channel); each gives a lens. Reads: `h[value]` or `h.get()` (current value), `h.rowCount()`,
+  `h.snapshot()`, `h.at(k).get()`. Writes: `h.at(k, 'qty').set(380)`, `h.t3.qty.set(380)`,
+  `h.insert(row)`, `h.at(k).remove()`,
   `h.patch(k, {...})`; `batch(() => {...})` = ONE commit (k writes → 1 delta per key).
-- Operators (registry names, 33): filter map gt lt gte lte between intersect union except · sum avg
+- Operators (registry names, 32): filter map gt lt gte lte between intersect union except · sum avg
   length group lengthBuckets some every · az za top limit reverse max min reduce distinct to quantile
-  percentile median · tap keys values. `length()` = count; `length(fn)` = counts per bucket
+  percentile median · keys values. `length()` = count; `length(fn)` = counts per bucket
   (`{ bucket: { value: N } }` wrappers — read ops/bucket.ts); `between(col, [lo,hi])` or
-  `between(col, boundsHandle)` (reactive bounds: `filters.get('hour')` then
-  `filters.get('hour').update([lo, hi])`); `za('qty', n)` = top-n descending; set ops take view
+  `between(col, boundsLens)` (reactive bounds: `filters.at('hour')` then
+  `filters.at('hour').set([lo, hi])`); `za('qty', n)` = top-n descending; set ops take view
   operands and never dedup; `median('px')` R-type-7.
 - Subscriptions: `v.sink({ init(snapshot, order?), apply(batch), wantsOrder? })` — batch =
   `{ seq, origin, rows: RowDelta[], order?, scalar? }`, RowDelta = `{ op: 'add'|'update'|'remove',
-  key, row?, prev?, path? }`; `v.connect(opts, fn)` (v2 records); `wireSink(v, wb => …, { origin,
+  key, row?, prev?, path? }`; `v.connect(fn)` (`fn(value, c)` now and once a commit), `v.connect(records)` (v2 records); `wireSink(v, wb => …, { origin,
   initial })` → WireBatch `{ keyDomain, seq, records: [{ t, k, v, prev, path, at }] }`;
   `ingest(target, records, { origin })` (one commit; per-record isolation); `lane(source, { origin })`.
 - Runtime: `runtime().seq`; `runtime().onCommit(c => …)` → `{ seq, origin, nodes: [{ id, deltas,

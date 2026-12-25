@@ -35,6 +35,7 @@ import { $, backed, batch, node, value, runtime } from '../api/index.ts'
 import type { RowBacking, Teller } from '../seam/backing.ts'
 import { RefBacking } from './backing-ref.ts'
 import { conform, conformScalar } from './harness.ts'
+import { into } from './model/records.ts'
 
 // A reference backing bound to a backed source, with `hook` run (once)
 // after the next notice data is told, and the read-again items told
@@ -187,7 +188,7 @@ test('C3 clause 4: the take\'s effects run after its views settle, each isolated
   })
   f.sink({ apply: () => void order.push('view') })
   gv.sink({ apply: () => void order.push('group') })
-  sum.connect({}, () => void order.push('sum'), { initial: false })
+  sum.connect(into(() => void order.push('sum')), { initial: false })
   ref.set('a', { v: 2 })
   ref.set('b', { v: 3 })
   let caught: unknown = null
@@ -291,7 +292,7 @@ test('C3 clause 4: a sort whose comparator throws is stopped (disposed); the sou
   conformScalar(total[node])
   const top = h.max('price')
   const told: unknown[] = []
-  top.connect({}, (r: any) => void told.push(r.value), { initial: false })
+  top.connect(into((r: any) => void told.push(r.value)), { initial: false })
   const o = h.az((x: any, y: any) => x.w.v - y.w.v)
   conform(o[node])
   ref.take() // turns listening on (B5)
@@ -339,7 +340,7 @@ test('C3 clause 5: a write from a take\'s effect to a plain source is the next c
     apply(b: any) {
       takeSeq = b.seq
       order.push('backed')
-      P.set('x', b.rows.length)
+      P.at('x').set(b.rows.length)
       inside = P.x[value] // queued: not applied yet
     },
   })
@@ -373,7 +374,7 @@ test('C3 clause 6: a take carries the runtime\'s default origin, so a sink with 
   const P = $({ x: 0 })
   const plain: symbol[] = []
   P.sink({ apply: (b: any) => void plain.push(b.origin) })
-  P.set('x', 1) // a plain write outside withOrigin: the runtime's default origin
+  P.at('x').set(1) // a plain write outside withOrigin: the runtime's default origin
   const dflt = plain[0]
   assert.strictEqual(typeof dflt, 'symbol')
   // a sink whose origin is that token is suppressed for takes as for plain writes
@@ -398,10 +399,10 @@ test('C3 clause 7: an attach inside a batch(), inside a take, or inside a take\'
   const attach = (name: string): void => void all.push({ name, r: replica(h) })
   // inside a batch(): the whole attach waits for the batch's commit
   batch(() => {
-    P.set('p', 1)
+    P.at('p').set(1)
     attach('in a batch')
     assert.strictEqual(all[0].r.inits, 0, 'no init inside the batch')
-    P.set('p', 2)
+    P.at('p').set(2)
   })
   assert.strictEqual(all[0].r.inits, 1)
   // inside a take, between two notices: init is the state after the whole take

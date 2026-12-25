@@ -36,7 +36,7 @@ const buys    = trades.filter(t =&gt; t.side === 'buy')
 const largest = buys.za('qty', 2)
 const volume  = buys.sum('qty')
 
-trades.t3.qty.update(380)   // → update t3 .qty 500 → 380</pre>
+trades.t3.qty.set(380)   // → update t3 .qty 500 → 380</pre>
         </div>
         <div class="snip">
           <h3>bound to the DOM</h3>
@@ -48,8 +48,8 @@ render(ol, list(largest, t =&gt;
   el('li', null, el('b', null, t.sym), t.qty)))
 
 batch(() =&gt; {
-  trades.t3.qty.update(380)
-  trades.t1.qty.update(260)
+  trades.t3.qty.set(380)
+  trades.t1.qty.set(260)
 })   // one commit, one paint</pre>
         </div>
       </div>
@@ -92,7 +92,7 @@ batch(() =&gt; {
         <div class="row"><span class="n"></span><span class="src" data-literal>trades.sink({ apply: b =&gt; console.log(b) })</span><span class="out"></span></div>
         <div class="row"><span class="n"></span><span class="src" data-literal>render(ol, list(largest, t =&gt; el('li', null, el('b', null, t.sym), t.qty)))</span><span class="out"></span></div>
         <div class="row"><span class="n"></span><span class="src" data-literal></span><span class="out"></span></div>
-        <div class="row"><span class="n"></span><span class="src" data-literal id="start-write-b">batch(() =&gt; trades.t3.qty.update(380))</span><span class="out"></span></div>
+        <div class="row"><span class="n"></span><span class="src" data-literal id="start-write-b">batch(() =&gt; trades.t3.qty.set(380))</span><span class="out"></span></div>
       </div>
 
       <!-- the ol line 10 renders into — the engine's real DOM output, live -->

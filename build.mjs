@@ -105,7 +105,7 @@ const dt = await import(u('devtools/entry.js'))
 assert.equal(typeof dt.inspect, 'function', 'devtools exports inspect')
 assert.equal(typeof $.inspect, 'function', 'the devtools entry attaches to $ outside a browser')
 const info = dt.inspect(rows)
-assert.ok(info && typeof info === 'object' && Object.keys(info).length > 0, 'inspect resolves a handle to its info')
+assert.ok(info && typeof info === 'object' && Object.keys(info).length > 0, 'inspect resolves a lens to its info')
 
 // data 5: a backed source over a small backing written here, with its own
 // encoder of fero's value form (objects, small whole numbers, ASCII text),
@@ -194,14 +194,14 @@ shell.take({ c: { n: 10, s: 'z' }, a: { n: 5, s: 'x' }, b: undefined }, 2) // no
 assert.equal(total[value], 15, 'a take told as notices lands in the fold')
 assert.equal(rt.seq, seq1 + 2, "one commit a take, on the source's runtime")
 assert.equal(runtime().seq, seq0, "no commit on the module's runtime")
-const a1 = server.get('a')[value]
-const a2 = server.get('a')[value]
+const a1 = server.at('a').get()
+const a2 = server.at('a').get()
 assert.deepEqual(a1, { n: 5, s: 'x' }, 'a read by key')
 assert.ok(Object.isFrozen(a1) && a1 !== a2, 'each read is a new frozen value')
 assert.equal(versionOf(server, 'a'), 2, 'versionOf reads the backing')
 assert.equal(versionOf(server, 'b'), undefined, 'a removed row has no version')
 assert.deepEqual(Object.keys(big2[value]), ['a', 'c'], 'a view gives text keys, in their order')
-assert.throws(() => server.set('d', { n: 1 }), /backed source/, 'writes on a backed source throw')
+assert.throws(() => server.at('d').set({ n: 1 }), /backed source/, 'writes on a backed source throw')
 total.dispose()
 big2.dispose()
 assert.deepEqual(shell.listens.at(-1), [false, null], 'the last listener gone, listening stops')
@@ -211,7 +211,7 @@ const rt2 = new Runtime()
 const plain = $({ a: { n: 1 } }, { runtime: rt2, name: 'plain' })
 const psum = plain.sum('n')
 const seq2 = rt2.seq
-plain.set('b', { n: 2 })
+plain.at('b').set({ n: 2 })
 lane(plain)([{ type: HOT.insert, key: ['c'], value: { n: 4 } }], [7])
 assert.equal(psum[value], 7, 'writes and the lane land on a source on its own runtime')
 assert.equal(rt2.seq, seq2 + 2, "two commits on the source's runtime")

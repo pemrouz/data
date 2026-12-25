@@ -67,7 +67,7 @@ test('rowElements: mirrors the binding recs; two mounts over ONE view concatenat
   eq(rowElements(d).length, 6)
 
   // membership tracks the view: a removed row leaves BOTH bindings
-  d.get('b').remove()
+  d.at('b').remove()
   same(rowElements(d).map((r) => r.key).sort(), ['a', 'a', 'c', 'c'])
 
   handle2.dispose()
@@ -75,7 +75,7 @@ test('rowElements: mirrors the binding recs; two mounts over ONE view concatenat
 
   // a never-rendered view has no rows; a non-target throws via resolveNode
   eq(rowElements($({ x: { t: 'X' } })).length, 0)
-  assert.throws(() => rowElements({}), /expected a data handle or DataNode/)
+  assert.throws(() => rowElements({}), /expected a data lens or DataNode/)
 })
 
 test('highlight: outlines every bound row; restore returns EXACT prior inline values, once', () => {

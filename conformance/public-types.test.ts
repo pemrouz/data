@@ -113,9 +113,10 @@ test('C5: the type programs stay four, and check.public.ts keeps backed() with i
   const fixture = read('types/check.public.ts')
   assert.match(fixture, /\bbacked<Row>\(myBacking/, 'backed() over a RowBacking')
   assert.match(fixture, /const myBacking: RowBacking = \{/, 'a RowBacking, every call implemented')
-  assert.match(fixture, /versionOf\(bk, 'a'\)/, 'versionOf on a backed handle')
-  // the negatives: every write verb refused on a backed handle, and a plain
-  // number refused where a RowNumber goes
-  for (const neg of [/@ts-expect-error[^\n]*\n\s*bk\.set\(/, /@ts-expect-error[^\n]*\n\s*bk\.a\.update\(/, /@ts-expect-error[^\n]*\n\s*bk\.insert\(/, /@ts-expect-error[^\n]*\n\s*myBacking\.read\(3,/])
+  assert.match(fixture, /versionOf\(bk, 'a'\)/, 'versionOf on a backed source')
+  // the negatives: every write verb refused on a backed source's lens (at a
+  // row, by a step, at a field, on its root), and a plain number refused
+  // where a RowNumber goes
+  for (const neg of [/@ts-expect-error[^\n]*\n\s*bk\.at\('a'\)\.set\(/, /@ts-expect-error[^\n]*\n\s*bk\.a\.set\(/, /@ts-expect-error[^\n]*\n\s*bk\.a\.val\.set\(/, /@ts-expect-error[^\n]*\n\s*bk\.insert\(/, /@ts-expect-error[^\n]*\n\s*myBacking\.read\(3,/])
     assert.match(fixture, neg)
 })

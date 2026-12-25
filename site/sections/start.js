@@ -3,7 +3,7 @@
    b · twelve lines (THE PICK) — REAL. The twelve lines on the panel EXECUTE against the page's
        engine (`api` from ../engine.js = api/index.ts, type-stripped, the page's one runtime):
        the source, buys, largest, volume, a sink that captures its batch, a render into the
-       small live <ol> under the panel, then `batch(() => trades.t3.qty.update(n))`. Every
+       small live <ol> under the panel, then `batch(() => trades.t3.qty.set(n))`. Every
        `// →` is read off the engine / the DOM at the moment its line runs and stamped
        data-attested (runtime | measured). Nothing on this panel is typed by hand except the
        program text itself (.src, data-literal).
@@ -110,9 +110,9 @@ if (root) {
         const src = c.nodes.find(x => x.id === trades[node].id)
         fired.push([ROW.batch, `${commits} commit · ${src ? src.deltas : 0} delta`, 'runtime'])
       })
-      writeLine.textContent = `batch(() => trades.t3.qty.update(${n}))`
+      writeLine.textContent = `batch(() => trades.t3.qty.set(${n}))`
       highlight(writeLine)
-      try { batch(() => trades.t3.qty.update(n)) } finally { hook.dispose(); capture = null }
+      try { batch(() => trades.t3.qty.set(n)) } finally { hook.dispose(); capture = null }
       return fired
     }
 

@@ -114,7 +114,7 @@ function resolveSource(target: unknown, verb: string): SourceNode<any> {
       `data: ${verb}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`,
     )
   throw new Error(
-    `data: ${verb}() target must be a source — pass the api handle of a $() source or a raw SourceNode (operator views are read-only projections)`,
+    `data: ${verb}() target must be a source — pass the root lens of a $() source or a raw SourceNode (operator views are read-only projections)`,
   )
 }
 
@@ -125,7 +125,7 @@ function resolveNode(target: unknown): DataNode<any> {
       ? (target as any)[NODE]
       : undefined
   if (n instanceof DataNode) return n
-  throw new Error('data: wireSink() target must be a view — pass an api handle or a raw node')
+  throw new Error('data: wireSink() target must be a view — pass a view\'s root lens or a raw node')
 }
 
 // Reject/flush-error delivery shared by ingest() and lane(). Clause 10d
@@ -446,7 +446,7 @@ export function versionOf(target: IngestTarget, key: RowKey): number | undefined
   if (n instanceof BackedSource) return n.versionOf(key)
   if (target instanceof BackedSource) return target.versionOf(key)
   throw new Error(
-    'data: versionOf() target must be a source — pass the api handle of a $() or backed() source, or a raw SourceNode (an operator view keeps no version of its own)',
+    'data: versionOf() target must be a source — pass the root lens of a $() or backed() source, or a raw SourceNode (an operator view keeps no version of its own)',
   )
 }
 

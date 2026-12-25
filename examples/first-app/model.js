@@ -24,15 +24,15 @@ export function board () {
     // Each write below is one change. Every view above follows it.
     add (title, hours) {
       const key = 't' + ++last
-      tasks.set(key, { title, hours, done: false })
+      tasks.at(key).set({ title, hours, done: false })
       return key
     },
     toggle (key) {
       const task = rowOf(tasks, key)
-      if (task) tasks.get(key).set('done', !task.done)
+      if (task) tasks.at(key, 'done').set(!task.done)
     },
     remove (key) {
-      tasks.get(key).remove()
+      tasks.at(key).remove()
     },
   }
 }

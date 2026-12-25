@@ -124,6 +124,14 @@ const { handOut } = await import('../kernel/node.ts')
 const LENS_FILE = new URL('../api/lens.ts', import.meta.url)
 const lensMod: any = existsSync(LENS_FILE) ? await import(LENS_FILE.href) : null
 const HANDLE = lensMod === null || process.env.M7_HANDLE === '1'
+// Since the switch (B6) the api gives lenses, and today's handle is the
+// test side's model (conformance/model/handle.ts: the handle's code as it
+// was), made over the same node; on a tree before the switch the api's
+// own. Its ways here, and part 1's sink(fn) and D1's reader below, are
+// that handle.
+const MODEL_FILE = new URL('../conformance/model/handle.ts', import.meta.url)
+const model: any = existsSync(MODEL_FILE) ? await import(MODEL_FILE.href) : null
+const handleOf = (s: any): any => (model === null ? s : model.handleFor(s[node]))
 
 declare const global: any
 if (typeof global.gc !== 'function') {
@@ -170,6 +178,7 @@ const per = (t0: bigint, ops: number) => Number(process.hrtime.bigint() - t0) / 
 function waysAt(N: number): { ways: Way[]; s: any } {
   const keys = keysOf(N)
   const s = sourceOf(keys)
+  const lensS = s
   const src = s[node]
   const SK: string[] = new Array(OPS)
   for (let j = 0; j < OPS; j++) SK[j] = keys[(j * 7919) % N]
@@ -217,6 +226,7 @@ function waysAt(N: number): { ways: Way[]; s: any } {
 
   if (HANDLE) {
     // today's handle
+    const s = handleOf(lensS)
     add('handle: two steps and [value], one key', (ops) => {
       let acc = 0
       const t0 = t()
@@ -359,8 +369,8 @@ function keptBytes(make: (s: any) => (k: string) => number): number {
 const bytes: { name: string; b: number; judged: boolean }[] = []
 bytes.push({ name: 'direct: src.get(k), one deep', b: keptBytes((s) => (k) => (s[node].get(k) === undefined ? 0 : 1)), judged: false })
 if (HANDLE) {
-  bytes.push({ name: 'handle: d[k][value], one deep', b: keptBytes((s) => (k) => (s[k][value] === undefined ? 0 : 1)), judged: false })
-  bytes.push({ name: 'handle: d[k].n[value], two deep', b: keptBytes((s) => (k) => s[k].n[value]), judged: false })
+  bytes.push({ name: 'handle: d[k][value], one deep', b: keptBytes((s) => { const h = handleOf(s); return (k) => (h[k][value] === undefined ? 0 : 1) }), judged: false })
+  bytes.push({ name: 'handle: d[k].n[value], two deep', b: keptBytes((s) => { const h = handleOf(s); return (k) => h[k].n[value] }), judged: false })
 }
 if (lensMod !== null) {
   const lensRead = (deep: boolean) => (s: any) => {
@@ -416,7 +426,7 @@ const linkReadings = new Map<number, Reading>()
     }
     way('write, one key, no listener', () => {})
     way("write, one key, part 1's sink(fn) on the root", (s, tell) =>
-      s.sink((_v: unknown, c: any) => {
+      handleOf(s).sink((_v: unknown, c: any) => {
         if (!c.first) tell()
       }),
     )
@@ -427,7 +437,7 @@ const linkReadings = new Map<number, Reading>()
         }),
       )
     // m6's form: get(k).connect({}, fn, { clone: false, initial: false })
-    way("write, one key, D1's reader of the row", (s, tell) => s.get(k1).connect({}, tell, { clone: false, initial: false }))
+    way("write, one key, D1's reader of the row", (s, tell) => handleOf(s).get(k1).connect({}, tell, { clone: false, initial: false }))
     if (lensMod !== null)
       way('write, one key, the lens: a link at the row', (s, tell) =>
         lensMod.lensOf(s[node])[k1].connect((_v: unknown, c: any) => {

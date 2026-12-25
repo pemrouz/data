@@ -10,8 +10,7 @@
 // a filter's dependency, and make views at random points inside them: over
 // the sources, over views made before the batch (reactive ones among them),
 // over views made earlier in the same batch, and over mirrors that move (to
-// a view made in this batch too, and back; to a mirror, or to a tap of one,
-// too). Reactive arguments include views
+// a view made in this batch too, and back; to a mirror too). Reactive arguments include views
 // of reactive views (a threshold from the min of a reactive gt, a window
 // from the length of one, a between's bounds from a to() of one); set
 // operators take two views of one source, each made before the batch or in
@@ -31,7 +30,7 @@
 // by n has no ties: a tie follows the order rows came in, which differs in
 // the same way.
 //
-// A mirror may be made over a mirror or over a tap of one: when the inner
+// A mirror may be made over a mirror: when the inner
 // mirror moves from an ordered view to an unordered one, or back, the outer
 // one reads what a mirror made then over it reads, rows and order. A
 // dispose takes the view and every node below it, as a scope's end does,
@@ -56,7 +55,7 @@
 // after a write now and then) and after it, and a sink attached to it as it
 // goes (deferred to the commit, inside a batch: clause 7) gets that state
 // first and is told nothing after. Every kind whose rows are its parents'
-// (an order, between, a set operator, tap, values) is met so.
+// (an order, between, a set operator, values) is met so.
 
 import { test } from 'node:test'
 import assert from 'node:assert'
@@ -85,59 +84,57 @@ type Spec = {
 }
 const KINDS: Spec[] = [
   { name: 'filter', scalar: false, base: true, make: (h) => h.filter((r: Row) => r.n > 300) },
-  { name: 'filter dep', scalar: false, base: true, make: (h, c) => h.filter((r: Row) => r.n > c.get('t')[value], c) },
+  { name: 'filter dep', scalar: false, base: true, make: (h, c) => h.filter((r: Row) => r.n > c.at('t')[value], c) },
   // n * 2 + 0.5: a map's n is never a whole number, nor another level's
   { name: 'map', scalar: false, base: true, make: (h) => h.map((r: Row) => ({ id: r.id, n: r.n * 2 + 0.5, m: r.m })) },
   { name: 'az', scalar: false, base: true, make: (h) => h.az(byN) },
   { name: 'az n', scalar: false, base: true, make: (h) => h.az('n') },
   { name: 'za 3', scalar: false, base: true, make: (h) => h.za(byN, 3) },
   { name: 'za n 3', scalar: false, base: true, make: (h) => h.za('n', 3) },
-  { name: 'za reactive k', scalar: false, base: true, make: (h, c) => h.za(byN, c.get('k')) },
-  { name: 'gt reactive t', scalar: false, base: true, make: (h, c) => h.gt('n', c.get('t')) },
+  { name: 'za reactive k', scalar: false, base: true, make: (h, c) => h.za(byN, c.at('k')) },
+  { name: 'gt reactive t', scalar: false, base: true, make: (h, c) => h.gt('n', c.at('t')) },
   { name: 'gt 500', scalar: false, base: true, make: (h) => h.gt('n', 500) },
-  { name: 'gt by min of reactive', scalar: false, base: true, make: (h, c) => h.gt('n', h.gt('n', c.get('t')).min('n')) },
-  { name: 'za by length of reactive', scalar: false, base: true, make: (h, c) => h.za(byN, h.gt('n', c.get('t')).length()) },
+  { name: 'gt by min of reactive', scalar: false, base: true, make: (h, c) => h.gt('n', h.gt('n', c.at('t')).min('n')) },
+  { name: 'za by length of reactive', scalar: false, base: true, make: (h, c) => h.za(byN, h.gt('n', c.at('t')).length()) },
   {
     name: 'za by length of dep filter',
     scalar: false,
     base: true,
-    make: (h, c) => h.za('n', h.filter((r: Row) => r.n > c.get('t')[value], c).length()),
+    make: (h, c) => h.za('n', h.filter((r: Row) => r.n > c.at('t')[value], c).length()),
   },
   {
     name: 'filter dep on min of reactive',
     scalar: false,
     base: true,
     make: (h, c) => {
-      const mn = h.gt('n', c.get('t')).min('n')
+      const mn = h.gt('n', c.at('t')).min('n')
       return h.filter((r: Row) => r.n >= (mn[value] ?? 0), mn)
     },
   },
-  { name: 'gt by max of between reactive', scalar: false, base: true, make: (h, c) => h.gt('n', h.between('n', c.get('w')).max('n')) },
+  { name: 'gt by max of between reactive', scalar: false, base: true, make: (h, c) => h.gt('n', h.between('n', c.at('w')).max('n')) },
   { name: 'between', scalar: false, base: true, make: (h) => h.between('n', [200, 800]) },
-  { name: 'between reactive', scalar: false, base: true, make: (h, c) => h.between('n', c.get('w')) },
+  { name: 'between reactive', scalar: false, base: true, make: (h, c) => h.between('n', c.at('w')) },
   { name: 'between by to', scalar: false, base: true, make: (h, c) => h.between('n', c.to((o: any) => [o.t - 250, o.t + 250])) },
-  { name: 'between by to of reactive', scalar: false, base: true, make: (h, c) => h.between('n', h.gt('n', c.get('t')).to(spanOf)) },
+  { name: 'between by to of reactive', scalar: false, base: true, make: (h, c) => h.between('n', h.gt('n', c.at('t')).to(spanOf)) },
   { name: 'union', scalar: false, base: true, make: (h) => h.union(h.filter((r: Row) => r.n % 2 === 0)) },
   { name: 'intersect', scalar: false, base: true, make: (h) => h.intersect(h.filter((r: Row) => r.n % 3 === 0)) },
   { name: 'except', scalar: false, base: true, make: (h) => h.except(h.filter((r: Row) => r.n % 3 === 0)) },
   { name: 'union2', scalar: false, base: true, two: true, make: (h, _c, h2) => h.union(h2) },
   { name: 'intersect2', scalar: false, base: true, two: true, make: (h, _c, h2) => h.intersect(h2) },
   { name: 'except2', scalar: false, base: true, two: true, make: (h, _c, h2) => h.except(h2) },
-  { name: 'tap', scalar: false, base: true, make: (h) => h.tap(() => {}) },
-  { name: 'tap records', scalar: false, base: true, make: (h) => h.tap((_r: unknown) => {}) },
   { name: 'mirror', scalar: false, base: true, make: (h) => h.mirror() },
   { name: 'group', scalar: false, base: false, make: (h) => h.group((r: Row) => (r.n % 3 === 0 ? 'x' : 'y')) },
   { name: 'keys', scalar: false, base: false, make: (h) => h.keys() },
   { name: 'values', scalar: false, base: false, make: (h) => h.values() },
   { name: 'distinct', scalar: false, base: false, make: (h) => h.distinct((r: Row) => r.n % 4) },
-  { name: 'top k of n', scalar: false, base: false, make: (h, c) => h.map((r: Row) => r.n).top(c.get('k')) },
+  { name: 'top k of n', scalar: false, base: false, make: (h, c) => h.map((r: Row) => r.n).top(c.at('k')) },
   { name: 'sum', scalar: true, base: false, make: (h) => h.sum('n') },
   { name: 'sum by to col', scalar: true, base: false, make: (h, c) => h.sum(c.to((o: any) => o.col)) },
-  { name: 'sum reactive col', scalar: true, base: false, make: (h, c) => h.sum(c.get('col')) },
+  { name: 'sum reactive col', scalar: true, base: false, make: (h, c) => h.sum(c.at('col')) },
   { name: 'avg', scalar: true, base: false, make: (h) => h.avg('n') },
   { name: 'length', scalar: true, base: false, make: (h) => h.length() },
   { name: 'max', scalar: true, base: false, make: (h) => h.max('n') },
-  { name: 'min reactive col', scalar: true, base: false, make: (h, c) => h.min(c.get('col')) },
+  { name: 'min reactive col', scalar: true, base: false, make: (h, c) => h.min(c.at('col')) },
   { name: 'median', scalar: true, base: false, make: (h) => h.median('n') },
   { name: 'some', scalar: true, base: false, make: (h) => h.some((r: Row) => r.n > 900) },
   { name: 'every', scalar: true, base: false, make: (h) => h.every((r: Row) => r.n > 50) },
@@ -158,7 +155,7 @@ const kind = (name: string) => KINDS.find((k) => k.name === name) as Spec
 // such a view keeps a copy of them while a parent can still change them
 const THROUGH = [
   'az', 'az n', 'za 3', 'za n 3', 'za reactive k', 'between', 'between reactive', 'between by to', 'between by to of reactive',
-  'union', 'intersect', 'except', 'union2', 'intersect2', 'except2', 'tap', 'tap records', 'values', 'top k of n', 'limit 2', 'reverse',
+  'union', 'intersect', 'except', 'union2', 'intersect2', 'except2', 'values', 'top k of n', 'limit 2', 'reverse',
 ]
 
 interface View {
@@ -178,9 +175,8 @@ interface View {
   path: string
 }
 
-// a mirror, or a tap over one: it keeps its parent's order
-const keepsOrder = (v: View | null): boolean =>
-  v !== null && v.spec !== null && (v.spec.name === 'mirror' || (v.spec.name.startsWith('tap') && keepsOrder(v.base)))
+// a mirror: it keeps its parent's order
+const keepsOrder = (v: View | null): boolean => v !== null && v.spec !== null && v.spec.name === 'mirror'
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v ?? null))
 // distinct's row for a value is the first to come: compared by its values
 const readOf = (v: View) => (v.spec?.name === 'distinct' ? Object.keys(plain(v.h[value])).sort() : plain(v.h[value]))
@@ -299,26 +295,26 @@ test('views made at random points inside batches each take the batch once (seede
           const k = 'k' + R.int(9)
           const n = uniqN(S)
           const m = R.int(1000)
-          if (!ks.includes(k)) w((S) => S.set(k, { id: k, n, m }))
-          else w((S) => S.get(k).set('n', n))
+          if (!ks.includes(k)) w((S) => S.at(k).set({ id: k, n, m }))
+          else w((S) => S.at(k).at('n').set(n))
         } else if (op === 1) {
           const k = R.pick(ks)
-          w((S) => S.get(k).remove())
+          w((S) => S.at(k).remove())
         } else if (op === 2) {
           const k = R.pick(ks)
           const n = uniqN(S)
           const m = R.int(1000)
-          w((S) => S.set(k, { id: k, n, m }))
+          w((S) => S.at(k).set({ id: k, n, m }))
         } else if (op === 3) {
           const k = R.pick(ks)
-          const was = S.get(k)[value].n
+          const was = S.at(k)[value].n
           const n = uniqN(S)
-          w((S) => S.get(k).set('n', n))
-          if (R.chance(0.5)) w((S) => S.get(k).set('n', was)) // put back
+          w((S) => S.at(k).at('n').set(n))
+          if (R.chance(0.5)) w((S) => S.at(k).at('n').set(was)) // put back
         } else {
           const k = R.pick(ks)
           const m = R.int(1000)
-          w((S) => S.get(k).set('m', m))
+          w((S) => S.at(k).at('m').set(m))
         }
       } else if (which < 7) {
         const ks = live(A)
@@ -329,7 +325,7 @@ test('views made at random points inside batches each take the batch once (seede
           w((_S, A) => A.insert({ ...row }, at))
         } else if (op === 1) {
           const k = R.pick(ks)
-          w((_S, A) => A.get(k).remove())
+          w((_S, A) => A.at(k).remove())
         } else if (op === 2) {
           // an order change alone: the row moves in the array (the twin's
           // keys are the same minted keys: the same writes in the same order)
@@ -340,26 +336,26 @@ test('views made at random points inside batches each take the batch once (seede
         } else {
           const k = R.pick(ks)
           const n = uniqN(A)
-          w((_S, A) => A.get(k).set('n', n))
+          w((_S, A) => A.at(k).at('n').set(n))
         }
       } else {
         const op = R.int(5)
         if (op === 0) {
           const t = R.int(1000)
-          w((_S, _A, C) => C.set('t', t))
+          w((_S, _A, C) => C.at('t').set(t))
         } else if (op === 1) {
           const k = 1 + R.int(4)
-          w((_S, _A, C) => C.set('k', k))
+          w((_S, _A, C) => C.at('k').set(k))
         } else if (op === 2) {
           const lo = R.int(500)
           const hi = lo + R.int(500)
-          w((_S, _A, C) => C.set('w', [lo, hi]))
+          w((_S, _A, C) => C.at('w').set([lo, hi]))
         } else if (op === 3) {
           const col = R.pick(['n', 'm'])
-          w((_S, _A, C) => C.set('col', col))
+          w((_S, _A, C) => C.at('col').set(col))
         } else {
           const z = R.int(1e9)
-          w((_S, _A, C) => C.set('z', z)) // C commits: a queued batch, if one waits, runs
+          w((_S, _A, C) => C.at('z').set(z)) // C commits: a queued batch, if one waits, runs
         }
       }
     }
@@ -391,7 +387,7 @@ test('views made at random points inside batches each take the batch once (seede
         lastMade !== null && lastMade.batch === batchNo && !lastMade.base.dead && !lastMade.base.cut && R.chance(0.25)
       const base = again ? (lastMade as { base: View }).base : R.pick(bases())
       let spec = again ? (lastMade as { spec: Spec }).spec : R.pick(KINDS)
-      if (!again && keepsOrder(base) && R.chance(0.3)) spec = kind('mirror') // a mirror over a mirror, or a tap of one
+      if (!again && keepsOrder(base) && R.chance(0.3)) spec = kind('mirror') // a mirror over a mirror
       let base2: View | null = null
       if (spec.two === true) {
         const others = bases().filter((b) => b.root === base.root && b !== base)
@@ -442,7 +438,7 @@ test('views made at random points inside batches each take the batch once (seede
       const to = bornHere.length > 0 && R.chance(0.5) ? R.pick(bornHere) : R.pick(to_)
       try {
         const prev = m.base as View
-        // ordered to unordered, or back, with a mirror or a tap of one over it
+        // ordered to unordered, or back, with a mirror over it
         const turns =
           (m.h[node].currentOrder() === null) !== (to.h[node].currentOrder() === null) &&
           views.some((o) => !o.dead && o.base === m && keepsOrder(o))
@@ -579,7 +575,7 @@ test('views made at random points inside batches each take the batch once (seede
       steps(2 + R.int(5), depth === 1 ? 'queued' : depth === 2 ? 'queued2' : 'queued3')
       if (depth < 3 && R.chance(0.6)) {
         queue.push(queued(depth + 1))
-        C.set('z', R.int(1e9)) // C commits after this batch: its effect opens the next level
+        C.at('z').set(R.int(1e9)) // C commits after this batch: its effect opens the next level
       }
     }
     // the same chain of views, made now over the twin: one fresh view for
@@ -667,7 +663,7 @@ test('views made at random points inside batches each take the batch once (seede
           }
           if (shape >= 6) {
             queue.push(queued(1))
-            C.set('z', R.int(1e9))
+            C.at('z').set(R.int(1e9))
           }
         })
         if (R.chance(0.5)) write() // a bare write between batches

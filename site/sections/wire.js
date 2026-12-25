@@ -69,7 +69,7 @@ function init(root) {
   const mkRow = (side, k, row) => {
     const tr = document.createElement('div')
     tr.className = 'wire-tr'; tr.setAttribute('role', 'row'); tr.tabIndex = 0; tr.dataset.k = k
-    tr.title = `${side.v}.get('${k}').set('qty', …) — click to write`
+    tr.title = `${side.v}.at('${k}', 'qty').set(…) — click to write`
     attest(span('c-k', tr), String(k), 'runtime')
     span('c-sym', tr); span('c-side', tr); span('c-qty', tr); span('c-px', tr)
     fill(tr, row, false)
@@ -146,7 +146,7 @@ function init(root) {
   let crossed = 0, echoed = 0, inflight = null, inIngest = false, viaT = 0, wired = false
   const queue = []
   const landings = []
-  // probe hook (tools + scratch scripts): the handles are exposed so a reviewer can write to either
+  // probe hook (tools + scratch scripts): the lenses are exposed so a reviewer can write to either
   // runtime behind the wire's back and watch the fold line say "diverged"
   window.__wire = { crossed: 0, echoed: 0, landings, seqA: () => S.A.rt.seq, seqB: () => rtB.seq, identical: null, inflight: () => inflight !== null, here, there, rtB, fromWire }
   attest(crossedEl, crossed, 'runtime'); attest(echoedEl, echoed, 'runtime')
@@ -218,9 +218,9 @@ function init(root) {
   function write(side, ks) {
     if (!wired) attach()
     if (inflight) { queue.push([side, ks]); return }
-    ks = ks.filter(k => side.h.get(k).snapshot() !== undefined)
+    ks = ks.filter(k => side.h.at(k).get() !== undefined)
     if (!ks.length) return
-    const one = k => side.h.get(k).set('qty', bump(side.h.get(k).snapshot().qty))
+    const one = k => side.h.at(k, 'qty').set(bump(side.h.at(k).get().qty))
     try {
       if (ks.length > 1) side.rt.batch(() => { for (const k of ks) one(k) })
       else one(ks[0])
@@ -228,7 +228,7 @@ function init(root) {
     // the foot prints the call just issued, its value read back from the WireBatch the engine emitted
     const recs = inflight ? inflight.wb.records : []
     const val = k => { const r = recs.find(r => r.k === k); return r ? `<b data-attested="runtime">${esc(r.v)}</b>` : '…' }
-    const calls = ks.map(k => `${side.v}.get('${k}').set('qty', ${val(k)})`)
+    const calls = ks.map(k => `${side.v}.at('${k}', 'qty').set(${val(k)})`)
     side.last.innerHTML = `<code>${ks.length > 1 ? `${side.batchName}(() => { ${calls.join('; ')} })` : calls[0]}</code>`
   }
 

@@ -497,7 +497,7 @@ export function between   (
       typeof el === 'object' && ((el       )[Symbol.for('data.v4.node')] !== undefined || el instanceof DataNode)
     throw new Error(
       handleLike
-        ? "data: between() bounds must be plain numbers — v2's [$(lo), $(hi)] two-handle tuple is gone: drive both ends from ONE bounds child, between(col, bounds.get('range')) where range holds [lo, hi]"
+        ? "data: between() bounds must be plain numbers — v2's [$(lo), $(hi)] two-handle tuple is gone: drive both ends from ONE bounds lens, between(col, bounds.range) where range holds [lo, hi]"
         : `data: between() bounds must be numbers, got ${typeof el}`,
     )
   }

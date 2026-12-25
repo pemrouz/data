@@ -67,23 +67,26 @@ export const SCHEDULE_VERSION = 6
                                               
 
 // ── Reserved names ───────────────────────────────────────────────────────────
-// The versioned reserved-name set: property access on these names resolves to
-// operators/built-ins, never to data children. `get(key)` is the total,
-// collision-free child read. Frozen for all of v3 — new operators may only
-// claim new names in a major.
+// The versioned reserved-name set: the names a call on a lens takes as a
+// verb or an operator (data 5, D2's switch). A name is a key until it is
+// called (d.filter is the key "filter"; d.filter(fn) is the operator), so
+// no name here hides a row's key any more; a key so named is read or
+// written like any other. at() is the lens's own step; update and tap went
+// with the switch (set(v) and connect(fn) took their places); sink stays
+// for its object form. New operators may only claim new names in a major.
 export const RESERVED                      = new Set([
-  // built-ins
-  'get', 'set', 'update', 'insert', 'remove', 'patch', 'ingest', 'connect',
+  // verbs
+  'get', 'at', 'set', 'insert', 'remove', 'patch', 'ingest', 'connect',
   'snapshot', 'raf', 'first', 'last', 'mirror', 'dispose',
-  'sink', // v4 (a major): the native batch subscription (W2)
+  'sink', // v4 (a major): the native batch subscription (W2); data 5: its object form
   'promote', // v4: pre-pay the container-adoption spike (W11)
-  'each', 'rowCount', // v4: the no-copy read protocol on the handle (W9)
+  'each', 'rowCount', // v4: the no-copy read protocol (W9)
   // operators
   'filter', 'between', 'gt', 'lt', 'gte', 'lte',
   'az', 'za', 'top', 'limit', 'page',
   'length', 'sum', 'avg', 'max', 'min', 'some', 'every',
   'intersect', 'union', 'except',
-  'group', 'distinct', 'map', 'to', 'reduce', 'tap',
+  'group', 'distinct', 'map', 'to', 'reduce',
   'median', 'percentile', 'quantile', // v4: the quantile family (W13)
   'keys', 'values', 'reverse', 'join',
 ])

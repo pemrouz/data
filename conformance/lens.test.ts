@@ -30,7 +30,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { inspect } from 'node:util'
-import { $, value, node, backed, Runtime } from '../api/index.ts'
+import { value, node, Runtime } from '../api/index.ts'
+// the handle the lens replaced: the model each lens is checked against
+import { $, backed } from './model/handle.ts'
 import { lensOf } from '../api/lens.ts'
 import { LENS, lensAt, DataNode } from '../kernel/node.ts'
 import { Rand, sameValue, deeplyFrozen, show } from './value-kit.ts'
@@ -525,7 +527,7 @@ test('a name is a key until it is called: the call takes the last step as the ve
   assert.throws(() => d.a.frob(), /data: frob\(\) — no verb or operator of that name on \[data source#\d+ \.a\] \(a name is a key until it is called: \.frob alone is the key "frob"\)/)
   assert.throws(() => d.a.update(1), /data: update\(v\) is not a verb of the lens — write with set\(v\)/)
   assert.throws(() => d.tap(() => {}), /data: tap\(\) is not a verb of the lens/)
-  assert.throws(() => d.each(() => {}), /data: each\(\) is not a verb of the lens yet/)
+  assert.throws(() => d.a.each(() => {}), /data: each\(\) applies to a view's root lens, not a path below it/)
 })
 
 test('the seven probe names read undefined, so a lens is not a promise nor has a JSON form; a key so named takes at()', async () => {
@@ -754,4 +756,72 @@ test('the plants the seeded runs must see: a lens at a path is not a function to
   const { d } = pair()
   assert.ok(typeof d.a === 'function' && lensAt(d.a) !== null)
   assert.ok(!(d instanceof DataNode))
+})
+
+// ── B6: the switch ────────────────────────────────────────────────────────────
+
+test('B6, the switch: $(), backed(), handleFor() and every operator give a lens; the forms L2 keeps on a view\'s root, refused at a path; the traps that read rows answer nothing; each refusal names the way', async () => {
+  const api = await import('../api/index.ts')
+  const { RESERVED } = await import('../contract/index.ts')
+  const { registry } = await import('../ops/registry.ts')
+  const d = api.$({ a: { n: 1 }, b: { n: 5 } })
+  const big = d.filter((r: any) => r.n > 2)
+  const bk = api.backed(new RefBacking({ seed: 3 }), { runtime: new Runtime() })
+  for (const [what, l] of [['$()', d], ['an operator', big], ['handleFor()', api.handleFor(d[node])], ['backed()', bk], ['a scalar', d.sum('n')]] as const)
+    assert.ok(typeof l === 'function' && lensAt(l) !== null, `${what} gives a lens`)
+  assert.equal(api.handleFor(d[node])[node], d[node], 'handleFor(node) is a root lens over that node')
+  assert.throws(() => api.handleFor({} as any), /data: handleFor\(\) takes a node \(a DataNode\) and gives its root lens/)
+  assert.throws(() => api.$(d as any), /data: \$\(lens\) would copy through the live lens — use lens\.mirror\(\)/)
+
+  // the traps that read rows answer nothing (L2); [node] and [value] still answer `in`
+  for (const k of ['a', 'length', 'name', 'prototype']) assert.equal(k in d, false, `'${k}' in d`)
+  assert.ok(node in d && value in d)
+  assert.deepEqual(Object.keys(d), [])
+  assert.deepEqual(Reflect.ownKeys(d), [])
+  assert.equal(Object.getOwnPropertyDescriptor(d, 'a'), undefined)
+  assert.throws(() => { (d as any).a = 1 }, /data: assignment \(\.a = v\) is not a write — write with set\(v\) at the path: \.at\("a"\)\.set\(v\)/)
+  assert.throws(() => { (d as any)[value] = 1 }, /data: \[value\] is read-only — write at a path below the root: d\.at\(k\)\.set\(row\)/)
+  assert.throws(() => { delete (d as any).a.n }, /data: delete is not a write — remove at the path: \.at\("n"\)\.remove\(\) \(\[data source#\d+ \.a\]\)/)
+  assert.deepEqual(d.get(), { a: { n: 1 }, b: { n: 5 } }, 'nothing was written')
+
+  // the forms L2 keeps, on a view's root
+  const s = d.snapshot()
+  assert.deepEqual(s, { a: { n: 1 }, b: { n: 5 } })
+  assert.ok(!Object.isFrozen(s) && Object.isFrozen(s.a), 'snapshot(): the container is the caller\'s, its rows are frozen')
+  assert.ok(Object.isFrozen(d.snapshot({ freeze: true })), 'snapshot({ freeze: true }) freezes the container too')
+  const seen: unknown[] = []
+  d.each((k: unknown, row: unknown) => seen.push([k, row]))
+  assert.deepEqual(seen, [['a', { n: 1 }], ['b', { n: 5 }]])
+  assert.throws(() => d.each(d as any), /data: each\(fn\) takes a function \(key, row\) => … — it visits the view's rows, keys as text/)
+  assert.throws(() => d.each(), /data: each\(fn\) takes a function/)
+  assert.equal(d.rowCount(), 2)
+  assert.equal(big.rowCount(), 1)
+  const az = d.az('n')
+  assert.deepEqual([az.first().get(), az.last().get()], [{ n: 1 }, { n: 5 }], 'first() and last(): a lens at the edge key')
+  assert.equal(String(az.first()), String(az.at('a')))
+  const m = big.mirror()
+  assert.deepEqual(m.get(), { b: { n: 5 } })
+  m.set(d)
+  assert.deepEqual(m.get(), { a: { n: 1 }, b: { n: 5 } }, 'a mirror\'s set(view) moves it')
+  assert.throws(() => m.set(d, big), /data: a mirror's set\(view\) takes one view — m\.set\(view\) moves the mirror to it \(got 2 arguments\)/)
+  assert.throws(() => m.set(d.a), /data: a mirror moves to a view, not to a path below one — pass the view's root lens/)
+  for (const verb of ['each', 'rowCount', 'first', 'last', 'mirror', 'dispose'] as const)
+    assert.throws(() => (d.a as any)[verb](() => {}), new RegExp(`data: ${verb}\\(\\) applies to a view's root lens, not a path below it — call it on the view`), `${verb}() at a path`)
+  for (const verb of ['each', 'rowCount', 'first', 'last'] as const)
+    assert.throws(() => (d.sum('n') as any)[verb](() => {}), new RegExp(`data: ${verb}\\(\\) applies to collection views — a scalar view has no rows; read it with get\\(\\)`), `${verb}() on a scalar`)
+  const gone = d.filter((r: any) => r.n > 0)
+  gone.dispose()
+  assert.equal(gone[node].disposed, true, 'dispose() on a root ends the view')
+
+  // the free functions take a root lens, and name the way from a path
+  assert.throws(() => api.rowOf(d.a, 'n'), /data: rowOf\(\) reads a row of a view, not of a path below it — pass the view's root lens/)
+  assert.throws(() => api.versionOf(d.a, 'n'), /data: versionOf\(\) reads the version of a source's row, not of a path below it — pass the source's root lens and the row's key \(versionOf\(d, "a"\), not versionOf\(d\.at\("a"\), key\)\)/)
+  assert.throws(() => api.bytesPerRow(d.a), /data: bytesPerRow\(\) counts a whole source's store, not a path below it — pass the source's root lens \(bytesPerRow\(d\), not bytesPerRow\(d\.at\("a"\)\)\)/)
+  assert.deepEqual(api.rowOf(d, 'a'), { n: 1 })
+
+  // tap went: no operator, no reserved name, and its call names connect(fn)
+  assert.equal(registry.get('tap'), undefined)
+  assert.ok(!RESERVED.has('tap') && !RESERVED.has('update') && RESERVED.has('at') && RESERVED.has('sink'))
+  assert.throws(() => d.tap(() => {}), /data: tap\(\) is not a verb of the lens — it is no longer a sink; connect\(fn\) takes its place/)
+  assert.deepEqual(d.tap.get(), undefined, 'd.tap is the key "tap", a step like any other')
 })

@@ -1,0 +1,1542 @@
+// api/lens.ts — the lens (data 5, D2; fero's data-lens.1 and its LENS 2.1).
+// Since the switch (B6), $(), backed(), handleFor() and every operator give
+// a lens (api/index.ts makes each with lensOf(node)); the handle it
+// replaced lives on the test side as the tests' model
+// (conformance/model/handle.ts).
+//
+// What a lens is (STATUS.md, "fero's slice 4, part 2: the lens, decided
+// before the code", items 2 and 3, under the owner's picks L1 to L11):
+// - An address. A property read on a lens gives a new lens one key down: a
+//   Proxy over a new function, one handler shared by every lens. A lens
+//   holds its node, its source and its path, and nothing else: no child
+//   map, no method cache, so `d.k !== d.k`, and a reader of many keys holds
+//   nothing for them. The path is held as a chain: each target holds its
+//   key and the target one step up, the root's its node and source (see
+//   "what a lens is" below).
+// - at(...keys) gives the same lens as the property steps, all keys at
+//   once; a number key becomes its text, as a property step's does; any
+//   other key that is not text throws.
+// - A name is a key until it is called: a call on a lens takes its last
+//   step as the verb, on the lens above it. `d.a.set(5)` is set on d.a;
+//   `d.a.set.set(5)` writes the field named set. A call on a root lens
+//   throws.
+// - The seven names that JavaScript and libraries probe read undefined
+//   (then, toJSON, constructor, $$typeof, asymmetricMatch, nodeType,
+//   subscribe), so `await d` gives the lens back; a key so named takes
+//   at(). Symbols are not steps: [node], [value], the inspector and
+//   Symbol.toPrimitive are data's own, every other symbol reads undefined.
+// - typeof is 'function'; String(d) and console.log(d) print
+//   `[data <op>#<id> .<path>]`, as the handle printed.
+// - get() reads the value at the lens now, as [value] does, and holds
+//   nothing; any argument throws (a get(k) slip is loud). snapshot() reads
+//   the same, and snapshot({ freeze: true }) freezes the container too.
+// - Writes: set(v), remove() and raf() at a path below a source's root,
+//   each the write the handle made; insert, patch, ingest and promote on a
+//   source's root. On a backed source every write throws. set(k, v) and
+//   update(v) are gone (L3): set(v) at the path. Assignment and delete
+//   throw, naming the write.
+// - Operators on a root lens (a source's or a view's) make the view and
+//   give the view's root lens; the dedup cache is the node's
+//   (DataNode.lensViews) outside any scope, so two lenses of one node share
+//   it, and the scope's inside one (B4: a view belongs to the scope current
+//   when it is made, so two scopes never share one). At a path an operator
+//   throws. A path lens given as an operator's argument is a reactive
+//   argument (ops/reactive.ts tells it by data's private symbol, LENS).
+// - The read verbs (B3, "links" below): connect(fn), connect() as a loop,
+//   connect(records) and connect(obj, prop), each giving the handle
+//   { value, disconnect }; sink(obj) on a root. connect(anchor, fn),
+//   sink(fn), disconnect() on a lens, changes() and past() throw, naming
+//   why. tap is gone (no longer a sink: connect(fn) does its job).
+// - The forms L2 keeps, on a view's root lens: each(fn), rowCount(),
+//   first() and last() (a lens at the edge key), mirror() and a mirror's
+//   set(view), dispose(). The traps that read rows go (L2): `'k' in d` is
+//   false, Object.keys(d) is empty, and a lens is not iterable.
+
+import '../ops/rowops.js'
+import '../ops/aggregate.js'
+import '../ops/between.js'
+import '../ops/setops.js'
+import '../ops/bucket.js'
+import '../ops/ordered.js'
+import '../ops/misc.js'
+import '../ops/quantile.js'
+
+import { registry,            } from '../ops/registry.js'
+import { installReactive } from '../ops/reactive.js'
+import { DataNode, SourceNode, LENS, lensAt, handOut, makeAll, attachSettled,             } from '../kernel/node.js'
+                                                                        
+import { currentScope, runInScope,                        } from '../kernel/scope.js'
+import { connectKey,               } from '../kernel/paths.js'
+import { eachOut, edgeKeyOut, keyIn, keyOut, materializeOut, outward, readable } from '../kernel/textkeys.js'
+                                                                                                         
+import { RESERVED,                     } from '../contract/index.js'
+import { materialize, PathRecords, V2RecordSink,                 } from '../compat/v2-records.js'
+import { commitSink, noBytes,                             } from '../seam/commit.js'
+import { raf as rafWriter, mirror as makeMirror, MirrorNode } from '../render/index.js'
+import { ingest as seamIngest } from '../seam/index.js'
+import { BackedSource } from '../seam/backed.js'
+
+installReactive() // as api/index.ts does: reactive value-slot arguments (idempotent)
+
+const NODE = Symbol.for('data.v4.node')
+const VALUE = Symbol.for('data.v4.value')
+// Node's inspector reads this off a Proxy's target (it does not run the
+// traps) and calls it with the lens as `this` (util.inspect.custom)
+const INSPECT = Symbol.for('nodejs.util.inspect.custom')
+const EMPTY_PATH       = Object.freeze([])                   
+const DIGITS = /^\d+$/
+
+// ── what a lens is ────────────────────────────────────────────────────────────
+
+// A lens is a Proxy over its target, a new function a step; the target
+// holds the address as a chain: UP, the target one step up (null on a
+// root), and KEY, the step's key (a root's KEY is its Root). A call of
+// at() with two keys or more makes one target whose KEY is the list of
+// them. Three properties fill the one property block a function gets, so
+// a step makes three objects (the function, its block, the Proxy) and
+// nothing else. SUB, the path below the row, is kept on a target the first
+// time a write two fields below the row or more needs it there, so a kept
+// lens's write hands the source the same path each time (a fresh one each
+// write, kept by the write's delta, was promoted with it and made the old
+// generation grow); one field below the row is fieldPath's.
+const UP = Symbol('data.lens.up')
+const KEY = Symbol('data.lens.key')
+const SUB = Symbol('data.lens.sub')
+const TARGET = Symbol('data.lens.target') // a lens's target, for inspectLens
+// A root lens's node, null at a path: rowOf's and versionOf's one read
+// (api/index.ts), which a path lens must not pass
+export const ROOT_NODE = Symbol('data.lens.rootNode')
+                          
+                  
+          
+                     
+                           
+              
+                    
+ 
+
+// A root lens's node and its source: a $() or backed() source's own node,
+// or null on a view's lens.
+class Root {
+           node               
+           source                                            
+  constructor(node               ) {
+    this.node = node
+    this.source = node instanceof SourceNode || node instanceof BackedSource ? node : null
+  }
+}
+
+function noop()       {}
+
+function link(up               , key                    )         {
+  const t = noop.bind(null)                     
+  t[INSPECT] = inspectLens
+  t[UP] = up
+  t[KEY] = key
+  return t
+}
+
+// The root lens of a node: a $() or backed() source's, or a view's.
+export function lensOf(n               )      {
+  if (!(n instanceof DataNode)) throw new Error('data: lensOf() takes a node')
+  return new Proxy(link(null, new Root(n)), HANDLER)
+}
+
+function rootOf(t        )       {
+  let cur = t
+  for (let up = cur[UP]; up !== null; up = cur[UP]) cur = up
+  return cur[KEY]        
+}
+
+// A key at the source's first level: on an array-born source a key of
+// digits is its minted whole number, as today's handle takes it
+// (coerceKey; read off `ordered`, so no order is made real).
+function rowKey(root      , k        )      {
+  const src = root.source
+  return src !== null && (src                   ).ordered === true && DIGITS.test(k) ? Number(k) : k
+}
+
+// The path from the root, the row key first (made for the cold uses: a
+// text, lensAt, a long write).
+function pathOf(t        )        {
+  const steps                  = []
+  for (let cur = t, up = cur[UP]; up !== null; cur = up, up = cur[UP]) steps.push(cur[KEY]               )
+  const p        = []
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const k = steps[i]
+    if (typeof k === 'object') for (let j = 0; j < k.length; j++) p.push(k[j])
+    else p.push(k)
+  }
+  return p
+}
+
+// What lensAt(x) gives (kernel/node.ts): made when asked, so the lens keeps
+// nothing of it.
+class At                   {
+           node               
+           source                                            
+           path      
+           #t        
+  constructor(t        ) {
+    const root = rootOf(t)
+    this.node = root.node
+    this.source = root.source
+    this.path = pathOf(t)
+    this.#t = t
+  }
+
+  // the value at the lens now (get()'s, and the read of every module that
+  // meets a lens: render's bindings, a reactive argument)
+  read()          {
+    return readOn(this.#t)
+  }
+}
+
+function text(t        )         {
+  const n = rootOf(t).node
+  const p = pathOf(t)
+  return `[data ${n.opName}#${n.id}${p.length > 0 ? ' .' + p.join('.') : ''}]`
+}
+
+// this: the lens (a Proxy), as ToPrimitive and Node's inspector call it
+function inspectLens(         )         {
+  return text(this[TARGET]          )
+}
+
+const HANDLER                       = {
+  get(t, k) {
+    if (typeof k === 'symbol') {
+      if (k === ROOT_NODE) return t[UP] === null ? (t[KEY]        ).node : null
+      if (k === NODE) return rootOf(t).node
+      if (k === VALUE) return readOn(t) // get()'s read (L2: [value] stays)
+      if (k === LENS) return new At(t)
+      if (k === TARGET) return t
+      if (k === Symbol.toPrimitive || k === INSPECT) return inspectLens
+      return undefined // a symbol is not a step: not iterable, not an async iterable
+    }
+    switch (k) {
+      // the names JavaScript and libraries probe on any object: a lens is not
+      // a promise, a store, an element, a matcher, a DOM node, nor has it a
+      // JSON form of its own. A key so named takes at().
+      case 'then':
+      case 'toJSON':
+      case 'constructor':
+      case '$$typeof':
+      case 'asymmetricMatch':
+      case 'nodeType':
+      case 'subscribe':
+        return undefined
+    }
+    return new Proxy(link(t, t[UP] === null ? rowKey(t[KEY]        , k) : k), HANDLER)
+  },
+  apply(t, self, args) {
+    const up = t[UP]
+    if (up === null)
+      throw new Error(`data: a root lens is not callable — call a verb on it (${text(t)}.get(), .at(k), .filter(fn))`)
+    const key = t[KEY]               
+    // the two verbs every reader and writer calls, before the others: get()
+    // and set(v) below the root, in a few checks and one walk up
+    if (key === 'get') {
+      if (args.length === 0 && up[UP] !== null) return handOut(leafOf(up, up))
+    } else if (key === 'set') {
+      if (args.length === 1 && up[UP] !== null) return setAt(up, args[0])
+    }
+    // self: the lens the verb was read from (d in d.connect(fn)), when the
+    // call has one
+    if (typeof key !== 'object') return verb(up, String(key), args, self)
+    // a lens at() made with two keys or more: its last key is the verb, on
+    // the lens at the keys before it
+    return verb(key.length === 2 ? link(up, key[0]) : link(up, key.slice(0, -1)), String(key[key.length - 1]), args, undefined)
+  },
+  // A lens is an address (L2): it has no rows of its own to show. `'k' in
+  // d` is false, Object.keys(d) and Reflect.ownKeys(d) are empty (the
+  // target's own keys are data's), and no key has a descriptor. Each
+  // answer is allowed of a Proxy: the target is extensible and its own
+  // keys configurable. [node] and [value] are in it, as on the handle.
+  has(_t, k) {
+    return k === NODE || k === VALUE
+  },
+  ownKeys() {
+    return []
+  },
+  getOwnPropertyDescriptor() {
+    return undefined
+  },
+  // Assignment and delete are not writes (L3): each throws, naming the
+  // write. (Let through, either would change the step's own function and
+  // nothing of data.)
+  set(t, k) {
+    if (k === VALUE)
+      throw new Error(`data: [value] is read-only — write at a path below the root: d.at(k).set(row) (${text(t)})`)
+    const at = typeof k === 'symbol' ? 'k' : JSON.stringify(k)
+    throw new Error(`data: assignment (.${String(k)} = v) is not a write — write with set(v) at the path: .at(${at}).set(v) (${text(t)})`)
+  },
+  deleteProperty(t, k) {
+    const at = typeof k === 'symbol' ? 'k' : JSON.stringify(k)
+    throw new Error(`data: delete is not a write — remove at the path: .at(${at}).remove() (${text(t)})`)
+  },
+}
+
+// ── verbs ─────────────────────────────────────────────────────────────────────
+
+// on: the target of the lens the verb runs on; self: the call's this.
+function verb(on        , name        , args           , self         )          {
+  switch (name) {
+    case 'get':
+      if (args.length > 0)
+        throw new Error(
+          `data: get() takes no argument — it reads the value at the lens; a key step is .at(${keyText(args[0])}) or [${keyText(args[0])}]`,
+        )
+      return readOn(on)
+    case 'at':
+      return atKeys(on, args)
+    case 'set': {
+      // a mirror's move (L2): m.set(view) on the mirror's root lens
+      if (on[UP] === null && (on[KEY]        ).node instanceof MirrorNode)
+        return moveMirror((on[KEY]        ).node                   , args)
+      const src = writable(on, 'set')
+      if (args.length !== 1)
+        throw new Error(`data: set(v) takes one value (got ${args.length} arguments) — d.at(k).set(row), d.at(k, 'field').set(v)`)
+      src.write(firstKey(on), subOf(on), args[0])
+      return undefined
+    }
+    case 'remove': {
+      const src = writable(on, 'remove')
+      if (args.length > 0)
+        throw new Error('data: remove() takes no argument — it removes the value at the lens: d.at(k).remove()')
+      const sub = subOf(on)
+      src.remove(firstKey(on), sub.length > 0 ? sub : undefined)
+      return undefined
+    }
+    case 'raf': {
+      const src = writable(on, 'raf')
+      const key = firstKey(on)
+      const sub = subOf(on)
+      return rafWriter((v         ) => src.write(key, sub, v))
+    }
+    case 'insert':
+    case 'patch':
+    case 'ingest':
+    case 'promote':
+      return rootWrite(on, name, args)
+    case 'update':
+      throw new Error('data: update(v) is not a verb of the lens — write with set(v) at the path: d.at(k).set(v)')
+    case 'tap':
+      throw new Error('data: tap() is not a verb of the lens — it is no longer a sink; connect(fn) takes its place')
+    case 'connect':
+      return connectVerb(on, lensFor(on, self), args)
+    case 'sink':
+      return sinkVerb(on, args)
+    case 'disconnect':
+      throw new Error(
+        `data: disconnect() ends a link — call it on the handle connect() gave (const h = ${text(on)}.connect(fn); h.disconnect())`,
+      )
+    case 'changes':
+    case 'past':
+      throw new Error(
+        `data: ${name}() is not on data's lens — data keeps no log; read the value now with get(), or follow it with connect()`,
+      )
+    // the forms L2 keeps, as the handle had them
+    case 'snapshot': {
+      // get()'s read; { freeze: true } freezes the container too (its rows
+      // are frozen as they are handed out), and a scalar's value when it is
+      // plain data (kernel handOut)
+      const v = readOn(on)
+      const o = args[0]                                           
+      return o != null && o.freeze === true ? handOut(v) : v
+    }
+    case 'each': {
+      const n = rootNode(on, 'each', true)
+      const fn = args[0]
+      if (typeof fn !== 'function' || lensAt(fn) !== null)
+        throw new Error("data: each(fn) takes a function (key, row) => … — it visits the view's rows, keys as text")
+      // text keys on a numbered view; each row handed out
+      eachOut(n, (k, row) => (fn                                     )(k, handOut(row)))
+      return undefined
+    }
+    case 'rowCount':
+      return rootNode(on, 'rowCount', true).rowCount()
+    case 'first':
+    case 'last':
+      return edgeLens(on, name === 'first')
+    case 'mirror': {
+      const n = rootNode(on, 'mirror', false)
+      return lensOf(makeAll(() => makeMirror(n)))
+    }
+    case 'dispose':
+      rootNode(on, 'dispose', false).dispose()
+      return undefined
+  }
+  // an operator: one of RESERVED's names (tap is gone, above)
+  const def = RESERVED.has(name) ? registry.get(name) : undefined
+  if (def !== undefined) {
+    if (on[UP] !== null)
+      throw new Error(
+        `data: ${name}() at a path — an operator runs on a view's root lens (a source's or a view's), not at ${text(on)}; operators on a partition come with D3`,
+      )
+    return operatorCall((on[KEY]        ).node, name, def, args)
+  }
+  throw new Error(`data: ${name}() — no verb or operator of that name on ${text(on)} (a name is a key until it is called: .${name} alone is the key ${JSON.stringify(name)})`)
+}
+
+// The node of a view's root lens, for a verb that applies to a view: at a
+// path it throws (the handle's dispose() at a child disposed the whole
+// view), and so it does on a scalar view when the verb reads rows.
+function rootNode(on        , name        , rows         )                {
+  if (on[UP] !== null)
+    throw new Error(`data: ${name}() applies to a view's root lens, not a path below it — call it on the view (${text(on)})`)
+  const n = (on[KEY]        ).node
+  if (rows && n.kind === 'scalar')
+    throw new Error(`data: ${name}() applies to collection views — a scalar view has no rows; read it with get() (${text(on)})`)
+  return n
+}
+
+// first() and last(): a lens at the view's first or last key now (its
+// order's, or its first and last key when it has none; a numbered view's
+// as text, a backed source's its smallest and largest text key), made
+// when called; '0' on an empty view, as the handle gave.
+function edgeLens(on        , first         )          {
+  const n = rootNode(on, first ? 'first' : 'last', true)
+  let k         
+  if (n instanceof BackedSource) k = n.edgeKey(first)
+  else {
+    const order = n.currentOrder()
+    if (n.noArrival) {
+      if (order === null) k = edgeKeyOut(n, first)
+      else if (order.length > 0) k = keyOut(n, first ? order[0] : order[order.length - 1])
+    } else if (order !== null) k = first ? order[0] : order[order.length - 1]
+    else if (first) k = n.snapshot().keys().next().value
+    else for (k of n.snapshot().keys());
+  }
+  return new Proxy(link(on, rowKey(on[KEY]        , String(k ?? '0'))), HANDLER)
+}
+
+// A mirror's move: m.set(view), the view a root lens or a raw node (a
+// path lens is refused: its node is its root's); the mirror's own checks
+// follow (render's MirrorNode.set).
+function moveMirror(m                 , args           )            {
+  if (args.length !== 1)
+    throw new Error(`data: a mirror's set(view) takes one view — m.set(view) moves the mirror to it (got ${args.length} arguments)`)
+  const a = args[0]
+  const l = lensAt(a)
+  if (l !== null && l.path.length > 0)
+    throw new Error(`data: a mirror moves to a view, not to a path below one — pass the view's root lens (got ${String(a)})`)
+  m.set(l !== null ? l.node : a)
+  return undefined
+}
+
+function keyText(k         )         {
+  return typeof k === 'string' ? JSON.stringify(k) : typeof k === 'number' ? String(k) : 'k'
+}
+
+// at(...keys): the same address as the property steps, all keys at once.
+// A number becomes its text (so d.at(1), d[1] and d['1'] are one address);
+// any other key that is not text throws. With no key, a lens at the same
+// address (over the same target: at() is no step).
+function atKeys(on        , keys           )          {
+  const n = keys.length
+  for (let j = 0; j < n; j++) {
+    const k = keys[j]
+    if (typeof k === 'string') continue
+    if (typeof k === 'number' && Number.isFinite(k)) keys[j] = String(k)
+    else
+      throw new Error(
+        `data: at() takes keys as text or finite numbers (key ${j + 1} is ${k === null ? 'null' : typeof k === 'number' ? String(k) : typeof k === 'object' ? 'an object' : `a ${typeof k}`})`,
+      )
+  }
+  if (n === 0) return new Proxy(on, HANDLER)
+  if (on[UP] === null) keys[0] = rowKey(on[KEY]        , keys[0]          )
+  // keys is the call's own list, made for this call: the target keeps it
+  return new Proxy(link(on, n === 1 ? (keys[0]       ) : (keys         )), HANDLER)
+}
+
+// ── reads ─────────────────────────────────────────────────────────────────────
+
+// The value at a lens now, as today's handle's [value] reads it there
+// (api/index.ts readAt and childRead): rows handed out (frozen) as they
+// leave.
+function readOn(on        )          {
+  if (on[UP] === null) return readRoot((on[KEY]        ).node)
+  return handOut(leafOf(on, on))
+}
+
+function readRoot(n               )          {
+  if (n.kind === 'scalar') {
+    // a scalar a backed source's fault spoiled is not read (BACKING.md section 4)
+    if (n.spoiledBy !== null) n.spoiledBy.assertUsable()
+    return (n       ).value()
+  }
+  if (!n.noArrival) {
+    const snap = n.snapshot()
+    for (const row of snap.values()) handOut(row)
+    return materialize(snap, n.currentOrder())
+  }
+  // a numbered node's read has text keys in one order; a backed source's
+  // is a new frozen value (BACKING.md sections 4 and 5)
+  const v = materializeOut(n)
+  if (n instanceof BackedSource) return Object.freeze(v)
+  const rows = v                           
+  for (const k in rows) handOut(rows[k])
+  return v
+}
+
+// The value at a target below the root (leafAt's walk: undefined below a
+// null or undefined). `at`: the lens read, for a scalar view's error.
+function leafOf(t        , at        )          {
+  const up = t[UP]          
+  const key = t[KEY]               
+  let cur     
+  let i = 0
+  if (typeof key !== 'object') {
+    if (up[UP] === null) return rowIn(up[KEY]        , key, at)
+    cur = leafOf(up, at)
+    return cur == null ? undefined : cur[key]
+  }
+  if (up[UP] === null) {
+    cur = rowIn(up[KEY]        , key[0], at)
+    i = 1
+  } else cur = leafOf(up, at)
+  for (; i < key.length; i++) {
+    if (cur == null) return undefined
+    cur = cur[key[i]]
+  }
+  return cur
+}
+
+// A row of the root's node by its key.
+function rowIn(root      , key     , at        )          {
+  if (root.source !== null) return root.source.get(key)
+  // a view's row, through its own reads
+  const n = root.node
+  if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(at).join('.')})`)
+  if (n.noArrival) readable(n) // a broken source's view, or a disposed one, is not read
+  if (n.domain !== null) {
+    // a numbered view: the text key becomes a row number, then one row read
+    const num = keyIn(n, String(key))
+    return num === -1 ? undefined : n.rowAt(num)
+  }
+  const snap = n.snapshot()
+  return snap.has(key) ? snap.get(key) : snap.get(String(key)) ?? snap.get(Number(key))
+}
+
+// ── writes ────────────────────────────────────────────────────────────────────
+
+function refusedOnBacked(name        )        {
+  return new Error(
+    `data: ${name}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`,
+  )
+}
+
+// A write at a path below a source's root: the source, as today's handle
+// writes (writeTarget); the row key is firstKey(on), the path below the row
+// subOf(on).
+function writable(on        , name        )                  {
+  const src = rootOf(on).source
+  // a backed source is its own key domain; a $() source has none
+  if (src !== null && src.domain !== null) throw refusedOnBacked(name)
+  if (src === null)
+    throw new Error('data: this view is a derived projection — write through its source (operator views are read-only)')
+  if (on[UP] === null)
+    throw new Error(
+      `data: ${name}() on a source's root — a write goes to a path below it: d.at(k).${name === 'set' ? 'set(row)' : name + '()'}, d.at(k, 'field').${name === 'set' ? 'set(v)' : name + '()'}`,
+    )
+  return src                   
+}
+
+// set(v) below the root: the write the verb makes (writable, firstKey and
+// subOf), in one walk up for the common lens one or two steps below the
+// root with a key a step.
+function setAt(on        , v         )            {
+  const up = on[UP]          
+  const key = on[KEY]               
+  if (typeof key !== 'object') {
+    let root         
+    let row         
+    let path              = null
+    if (up[UP] === null) {
+      root = up[KEY]
+      row = key
+      path = EMPTY_PATH
+    } else if ((up[UP]          )[UP] === null && typeof up[KEY] !== 'object') {
+      root = (up[UP]          )[KEY]
+      row = up[KEY]
+      path = fieldPath(key)
+    }
+    if (path !== null) {
+      const src = (root        ).source
+      if (src !== null && src.domain === null) {
+        ;(src                   ).write(row          , path, v)
+        return undefined
+      }
+    }
+  }
+  writable(on, 'set').write(firstKey(on), subOf(on), v)
+  return undefined
+}
+
+// the row key of a target below the root
+function firstKey(t        )         {
+  let cur = t
+  for (let up = cur[UP]          ; up[UP] !== null; up = cur[UP]          ) cur = up
+  const k = cur[KEY]               
+  return (typeof k === 'object' ? k[0] : k)          
+}
+
+// The path below the row, frozen. One field below the row (d.k.n.set(v),
+// the common write) is a path shared by every lens of that field name
+// (fieldPath); a longer one is kept on the target once made.
+function subOf(t        )       {
+  const up = t[UP]          
+  const key = t[KEY]               
+  if (typeof key !== 'object') {
+    const upKey = up[KEY]
+    if (up[UP] === null) return EMPTY_PATH
+    if ((up[UP]          )[UP] === null && typeof upKey !== 'object') return fieldPath(key)
+  }
+  const kept = t[SUB]
+  if (kept !== undefined) return kept
+  const p = pathOf(t)
+  const sub = p.length === 1 ? EMPTY_PATH : (Object.freeze(p.slice(1))                   )
+  t[SUB] = sub
+  return sub
+}
+
+// One frozen path a field name, made once: the source keeps a write's path
+// in its delta, so a new one a write was promoted with the delta. Past
+// FIELD_PATHS_MAX names a path is made a write, kept by nothing here.
+// The last name asked is checked first (a kept lens's writes ask one).
+const FIELD_PATHS = new Map           ()
+const FIELD_PATHS_MAX = 1024
+let lastField             = null
+let lastFieldPath       = EMPTY_PATH
+function fieldPath(k     )       {
+  if (k === lastField) return lastFieldPath
+  let p = FIELD_PATHS.get(k)
+  if (p === undefined) {
+    p = Object.freeze([k])                   
+    if (FIELD_PATHS.size < FIELD_PATHS_MAX) FIELD_PATHS.set(k, p)
+  }
+  lastField = k
+  lastFieldPath = p
+  return p
+}
+
+// insert, patch, ingest and promote: a source's root only, as today.
+function rootWrite(on        , name        , args           )          {
+  const root = rootOf(on)
+  const n = root.node
+  if (n instanceof BackedSource) throw refusedOnBacked(name)
+  if (!(n instanceof SourceNode) || on[UP] !== null) throw new Error(`data: ${name}() applies to a source root`)
+  switch (name) {
+    case 'insert':
+      return n.insert(args[0], args[1]                      )
+    case 'promote':
+      n.promote()
+      return undefined
+    case 'ingest':
+      return seamIngest(n, args[0]       , args[1]       )
+  }
+  // patch: [key, row] pairs, checked before any write (today's handle's
+  // rule: a flat [k1, v1, k2, v2] array would write garbage rows)
+  const pairs = args[0]                                                    
+  for (const p of pairs)
+    if (!Array.isArray(p) || p.length !== 2)
+      throw new Error(
+        "data: patch() takes [key, row] TUPLE pairs — patch([[k1, v1], [k2, v2]]); v2's flat [k1, v1, k2, v2] array form is gone",
+      )
+  n.runtime.batch(() => {
+    for (const [k, v] of pairs) n.write(rowKey(root, String(k))          , EMPTY_PATH, v)
+  })
+  return undefined
+}
+
+// ── operators ─────────────────────────────────────────────────────────────────
+
+// On a root lens: the view as today's handle makes it (registry dispatch,
+// dedup by the operator's dedupKey, makeAll), and its root lens. A root
+// lens given as an argument is its node (a set operator's operand); a path
+// lens stays a lens, a reactive argument (ops/reactive.ts).
+function operatorCall(n               , name        , def       , rawArgs           )          {
+  // a broken backed source makes no view, not even a cached one
+  n.assertUsable()
+  const args = rawArgs.map((a) => {
+    const l = lensAt(a)
+    return l !== null && l.path.length === 0 ? l.node : a
+  })
+  // length(fn) routes to the histogram (v2's length(fn) contract); a path
+  // lens is a function too, and is not the user's
+  const fnArg = typeof args[0] === 'function' && lensAt(args[0]) === null
+  const def2 = name === 'length' && fnArg ? registry.get('lengthBuckets')  : def
+  const key = def2.dedupKey ? def2.dedupKey(...args) : null
+  const views = key !== null ? viewsOf(n, false) : null
+  if (views !== null) {
+    const hit = views.get(key )
+    if (hit !== undefined) {
+      // a view disposed, or cut off below a disposed one (held), keeps the
+      // state and the arguments of its last commit: made again
+      if (hit.held) views.delete(key )
+      else return lensOf(hit)
+    }
+  }
+  // a view whose making throws after it was linked leaves nothing behind
+  const view = makeAll(() => def2.create(n, ...args))
+  if (key !== null) viewsOf(n, true)?.set(key, view) // none in a scope that has ended: the view ended as it was made
+  return lensOf(view)
+}
+
+// The dedup cache a lens operator asks: the node's for a view made outside
+// any scope, the current scope's for one made inside it. A view belongs to
+// the scope current when it is made (L8), and ends with it, so two scopes
+// never share a view: one's end would end the other's. The scope's caches
+// go with it.
+const SCOPE_VIEWS = new WeakMap                                                       ()
+
+function viewsOf(n               , make         )                                    {
+  const sc = currentScope()
+  if (sc === null) return make ? (n.lensViews ??= new Map()) : n.lensViews
+  let byNode = SCOPE_VIEWS.get(sc)
+  if (byNode === undefined) {
+    if (!make || sc.disposed) return null
+    byNode = new Map()
+    SCOPE_VIEWS.set(sc, byNode)
+    sc.onDispose(() => SCOPE_VIEWS.delete(sc))
+  }
+  let m = byNode.get(n)
+  if (m === undefined) {
+    if (!make) return null
+    m = new Map()
+    byNode.set(n, m)
+  }
+  return m
+}
+
+// ── links: connect() and its handle (B3) ─────────────────────────────────────
+//
+// The read verbs of the frame's item 3, under the owner's picks L4 to L7
+// (fero's V5-86):
+// - connect(fn) calls fn(value, c) at once, inside connect() (at the batch's
+//   commit inside a batch; with the commit in flight inside an effect), as
+//   data's sinks are told (clause 7, attachSettled), then once in each
+//   commit that changes the value at the lens (L4).
+//   - On a root lens (a source or a collection view) it is part 1's
+//     sink(fn), the same code (seam/commit.ts commitSink): value is the lens
+//     it was called on, the same object at each commit, and c part 1's
+//     commit object.
+//   - At a path, and on a scalar view, value is the value there (frozen at
+//     a path; a scalar's value is not a row and is not frozen, as get()
+//     gives it), a new object at each write. A path link is a reader of its
+//     row in the node's path index (kernel/paths.ts connectKey), on a source
+//     or a view, so a commit visits only the readers of the keys it
+//     touches. It is called by data's rule (V5-15 pick 1; ANYPATH P1): when
+//     the value at the lens is not the one it last gave (Object.is). So a
+//     write at or below the lens calls it (a write clause 8 drops sends
+//     nothing), a write above it only when it changed the value there (a
+//     new object counts), a write beside it never (the path copy keeps the
+//     value's object). c holds first, origin, one diff entry read at the
+//     lens (the row's key; the value there and the one before; the write's
+//     path below the lens; the row's version) and recs() and text(), the
+//     records relative to the lens, as connect([], …) at a path gives them
+//     (L5); each part made only when read.
+// - connect() with no function gives a loop: each turn of `for await
+//   (const [value, c] of lens.connect())` is the newest value, with c.diff
+//   merged since the last turn (one change a row, the first prev kept;
+//   delta.ts's rules), and no recs() or text(). A handle made with a
+//   function is not a loop (L6).
+// - Every form gives a handle { value, disconnect }: value is the value the
+//   link holds now (the lens at a root), and throws once the link has
+//   ended; disconnect is bound and safe twice. A link ends at the first of
+//   disconnect(), { signal } (one listener a signal, for every link on it),
+//   a loop's break (or a throw out of its body), and the end of the scope
+//   it was made in. Every end removes the other ends' hold (V5-13 pick 2,
+//   rule 1): the scope lets go of it, the signal's listener goes with its
+//   last link. data has no ready, closed or until (L6), and the collector
+//   never ends a link.
+// - connect(records) and connect(obj, prop) stay (L7), as today's handle
+//   gives them; connect(anchor, fn) goes (connect(fn) and c.recs() do its
+//   job). The object form stays sink(obj) (L7); sink(fn) is connect(fn) now.
+// - changes() and past() throw: data keeps no log (L9).
+
+// a link born ended, or ended inside its own first call: no subscription
+const NO_SUB                     = { dispose() {} }
+
+// What ends a link, and what it holds: its subscription, the scope and the
+// signal that hold it, the loop it feeds, and the value it holds now.
+class Core                  {
+  sub                            = null
+  scope               = null
+  signal                     = null
+  turns               = null
+  ended = false
+  // the value the link holds: the lens on a root; at a path and on a
+  // scalar view, the value it last gave
+  value         
+  // at a path, for a link that keeps no value of its own (the records and
+  // the obj-prop forms): the lens it reads, so its handle reads it now
+           on               
+  constructor(value         , on               ) {
+    this.value = value
+    this.on = on
+  }
+
+  // Every end comes here; a second does nothing. The other ends let go.
+  end()       {
+    if (this.ended) return
+    this.ended = true
+    const sc = this.scope
+    if (sc !== null) {
+      this.scope = null
+      sc.delete(this)
+    }
+    const sig = this.signal
+    if (sig !== null) {
+      this.signal = null
+      leaveSignal(sig, this)
+    }
+    if (this.turns !== null) this.turns.close()
+    const sub = this.sub
+    this.sub = null
+    if (sub !== null) sub.dispose()
+  }
+
+  // the end of the scope it was made in
+  dispose()       {
+    this.end()
+  }
+}
+
+// A link's handle: { value, disconnect }.
+class Link {
+           #core      
+           disconnect            
+  constructor(core      ) {
+    this.#core = core
+    this.disconnect = () => core.end()
+  }
+
+  get value()          {
+    const core = this.#core
+    if (core.ended)
+      throw new Error(
+        'data: this link has ended — its value is read only while it is live (disconnect(), an abort, a loop\'s break or its scope\'s end ended it)',
+      )
+    return core.on !== null ? readOn(core.on) : core.value
+  }
+
+  get [Symbol.toStringTag]()         {
+    return 'data link'
+  }
+}
+
+// connect() with no function: a loop too.
+class LoopLink extends Link {
+           #turns       
+  constructor(core      , turns       ) {
+    super(core)
+    this.#turns = turns
+  }
+
+  [Symbol.asyncIterator]()                                 {
+    const turns = this.#turns
+    return {
+      next: () => turns.next(),
+      return: () => {
+        turns.core.end() // break (or a throw out of the loop's body) ends the link
+        return Promise.resolve({ value: undefined, done: true })
+      },
+    }
+  }
+}
+
+// One listener a signal, and the links it ends (CONNECT 2.1: a listener a
+// link costs microseconds a link at a thousand links on one signal). The
+// listener goes with the signal's last link.
+                    
+                           
+                              
+ 
+const SIGNALS = new WeakMap                       ()
+
+function joinSignal(sig             , core      )       {
+  let on = SIGNALS.get(sig)
+  if (on === undefined) {
+    const links = new Set      ()
+    const onAbort = ()       => {
+      SIGNALS.delete(sig)
+      sig.removeEventListener('abort', onAbort)
+      const all = [...links]
+      links.clear()
+      for (const c of all) {
+        c.signal = null
+        c.end()
+      }
+    }
+    on = { links, onAbort }
+    SIGNALS.set(sig, on)
+    sig.addEventListener('abort', onAbort)
+  }
+  on.links.add(core)
+  core.signal = sig
+}
+
+function leaveSignal(sig             , core      )       {
+  const on = SIGNALS.get(sig)
+  if (on === undefined) return
+  on.links.delete(core)
+  if (on.links.size > 0) return
+  SIGNALS.delete(sig)
+  sig.removeEventListener('abort', on.onAbort)
+}
+
+// How many links hold a signal (for the tests); data holds one listener on
+// it while any does, and none once the last has ended.
+export function signalLinks(sig             )         {
+  return SIGNALS.get(sig)?.links.size ?? 0
+}
+
+// A link joins its signal and the scope current when it is made; false
+// when it is born ended (its signal had aborted, or the scope had ended).
+function begin(core      , sig                    )          {
+  if (sig !== null) {
+    if (sig.aborted) {
+      core.ended = true
+      return false
+    }
+    joinSignal(sig, core)
+  }
+  const sc = currentScope()
+  if (sc !== null) {
+    core.scope = sc
+    sc.add(core) // a scope that has ended ends the link at once
+  }
+  return !core.ended
+}
+
+// The link's subscription, made as data's sinks are (clause 7): at once
+// between commits, at the batch's commit inside a batch. The link holds it
+// (its scope holds the link, not it). A first call that throws ends the link
+// and throws out of connect().
+function attachLink(core      , n               , attach                          )       {
+  try {
+    const sub = attachSettled(n.runtime, attach, false)
+    if (core.ended) sub.dispose()
+    else core.sub = sub
+  } catch (e) {
+    core.end()
+    throw e
+  }
+}
+
+// the kernel's subscription, which joins no scope: the link's scope holds
+// the link
+function unowned(fn                          )                     {
+  return runInScope(null, fn)
+}
+
+// The lens a root link gives as its value: the one it was called on, else
+// a new lens at the same address.
+function lensFor(on        , self         )          {
+  if (typeof self === 'function' && (self       )[TARGET] === on) return self
+  return new Proxy(on, HANDLER)
+}
+
+                    
+                                     
+                                     
+                         
+                           
+ 
+const NO_OPTS           = { signal: null, origin: null, clone: true, initial: true }
+const GONE                         = {
+  until: 'until',
+  once: 'once',
+  from: 'from',
+  ready: 'ready',
+  closed: 'closed',
+}
+
+function isPlainObject(x         )                               {
+  if (x === null || typeof x !== 'object' || Array.isArray(x)) return false
+  const p = Object.getPrototypeOf(x)
+  return p === Object.prototype || p === null
+}
+
+// A link's options: { signal } on every form; the records form takes
+// today's { origin, clone, initial } too.
+function optsOf(o         , records         )           {
+  if (o === undefined) return NO_OPTS
+  if (!isPlainObject(o))
+    throw new Error(`data: connect()'s options are a plain object { signal${records ? ', origin, clone, initial' : ''} }`)
+  for (const k of Object.keys(o)) {
+    if (k === 'signal' || (records && (k === 'origin' || k === 'clone' || k === 'initial'))) continue
+    if (GONE[k] !== undefined)
+      throw new Error(
+        `data: connect() has no ${k} option — a link in data ends at disconnect(), { signal }, a loop's break or its scope's end`,
+      )
+    throw new Error(`data: connect() takes { signal${records ? ', origin, clone, initial' : ''} } (got ${JSON.stringify(k)})`)
+  }
+  const sig = o.signal
+  if (sig !== undefined && !(typeof AbortSignal !== 'undefined' && sig instanceof AbortSignal))
+    throw new Error('data: connect({ signal }) takes an AbortSignal')
+  return {
+    signal: (sig                           ) ?? null,
+    origin: (o.origin                           ) ?? null,
+    clone: o.clone !== false,
+    initial: o.initial !== false,
+  }
+}
+
+// connect(fn, opts?), connect(opts?), connect(records, opts?),
+// connect(obj, prop, opts?).
+function connectVerb(on        , self         , args           )          {
+  const a = args[0]
+  const b = args[1]
+  if (args.length === 0 || (args.length === 1 && isPlainObject(a))) return connectFn(on, self, null, optsOf(a, false))
+  if (typeof a === 'function') {
+    if (lensAt(a) !== null) throw new Error('data: connect() takes a function (value, c) => …, not a lens')
+    if (args.length > 2) throw new Error('data: connect(fn, opts?) takes a function and its options')
+    return connectFn(on, self, a          , optsOf(b, false))
+  }
+  if (Array.isArray(a)) {
+    if (args.length > 2) throw new Error('data: connect(records, opts?) takes an array and its options')
+    return connectRecords(on, self, a                    , optsOf(b, true))
+  }
+  if (a !== null && typeof a === 'object') {
+    if (typeof b === 'string') return connectProp(on, self, a                           , b, optsOf(args[2], false))
+    if (typeof b === 'function')
+      throw new Error(
+        "data: connect(anchor, fn) is gone from the lens — connect(fn) calls fn(value, c), and c.recs() gives the commit's records",
+      )
+  }
+  throw new Error(
+    'data: connect() takes a function (value, c) => …, nothing (a loop), an array for records, or (obj, prop) to keep obj[prop] set',
+  )
+}
+
+                                                  
+
+// connect(fn), and connect() with no function (fn null: a loop).
+function connectFn(on        , self         , fn               , opts          )       {
+  const root = rootOf(on)
+  const n = root.node
+  if (on[UP] === null && n.kind !== 'scalar') {
+    // a root: part 1's sink(fn)
+    n.assertUsable() // a broken backed source throws now, not at a deferred attach
+    const core = new Core(self, null)
+    const turns = fn === null ? (core.turns = new Turns(core, true)) : null
+    const h = turns === null ? new Link(core) : new LoopLink(core, turns)
+    if (!begin(core, opts.signal)) return h
+    const call = fn ?? ((_v         , c         ) => turns .rows(c                   ))
+    attachLink(core, n, () => {
+      const e = outward(n)
+      const entry = commitSink(n, e, self, call) // the first call
+      return core.ended ? NO_SUB : unowned(() => e.connect(entry))
+    })
+    return h
+  }
+  if (on[UP] === null) return scalarLink(n, fn, opts)
+  return pathLink(on, root, fn, opts)
+}
+
+// A scalar view's link: its value, called when it changes.
+function scalarLink(n               , fn               , opts          )       {
+  if (n.spoiledBy !== null) n.spoiledBy.assertUsable() // a scalar a backed source's fault spoiled
+  n.assertUsable()
+  const core = new Core(undefined, null)
+  const turns = fn === null ? (core.turns = new Turns(core, false)) : null
+  const h = turns === null ? new Link(core) : new LoopLink(core, turns)
+  if (!begin(core, opts.signal)) return h
+  attachLink(core, n, () => {
+    const v = (n       ).value()
+    core.value = v
+    if (fn !== null) fn(v, new PathCommit(true, null, undefined, v, undefined, null, EMPTY_PATH, undefined))
+    else turns .one(undefined, undefined, v, EMPTY_PATH, false, undefined)
+    if (core.ended) return NO_SUB
+    const e = outward(n)
+    return unowned(() => e.connect(new ScalarLink(core, fn)))
+  })
+  return h
+}
+
+class ScalarLink                             {
+           wantsOrder = false
+           origin = null
+           core      
+           fn               
+  constructor(core      , fn               ) {
+    this.core = core
+    this.fn = fn
+  }
+
+  apply(b                  )       {
+    const s = b.scalar
+    if (s === undefined) return
+    const core = this.core
+    const v = s.next
+    const prev = core.value
+    if (Object.is(v, prev)) return
+    core.value = v
+    if (this.fn !== null) this.fn(v, new PathCommit(false, b.origin, undefined, v, prev, null, EMPTY_PATH, undefined))
+    else core.turns .one(undefined, prev, v, EMPTY_PATH, false, undefined)
+  }
+}
+
+// The key a link at a path names in the node's index: a source's as its
+// lens keys it (rowKey: an array-born source's minted number); a numbered
+// view's as text; any other view's as its rows are keyed, read off the
+// view's first parents as wireSink's keyDomain is (an int-keyed view takes
+// digits as their number).
+function linkKey(root      , k        )         {
+  if (root.source !== null) return k
+  const n = root.node
+  if (n.domain !== null) return String(k)
+  return typeof k === 'string' && DIGITS.test(k) && intKeyed(n) ? Number(k) : k
+}
+
+function intKeyed(node               )          {
+  let n = node
+  while (!(n instanceof SourceNode)) {
+    if (registry.get(n.opName)?.kind === 'bucket') return false
+    const p = n.parents[0]
+    if (p === undefined) return false
+    n = p
+  }
+  return n.ordered
+}
+
+// A link at a path (fn null: a loop).
+function pathLink(on        , root      , fn               , opts          )       {
+  const n = root.node
+  if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(on).join('.')})`)
+  n.assertUsable()
+  const key = linkKey(root, firstKey(on))
+  const rest = subOf(on)
+  const core = new Core(undefined, null)
+  const turns = fn === null ? (core.turns = new Turns(core, false)) : null
+  const h = turns === null ? new Link(core) : new LoopLink(core, turns)
+  if (!begin(core, opts.signal)) return h
+  const entry = new PathLink(core, n, rest, fn)
+  attachLink(core, n, () => {
+    const v = readOn(on) // the value now, handed out (frozen), as get() gives it
+    core.value = v
+    if (fn !== null) fn(v, new PathCommit(true, null, key, v, undefined, null, rest, versionOfRow(n, key)))
+    else turns .one(key, undefined, v, EMPTY_PATH, false, versionOfRow(n, key))
+    return core.ended ? NO_SUB : unowned(() => connectKey(n, key, entry))
+  })
+  return h
+}
+
+// A path link's reader in the node's index: told the one delta of its key
+// in each commit (kernel/paths.ts), it calls its function when the value at
+// its path is not the one it last gave (data's rule, above).
+class PathLink                          {
+           origin = null
+           core      
+           node               
+           rest      
+           fn               
+  constructor(core      , node               , rest      , fn               ) {
+    this.core = core
+    this.node = node
+    this.rest = rest
+    this.fn = fn
+  }
+
+  apply(d               , origin             )       {
+    const rest = this.rest
+    let v      = d.op === 'remove' ? undefined : d.row
+    for (let i = 0; i < rest.length; i++) {
+      if (v == null) {
+        v = undefined
+        break
+      }
+      v = v[rest[i]]
+    }
+    const core = this.core
+    const prev = core.value
+    if (Object.is(v, prev)) return
+    core.value = v
+    // data's rule, outright: a write beside the path never calls. Its value
+    // is the same object there (a write copies only the objects on its own
+    // path), save when the row was no object (a write below a string or a
+    // number makes the row an object, and a read through the string read
+    // the string's own methods): then the value is kept, uncalled.
+    if (d.op === 'update' && beside(d.path, rest)) return
+    handOut(v)
+    const ver = versionOfRow(this.node, d.key)
+    if (this.fn !== null) this.fn(v, new PathCommit(false, origin, d.key, v, prev, d, rest, ver))
+    else {
+      const rel = relPath(d, rest)
+      core.turns .one(d.key, prev, v, rel === null ? EMPTY_PATH : rel, rel !== null && d.op === 'update' && d.deleted === true, ver)
+    }
+  }
+}
+
+// The version of a node's row at the key a reader names, read while the
+// commit's effects run (a numbered node's text key read by its number).
+function versionOfRow(n               , key        )                     {
+  const dom = n.domain
+  if (dom === null) return n.versionAt(key)
+  const num = dom.numOfText(String(key))
+  return num === -1 ? undefined : n.versionAt(num)
+}
+
+// The path of an update below the lens, relative to it (frozen); null when
+// the write was at the lens or above it, or the delta is no update.
+// A write's path beside a link's: the two part before either ends.
+function beside(p      , rest      )          {
+  const n = p.length < rest.length ? p.length : rest.length
+  for (let i = 0; i < n; i++) if (p[i] !== rest[i] && String(p[i]) !== String(rest[i])) return true
+  return false
+}
+
+function relPath(d                      , rest      )              {
+  if (d === null || d.op !== 'update') return null
+  const p = d.path
+  if (p.length <= rest.length) return null
+  for (let i = 0; i < rest.length; i++) if (p[i] !== rest[i] && String(p[i]) !== String(rest[i])) return null
+  return Object.freeze(p.slice(rest.length))                   
+}
+
+// What a path link's function and a scalar view's link are given as c:
+// first, origin, one diff entry read at the lens, recs() and text(), each
+// part made only when read (L5). One object a call, frozen.
+const NONE                   = Object.freeze([])
+
+class PathCommit {
+           first         
+           origin                    
+           #key                     // undefined on a scalar view: it has no row
+           #v         
+           #prev         
+           #d                       // the row delta; null on the first call and on a scalar view
+           #rest      
+           #version                    
+  #diff                                       = null
+  #recs                                   = null
+  #text                = null
+
+  constructor(
+    first         ,
+    origin                    ,
+    key                    ,
+    v         ,
+    prev         ,
+    d                      ,
+    rest      ,
+    version                    ,
+  ) {
+    this.first = first
+    this.origin = origin
+    this.#key = key
+    this.#v = v
+    this.#prev = prev
+    this.#d = d
+    this.#rest = rest
+    this.#version = version
+    Object.freeze(this)
+  }
+
+  get order()            {
+    return undefined
+  }
+
+  // One entry: an add when the value came (there was none: undefined), a
+  // remove when it went, else an update with the write's path below the
+  // lens ([] for a write at the lens or above it).
+  get diff()                                {
+    if (this.#diff !== null) return this.#diff
+    const v = this.#v
+    const prev = this.#prev
+    const key = this.#key          
+    const version = this.#version
+    let e                    
+    if (prev === undefined) {
+      if (v === undefined) return (this.#diff = NONE)
+      e = Object.freeze({ op: 'add', key, row: v, version })
+    } else if (v === undefined) e = Object.freeze({ op: 'remove', key, prev, version })
+    else {
+      const d = this.#d
+      const rel = relPath(d, this.#rest)
+      e = Object.freeze(
+        rel !== null && (d                    ).deleted === true
+          ? { op: 'update', key, row: v, prev, path: rel, deleted: true, version }
+          : { op: 'update', key, row: v, prev, path: rel ?? EMPTY_PATH, version },
+      )
+    }
+    return (this.#diff = Object.freeze([e]))
+  }
+
+  // The records relative to the lens, as connect([], …) at a path gives
+  // them (compat's PathRecords; the first call's one whole-value record, a
+  // scalar view's one update), by reference and frozen.
+  recs()                            {
+    if (this.#recs !== null) return this.#recs
+    const out                   = []
+    const d = this.#d
+    if (d === null) out.push({ type: 'update', key: [], value: this.#v })
+    else new PathRecords((r) => out.push(r), this.#rest, asIs, null).apply(d)
+    for (let i = 0; i < out.length; i++) {
+      const r = out[i]                               
+      if (r.key !== undefined) Object.freeze(r.key)
+      handOut((out[i]                       ).value)
+      Object.freeze(out[i])
+    }
+    return (this.#recs = Object.freeze(out))
+  }
+
+  text()         {
+    return (this.#text ??= JSON.stringify(this.recs(), noBytes))
+  }
+}
+
+const asIs =    (v   )    => v
+
+// A loop's turns (connect() with no function): what came since the last
+// turn, merged, and the code waiting for the next one.
+class Turns {
+           core      
+           keyed          // a root's: rows by key; else one value
+  first = true // the next turn taken is the first
+  has = false // a turn waits
+  // keyed: the merged entries by key
+           byKey                                        
+  // one value: the first prev of the turn, its key, path, deleted, version
+  #key                     = undefined
+  #prev          = undefined
+  #path       = EMPTY_PATH
+  #deleted = false
+  #version                     = undefined
+  #waiting                                                   = []
+  closed = false
+
+  constructor(core      , keyed         ) {
+    this.core = core
+    this.keyed = keyed
+    this.byKey = keyed ? new Map() : null
+  }
+
+  // A root's commit: its entries merged into the turn waiting.
+  rows(c                 )       {
+    const m = this.byKey 
+    const diff = c.diff
+    for (let i = 0; i < diff.length; i++) {
+      const e = diff[i]
+      const was = m.get(e.key)
+      const to = was === undefined ? e : mergeEntry(was, e)
+      if (to === null) m.delete(e.key)
+      else m.set(e.key, to)
+    }
+    this.came()
+  }
+
+  // A path's or a scalar's change: the first prev of the turn kept.
+  one(key                    , prev         , v         , path      , deleted         , version                    )       {
+    if (!this.has) {
+      this.#key = key
+      this.#prev = prev
+      this.#path = path
+      this.#deleted = deleted
+    } else {
+      const same = samePath(this.#path, path)
+      this.#path = same ? path : commonPrefix(this.#path, path)
+      this.#deleted = same && deleted
+    }
+    this.#version = version
+    this.came()
+  }
+
+          came()       {
+    this.has = true
+    const w = this.#waiting
+    if (w.length > 0) w.shift() ({ value: this.take(), done: false })
+  }
+
+          take()                  {
+    const first = this.first
+    this.first = false
+    this.has = false
+    const core = this.core
+    let diff                               
+    if (this.keyed) {
+      const m = this.byKey 
+      diff = m.size === 0 ? NONE : Object.freeze([...m.values()])
+      m.clear()
+    } else {
+      const v = core.value
+      const prev = this.#prev
+      const key = this.#key          
+      const version = this.#version
+      if (prev === undefined && v === undefined) diff = NONE
+      else if (prev === undefined) diff = Object.freeze([Object.freeze({ op: 'add', key, row: v, version })])
+      else if (v === undefined) diff = Object.freeze([Object.freeze({ op: 'remove', key, prev, version })])
+      else
+        diff = Object.freeze([
+          Object.freeze(
+            this.#deleted
+              ? { op: 'update', key, row: v, prev, path: this.#path, deleted: true, version }
+              : { op: 'update', key, row: v, prev, path: this.#path, version },
+          ),
+        ])                                 
+      this.#prev = undefined
+    }
+    return [core.value, new Turn(first, diff)]
+  }
+
+  next()                                           {
+    if (this.has) return Promise.resolve({ value: this.take(), done: false })
+    if (this.closed) return Promise.resolve({ value: undefined, done: true })
+    return new Promise((res) => this.#waiting.push(res))
+  }
+
+  // the link ended: what waits is dropped, and the loops waiting end
+  close()       {
+    this.closed = true
+    this.has = false
+    this.byKey?.clear()
+    const w = this.#waiting
+    this.#waiting = []
+    for (const res of w) res({ value: undefined, done: true })
+  }
+}
+
+// What a loop's turn gives as c: first and diff; a turn merges commits, so
+// it has no records of its own (CONNECT 5.3).
+class Turn {
+           first         
+           diff                               
+  constructor(first         , diff                               ) {
+    this.first = first
+    this.diff = diff
+    Object.freeze(this)
+  }
+
+  recs()        {
+    throw new Error("data: a loop's turn merges the commits since the last turn, so it has no records — connect(fn) gives each commit's c.recs()")
+  }
+
+  text()        {
+    throw new Error("data: a loop's turn merges the commits since the last turn, so it has no text — connect(fn) gives each commit's c.text()")
+  }
+}
+
+// Two entries of one key merged, by delta.ts's rules: the first prev and
+// the last row; an add then a remove is nothing; a remove then an add is an
+// update (nothing when the row is the one removed).
+function mergeEntry(a                    , b                    )                            {
+  const key = a.key
+  const version = b.version
+  if (a.op === 'add') {
+    if (b.op === 'remove') return null
+    return Object.freeze({ op: 'add', key, row: (b                    ).row, version })
+  }
+  if (a.op === 'remove') {
+    if (b.op !== 'add') return b
+    return Object.is(a.prev, b.row) ? null : Object.freeze({ op: 'update', key, row: b.row, prev: a.prev, path: EMPTY_PATH, version })
+  }
+  if (b.op === 'remove') return Object.freeze({ op: 'remove', key, prev: a.prev, version })
+  if (b.op === 'add') return b
+  const same = samePath(a.path, b.path)
+  const path = same ? b.path : commonPrefix(a.path, b.path)
+  return Object.freeze(
+    same && b.deleted === true
+      ? { op: 'update', key, row: b.row, prev: a.prev, path, deleted: true, version }
+      : { op: 'update', key, row: b.row, prev: a.prev, path, version },
+  )
+}
+
+function samePath(a      , b      )          {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+function commonPrefix(a      , b      )       {
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  return i === 0 ? EMPTY_PATH : (Object.freeze(a.slice(0, i))                   )
+}
+
+// connect(records, opts?): today's v2 records (compat's permanent profile),
+// as the handle gives them, on a root (V2RecordSink) or at a path,
+// relative to it (PathRecords, a reader in the node's index).
+function connectRecords(on        , self         , arr                  , opts          )       {
+  const root = rootOf(on)
+  const n = root.node
+  const push = (r                )       => {
+    arr.push(r)
+  }
+  const v2             = { origin: opts.origin, clone: opts.clone, initial: opts.initial }
+  if (on[UP] === null) {
+    n.assertUsable()
+    const core = new Core(self, null)
+    const h = new Link(core)
+    if (!begin(core, opts.signal)) return h
+    attachLink(core, n, () => {
+      const e = outward(n)
+      return unowned(() => e.connect(new V2RecordSink(e, push, v2)))
+    })
+    return h
+  }
+  if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(on).join('.')})`)
+  n.assertUsable()
+  const key = linkKey(root, firstKey(on))
+  const rest = subOf(on)
+  const clone = opts.clone ? cloned : asIs
+  const core = new Core(undefined, on)
+  const h = new Link(core)
+  if (!begin(core, opts.signal)) return h
+  attachLink(core, n, () => {
+    if (opts.initial) push({ type: 'update', key: [], value: clone(readOn(on)) })
+    return unowned(() => connectKey(n, key, new PathRecords(push, rest, clone, opts.origin)))
+  })
+  return h
+}
+
+const cloned =    (v   )    => (v === undefined ? v : (structuredClone(v)     ))
+
+// connect(obj, prop, opts?): obj[prop] kept set to the value at the lens,
+// as the handle keeps it: on a root, read again in each commit of the view;
+// at a path, a path link (data's rule).
+function connectProp(on        , self         , obj                         , prop        , opts          )       {
+  if (on[UP] !== null)
+    return pathLink(on, rootOf(on), (v) => {
+      obj[prop] = v
+    }, opts)
+  const n = (on[KEY]        ).node
+  n.assertUsable()
+  const core = new Core(self, null)
+  const h = new Link(core)
+  if (!begin(core, opts.signal)) return h
+  attachLink(core, n, () => {
+    obj[prop] = readRoot(n)
+    return unowned(() =>
+      n.connect({
+        wantsOrder: false,
+        origin: null,
+        apply: () => {
+          obj[prop] = readRoot(n)
+        },
+      }),
+    )
+  })
+  return h
+}
+
+// sink(obj): the object form, as the handle's (L7: it stays sink(obj) until
+// part 1's open point on it is answered). sink(fn) is connect(fn) now.
+function sinkVerb(on        , args           )                     {
+  const s = args[0]   
+                                                                                                                                                               
+               
+  if (typeof s === 'function') throw new Error('data: sink(fn) is connect(fn) on the lens — fn(value, c), called at once and in each commit')
+  if (on[UP] !== null) throw new Error('data: sink() attaches to a view, not a child path')
+  if (typeof s?.apply !== 'function') throw new Error('data: sink() takes { apply(batch), wantsOrder?, origin?, init? }')
+  const n = (on[KEY]        ).node
+  if (n.kind === 'scalar') throw new Error('data: sink() attaches to collection views — follow a scalar with connect(fn)')
+  n.assertUsable()
+  return attachSettled(n.runtime, () => {
+    const e = outward(n)
+    if (s.init) s.init(e.snapshot(), e.currentOrder() ?? undefined)
+    return e.connect({ wantsOrder: s.wantsOrder === true, origin: s.origin ?? null, apply: (b     ) => s.apply(b) })
+  })
+}

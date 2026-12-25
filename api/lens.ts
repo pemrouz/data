@@ -1,10 +1,11 @@
-// api/lens.ts — the lens (data 5, D2; fero's data-lens.1 and its LENS 2.1),
-// beside today's handle. Not exported from any entry: the switch (B6) makes
-// $(), backed(), handleFor() and the operators give lenses. Until then the
-// tests and perf/m7-lens.ts make one with lensOf(node).
+// api/lens.ts — the lens (data 5, D2; fero's data-lens.1 and its LENS 2.1).
+// Since the switch (B6), $(), backed(), handleFor() and every operator give
+// a lens (api/index.ts makes each with lensOf(node)); the handle it
+// replaced lives on the test side as the tests' model
+// (conformance/model/handle.ts).
 //
 // What a lens is (STATUS.md, "fero's slice 4, part 2: the lens, decided
-// before the code", item 2):
+// before the code", items 2 and 3, under the owner's picks L1 to L11):
 // - An address. A property read on a lens gives a new lens one key down: a
 //   Proxy over a new function, one handler shared by every lens. A lens
 //   holds its node, its source and its path, and nothing else: no child
@@ -22,36 +23,34 @@
 // - The seven names that JavaScript and libraries probe read undefined
 //   (then, toJSON, constructor, $$typeof, asymmetricMatch, nodeType,
 //   subscribe), so `await d` gives the lens back; a key so named takes
-//   at(). Symbols are not steps: [node], the inspector and
+//   at(). Symbols are not steps: [node], [value], the inspector and
 //   Symbol.toPrimitive are data's own, every other symbol reads undefined.
 // - typeof is 'function'; String(d) and console.log(d) print
-//   `[data <op>#<id> .<path>]`, as today's handle prints.
-// - get() reads the value at the lens now, as today's [value] does, and
-//   holds nothing; any argument throws (a get(k) slip is loud).
+//   `[data <op>#<id> .<path>]`, as the handle printed.
+// - get() reads the value at the lens now, as [value] does, and holds
+//   nothing; any argument throws (a get(k) slip is loud). snapshot() reads
+//   the same, and snapshot({ freeze: true }) freezes the container too.
 // - Writes: set(v), remove() and raf() at a path below a source's root,
-//   each the write today's handle makes; insert, patch, ingest and promote
-//   on a source's root. On a backed source every write throws.
-// - Operators on a root lens (a source's or a view's) make the view as
-//   today's handle does and give the view's root lens; the dedup cache is
-//   the node's (DataNode.lensViews) outside any scope, so two lenses of one
-//   node share it, and the scope's inside one (B4: a view belongs to the
-//   scope current when it is made, so two scopes never share one). At a
-//   path an operator throws. A path lens given as an operator's argument
-//   is a reactive argument (ops/reactive.ts tells it by data's private
-//   symbol, LENS).
+//   each the write the handle made; insert, patch, ingest and promote on a
+//   source's root. On a backed source every write throws. set(k, v) and
+//   update(v) are gone (L3): set(v) at the path. Assignment and delete
+//   throw, naming the write.
+// - Operators on a root lens (a source's or a view's) make the view and
+//   give the view's root lens; the dedup cache is the node's
+//   (DataNode.lensViews) outside any scope, so two lenses of one node share
+//   it, and the scope's inside one (B4: a view belongs to the scope current
+//   when it is made, so two scopes never share one). At a path an operator
+//   throws. A path lens given as an operator's argument is a reactive
+//   argument (ops/reactive.ts tells it by data's private symbol, LENS).
 // - The read verbs (B3, "links" below): connect(fn), connect() as a loop,
 //   connect(records) and connect(obj, prop), each giving the handle
 //   { value, disconnect }; sink(obj) on a root. connect(anchor, fn),
 //   sink(fn), disconnect() on a lens, changes() and past() throw, naming
-//   why.
-//
-// Not built yet (the forms the frame's L2, L3 and L11 decide, which no
-// step before the switch, B6, needs): [value], snapshot(), each(),
-// rowCount(), first(), last(), mirror() and a mirror's move, dispose(),
-// the traps that read rows (in, Object.keys, spread), assignment and
-// delete, set(k, v). A call of one throws, naming that it is not a verb of
-// the lens yet; the traps and assignment fall to the Proxy's target (the
-// step's own function), so they change nothing of data.
+//   why. tap is gone (no longer a sink: connect(fn) does its job).
+// - The forms L2 keeps, on a view's root lens: each(fn), rowCount(),
+//   first() and last() (a lens at the edge key), mirror() and a mirror's
+//   set(view), dispose(). The traps that read rows go (L2): `'k' in d` is
+//   false, Object.keys(d) is empty, and a lens is not iterable.
 
 import '../ops/rowops.ts'
 import '../ops/aggregate.ts'
@@ -68,18 +67,19 @@ import { DataNode, SourceNode, LENS, lensAt, handOut, makeAll, attachSettled, ty
 import type { EffectEntry, SubscriptionHandle } from '../kernel/node.ts'
 import { currentScope, runInScope, type Owned, type Scope } from '../kernel/scope.ts'
 import { connectKey, type KeyEntry } from '../kernel/paths.ts'
-import { keyIn, materializeOut, outward, readable } from '../kernel/textkeys.ts'
+import { eachOut, edgeKeyOut, keyIn, keyOut, materializeOut, outward, readable } from '../kernel/textkeys.ts'
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey, UpdateDelta } from '../contract/delta.ts'
 import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
 import { materialize, PathRecords, V2RecordSink, type V2SinkOpts } from '../compat/v2-records.ts'
 import { commitSink, noBytes, type Commit, type DiffEntry } from '../seam/commit.ts'
-import { raf as rafWriter } from '../render/index.ts'
+import { raf as rafWriter, mirror as makeMirror, MirrorNode } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
 
 installReactive() // as api/index.ts does: reactive value-slot arguments (idempotent)
 
 const NODE = Symbol.for('data.v4.node')
+const VALUE = Symbol.for('data.v4.value')
 // Node's inspector reads this off a Proxy's target (it does not run the
 // traps) and calls it with the lens as `this` (util.inspect.custom)
 const INSPECT = Symbol.for('nodejs.util.inspect.custom')
@@ -103,6 +103,9 @@ const UP = Symbol('data.lens.up')
 const KEY = Symbol('data.lens.key')
 const SUB = Symbol('data.lens.sub')
 const TARGET = Symbol('data.lens.target') // a lens's target, for inspectLens
+// A root lens's node, null at a path: rowOf's and versionOf's one read
+// (api/index.ts), which a path lens must not pass
+export const ROOT_NODE = Symbol('data.lens.rootNode')
 type Key = string | number
 interface Target {
   (): void
@@ -203,7 +206,9 @@ function inspectLens(this: any): string {
 const HANDLER: ProxyHandler<Target> = {
   get(t, k) {
     if (typeof k === 'symbol') {
+      if (k === ROOT_NODE) return t[UP] === null ? (t[KEY] as Root).node : null
       if (k === NODE) return rootOf(t).node
+      if (k === VALUE) return readOn(t) // get()'s read (L2: [value] stays)
       if (k === LENS) return new At(t)
       if (k === TARGET) return t
       if (k === Symbol.toPrimitive || k === INSPECT) return inspectLens
@@ -243,6 +248,33 @@ const HANDLER: ProxyHandler<Target> = {
     // the lens at the keys before it
     return verb(key.length === 2 ? link(up, key[0]) : link(up, key.slice(0, -1)), String(key[key.length - 1]), args, undefined)
   },
+  // A lens is an address (L2): it has no rows of its own to show. `'k' in
+  // d` is false, Object.keys(d) and Reflect.ownKeys(d) are empty (the
+  // target's own keys are data's), and no key has a descriptor. Each
+  // answer is allowed of a Proxy: the target is extensible and its own
+  // keys configurable. [node] and [value] are in it, as on the handle.
+  has(_t, k) {
+    return k === NODE || k === VALUE
+  },
+  ownKeys() {
+    return []
+  },
+  getOwnPropertyDescriptor() {
+    return undefined
+  },
+  // Assignment and delete are not writes (L3): each throws, naming the
+  // write. (Let through, either would change the step's own function and
+  // nothing of data.)
+  set(t, k) {
+    if (k === VALUE)
+      throw new Error(`data: [value] is read-only — write at a path below the root: d.at(k).set(row) (${text(t)})`)
+    const at = typeof k === 'symbol' ? 'k' : JSON.stringify(k)
+    throw new Error(`data: assignment (.${String(k)} = v) is not a write — write with set(v) at the path: .at(${at}).set(v) (${text(t)})`)
+  },
+  deleteProperty(t, k) {
+    const at = typeof k === 'symbol' ? 'k' : JSON.stringify(k)
+    throw new Error(`data: delete is not a write — remove at the path: .at(${at}).remove() (${text(t)})`)
+  },
 }
 
 // ── verbs ─────────────────────────────────────────────────────────────────────
@@ -259,6 +291,9 @@ function verb(on: Target, name: string, args: unknown[], self: unknown): unknown
     case 'at':
       return atKeys(on, args)
     case 'set': {
+      // a mirror's move (L2): m.set(view) on the mirror's root lens
+      if (on[UP] === null && (on[KEY] as Root).node instanceof MirrorNode)
+        return moveMirror((on[KEY] as Root).node as MirrorNode<any>, args)
       const src = writable(on, 'set')
       if (args.length !== 1)
         throw new Error(`data: set(v) takes one value (got ${args.length} arguments) — d.at(k).set(row), d.at(k, 'field').set(v)`)
@@ -301,14 +336,36 @@ function verb(on: Target, name: string, args: unknown[], self: unknown): unknown
       throw new Error(
         `data: ${name}() is not on data's lens — data keeps no log; read the value now with get(), or follow it with connect()`,
       )
-    case 'snapshot':
-    case 'each':
+    // the forms L2 keeps, as the handle had them
+    case 'snapshot': {
+      // get()'s read; { freeze: true } freezes the container too (its rows
+      // are frozen as they are handed out), and a scalar's value when it is
+      // plain data (kernel handOut)
+      const v = readOn(on)
+      const o = args[0] as { freeze?: unknown } | null | undefined
+      return o != null && o.freeze === true ? handOut(v) : v
+    }
+    case 'each': {
+      const n = rootNode(on, 'each', true)
+      const fn = args[0]
+      if (typeof fn !== 'function' || lensAt(fn) !== null)
+        throw new Error("data: each(fn) takes a function (key, row) => … — it visits the view's rows, keys as text")
+      // text keys on a numbered view; each row handed out
+      eachOut(n, (k, row) => (fn as (k: RowKey, row: unknown) => void)(k, handOut(row)))
+      return undefined
+    }
     case 'rowCount':
+      return rootNode(on, 'rowCount', true).rowCount()
     case 'first':
     case 'last':
-    case 'mirror':
+      return edgeLens(on, name === 'first')
+    case 'mirror': {
+      const n = rootNode(on, 'mirror', false)
+      return lensOf(makeAll(() => makeMirror(n)))
+    }
     case 'dispose':
-      throw new Error(`data: ${name}() is not a verb of the lens yet (${text(on)})`)
+      rootNode(on, 'dispose', false).dispose()
+      return undefined
   }
   // an operator: one of RESERVED's names (tap is gone, above)
   const def = RESERVED.has(name) ? registry.get(name) : undefined
@@ -320,6 +377,52 @@ function verb(on: Target, name: string, args: unknown[], self: unknown): unknown
     return operatorCall((on[KEY] as Root).node, name, def, args)
   }
   throw new Error(`data: ${name}() — no verb or operator of that name on ${text(on)} (a name is a key until it is called: .${name} alone is the key ${JSON.stringify(name)})`)
+}
+
+// The node of a view's root lens, for a verb that applies to a view: at a
+// path it throws (the handle's dispose() at a child disposed the whole
+// view), and so it does on a scalar view when the verb reads rows.
+function rootNode(on: Target, name: string, rows: boolean): DataNode<any> {
+  if (on[UP] !== null)
+    throw new Error(`data: ${name}() applies to a view's root lens, not a path below it — call it on the view (${text(on)})`)
+  const n = (on[KEY] as Root).node
+  if (rows && n.kind === 'scalar')
+    throw new Error(`data: ${name}() applies to collection views — a scalar view has no rows; read it with get() (${text(on)})`)
+  return n
+}
+
+// first() and last(): a lens at the view's first or last key now (its
+// order's, or its first and last key when it has none; a numbered view's
+// as text, a backed source's its smallest and largest text key), made
+// when called; '0' on an empty view, as the handle gave.
+function edgeLens(on: Target, first: boolean): unknown {
+  const n = rootNode(on, first ? 'first' : 'last', true)
+  let k: unknown
+  if (n instanceof BackedSource) k = n.edgeKey(first)
+  else {
+    const order = n.currentOrder()
+    if (n.noArrival) {
+      if (order === null) k = edgeKeyOut(n, first)
+      else if (order.length > 0) k = keyOut(n, first ? order[0] : order[order.length - 1])
+    } else if (order !== null) k = first ? order[0] : order[order.length - 1]
+    else if (first) k = n.snapshot().keys().next().value
+    else for (k of n.snapshot().keys());
+  }
+  return new Proxy(link(on, rowKey(on[KEY] as Root, String(k ?? '0'))), HANDLER)
+}
+
+// A mirror's move: m.set(view), the view a root lens or a raw node (a
+// path lens is refused: its node is its root's); the mirror's own checks
+// follow (render's MirrorNode.set).
+function moveMirror(m: MirrorNode<any>, args: unknown[]): undefined {
+  if (args.length !== 1)
+    throw new Error(`data: a mirror's set(view) takes one view — m.set(view) moves the mirror to it (got ${args.length} arguments)`)
+  const a = args[0]
+  const l = lensAt(a)
+  if (l !== null && l.path.length > 0)
+    throw new Error(`data: a mirror moves to a view, not to a path below one — pass the view's root lens (got ${String(a)})`)
+  m.set(l !== null ? l.node : a)
+  return undefined
 }
 
 function keyText(k: unknown): string {

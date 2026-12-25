@@ -24,11 +24,11 @@
 //
 // Two deliberate divergences from surface.ts — both are places where
 // surface.ts LAGS THE RUNTIME, and shipped types follow the runtime:
-// - `between(col, bounds)` ALSO accepts a reactive bounds HANDLE (any View of
+// - `between(col, bounds)` ALSO accepts a reactive bounds LENS (any View of
 //   a numeric [lo, hi] tuple/array): installReactive() wraps 'between' with
 //   betweenR (ops/reactive.ts), the crossfilter-v3 idiom
-//   `flights.between('date', filters.get('date'))`. surface.ts still says
-//   "STATIC numerics"; STATUS gap 3 marks the between(col, handle) fixture as
+//   `flights.between('date', filters.date)`. surface.ts still says
+//   "STATIC numerics"; STATUS gap 3 marks the between(col, lens) fixture as
 //   follow-up — this file is that follow-up's shipped half.
 // - `length(fn)` — the v2 histogram: api/index.ts dispatches length(fn) to the
 //   registered lengthBuckets op; buckets are `{ value: N }` wrappers
@@ -36,13 +36,21 @@
 //   { value: 0 } — the v2 fixed-keyspace contract the swarm example rides).
 //
 // Everything else mirrors surface.ts / jsx-surface.ts verbatim (Data /
-// ReadonlyData / OrderedData / Mirror / Scalar / View / Reactive / Ops /
-// writes / children / RafWriter / SubscriptionHandle / ChangeRecordV2 / the
-// value+node symbols). Where the runtime is loose — builder args, the
+// ReadonlyData / OrderedData / Mirror / Scalar / Lens / ReadonlyLens /
+// Steps / Link / Loop / View / Reactive / Ops / writes / RafWriter /
+// SubscriptionHandle / ChangeRecordV2 / the value+node symbols).
+//
+// Since data 5's lens (D2; the owner's L1 to L11, fero's V5-86) every one of
+// these types a LENS: an address. A property read is a step one key down,
+// at(...keys) the same steps at once, and a call takes its last step as the
+// verb, so a name is a key until it is called (d.filter is the key
+// 'filter'; d.filter(fn) the operator). The steps are a mapped type over
+// the value's keys, so a wrong field does not compile; assignment and
+// delete are no writes (every step is readonly); `await lens` is the lens. Where the runtime is loose — builder args, the
 // devtools-support re-exports at the bottom — these types stay loose: no
 // precision the runtime doesn't check.
 
-// ── the handle symbols ───────────────────────────────────────────────────────
+// ── the lens's symbols ───────────────────────────────────────────────────────
 // Minted via Symbol.for against the SAME global registry keys the runtime uses
 // ('data.v4.value' / 'data.v4.node'); declared `unique symbol` so interfaces
 // can carry `readonly [value]: T`.
@@ -113,7 +121,8 @@ export interface SinkOpts {
   readonly initial?: boolean
 }
 
-// W2: the native batch subscription (d.sink(...)) — CommitBatch by reference.
+// W2: the native batch subscription, the object form (d.sink({ apply, … }),
+// the owner's L7) — CommitBatch by reference.
 export interface NativeSink<T = unknown> {
   readonly wantsOrder?: boolean
   readonly origin?: symbol | null
@@ -121,10 +130,11 @@ export interface NativeSink<T = unknown> {
   apply(batch: CommitBatch<T>): void
 }
 
-// data 5: the commit object a function sink is handed — d.sink((value, c) =>
+// data 5: the commit object a root link is handed — d.connect((value, c) =>
 // …) is called once when it attaches (c.first) and once in each commit that
-// changed the view, with the handle and ONE frozen object per view per
-// commit, shared by every function sink of that view. A diff entry is the
+// changed the view, with the lens and ONE frozen object per view per
+// commit, shared by every root link of that view (part 1's sink(fn),
+// renamed by the lens). A diff entry is the
 // row delta and the version of its row after the commit; undefined when the
 // row has none. A remove's is the version the remove named (undefined if it
 // named none); a row that left the view but stays in its source carries
@@ -145,14 +155,15 @@ export interface SubscriptionHandle {
 }
 
 // ── reserved names ───────────────────────────────────────────────────────────
-// Mirror of contract/index.ts RESERVED (frozen for all of v3). Property access
-// on these resolves to methods/operators, never to data children — the
-// Children mapped types exclude them; get() is the collision-free escape hatch.
+// Mirror of contract/index.ts RESERVED: the names a call takes as a verb or
+// an operator (d.filter(fn), d.a.set(v)). Since the lens (data 5, D2) no
+// name hides a key: d.filter is the key 'filter' until it is called, so the
+// steps below are NOT filtered by this union.
 export type Reserved =
-  // built-ins
-  | 'get' | 'set' | 'update' | 'insert' | 'remove' | 'patch' | 'ingest' | 'connect'
+  // verbs
+  | 'get' | 'at' | 'set' | 'insert' | 'remove' | 'patch' | 'ingest' | 'connect'
   | 'snapshot' | 'raf' | 'first' | 'last' | 'mirror' | 'dispose'
-  | 'sink' // v4 (a major): the native batch subscription (W2)
+  | 'sink' // the object form, sink({ apply, … }) (the owner's L7)
   | 'promote' // v4: pre-pay the container-adoption spike (W11)
   | 'each' | 'rowCount' // v4: the no-copy read protocol (W9)
   // operators
@@ -160,13 +171,17 @@ export type Reserved =
   | 'az' | 'za' | 'top' | 'limit' | 'page'
   | 'length' | 'sum' | 'avg' | 'max' | 'min' | 'some' | 'every'
   | 'intersect' | 'union' | 'except'
-  | 'group' | 'distinct' | 'map' | 'to' | 'reduce' | 'tap'
+  | 'group' | 'distinct' | 'map' | 'to' | 'reduce'
   | 'median' | 'percentile' | 'quantile' // v4: the quantile family (W13)
   | 'keys' | 'values' | 'reverse' | 'join'
 // NB: 'page' / 'join' are RESERVED but UNIMPLEMENTED (the runtime throws) —
-// deliberately ABSENT from Ops<T>, so calling them is a compile error now and
-// gains a signature (not a breaking change) when they land. 'reverse' landed
-// (reversed ARRIVAL order — newest first; see Ops<T>).
+// deliberately ABSENT from Ops<T>, so calling them is a compile error now
+// and gains a signature (not a breaking change) when they land. 'reverse'
+// landed (reversed ARRIVAL order — newest first; see Ops<T>).
+
+// The seven names every lens reads as undefined (V5-12 pick 11; fero's
+// LENS 2.1): never steps; a key of one of these names takes at().
+export type Probe = 'then' | 'toJSON' | 'constructor' | '$$typeof' | 'asymmetricMatch' | 'nodeType' | 'subscribe'
 
 // ── shape helpers ────────────────────────────────────────────────────────────
 
@@ -210,22 +225,70 @@ export interface View<out T> {
   readonly [node]: object
 }
 
-// Every reactive value-slot arg: a plain value or any live view of one.
+// Every reactive value-slot arg: a plain value or any live view of one (a
+// scalar aggregate, a path lens, a view's root lens).
 export type Reactive<T> = T | View<T>
+
+// ── links (data 5, D2: connect and its handle) ───────────────────────────────
+
+// What every connect() gives: the value the link holds now (the lens it was
+// called on, at a root; the value there, at a path and on a scalar), which
+// throws once the link has ended, and its end (bound, safe twice). A link
+// also ends at its { signal }, a loop's break and the end of the scope it
+// was made in; the collector never ends one.
+export interface Link<out V> {
+  readonly value: V
+  readonly disconnect: () => void
+}
+
+// A loop's turn (connect() with no function): the newest value, with c.diff
+// merged since the last turn (one change a row, the first prev kept); no
+// recs() or text().
+export interface Turn<T = unknown> {
+  readonly first: boolean
+  readonly diff: readonly DiffEntry<T>[]
+}
+export interface Loop<out V, T = unknown> extends Link<V>, AsyncIterable<readonly [V, Turn<T>]> {}
+
+// An end a link takes besides disconnect() and its scope's: an AbortSignal
+// (typed structurally, so no DOM lib is needed; the runtime checks it is one).
+export interface LinkOpts {
+  readonly signal?: { readonly aborted: boolean }
+}
+// The records form's options: the signal and W2's { origin, clone, initial }.
+export interface RecordsOpts extends LinkOpts, SinkOpts {}
+
+// What a link at a path and a scalar view's link hand fn as c (the owner's
+// L5): c.first, c.origin, one diff entry read at the lens (the row's key,
+// the value there and the one before, the write's path below the lens, the
+// row's version), and recs()/text(), the records relative to the lens; each
+// part made only when read.
+export interface PathCommit<V = unknown> {
+  readonly first: boolean
+  readonly origin: OriginToken | null
+  readonly diff: readonly DiffEntry<V>[]
+  readonly order: undefined
+  recs(): readonly ChangeRecordV2[]
+  text(): string
+}
 
 // ── scalars (aggregate results) ──────────────────────────────────────────────
 
+// A scalar view's root lens: its value, its links, its end. A link on it is
+// called by data's rule: when its value is not the one it last gave.
 export interface Scalar<out V> extends View<V> {
+  get(): V
   snapshot(): V
-  connect(records: ChangeRecordV2[], opts?: SinkOpts): SubscriptionHandle
-  connect(anchor: object, fn: (record: ChangeRecordV2) => void, opts?: SinkOpts): SubscriptionHandle
-  connect(anchor: object, prop: string): SubscriptionHandle
+  connect(fn: (value: V, c: PathCommit<V>) => void, opts?: LinkOpts): Link<V>
+  connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<this>
+  connect(obj: object, prop: string, opts?: LinkOpts): Link<this>
+  connect(opts?: LinkOpts): Loop<V, V>
   // NB deliberately ABSENT (runtime throws on scalars): sink() / each() /
-  // rowCount() / promote() — collection-view surface only (W2/W9/W11).
+  // rowCount() / first() / last() / promote() — collection-view surface only.
   dispose(): void
 }
 
-// ── raf writer (the coalescing writer a child handle's raf() returns) ────────
+// ── raf writer (the coalescing writer a path lens's raf() returns) ───────────
 
 export interface RafWriter<in V> {
   (v: V): void
@@ -233,46 +296,54 @@ export interface RafWriter<in V> {
   cancel(): void
 }
 
-// ── child handles (path addresses; no operators, no connect) ─────────────────
+// ── path lenses (an address below a root: no operators, no view verbs) ──────
 
-interface ChildRead<out V> {
+// What every lens at a path reads and links. A link at a path is called by
+// data's rule (V5-15 pick 1): when the value there is not the one it last
+// gave (Object.is), so a write beside it never calls it.
+interface PathReads<V> {
   readonly [value]: V
   readonly [node]: object
+  get(): V // the value there now, frozen; holds nothing
   snapshot(): V
+  connect(fn: (value: V, c: PathCommit<V>) => void, opts?: LinkOpts): Link<V>
+  connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<V> // W14: records relative to the path
+  connect(obj: object, prop: string, opts?: LinkOpts): Link<V> // obj[prop] kept set to the value there
+  connect(opts?: LinkOpts): Loop<V, V>
 }
 
-export type ReadonlyChild<V> = ChildRead<V> &
-  ([V] extends [object]
-    ? {
-        get<K extends Extract<keyof V, string>>(k: K): ReadonlyChild<V[K]>
-      } & ReadonlyChildren<V>
-    : unknown)
-
-export type DataChild<V> = ChildRead<V> & {
-  update(v: V): void
-  remove(): void // depth-1 children detach the row; deeper paths DELETE the field (clause 10a; absent targets no-op)
+// A lens at a path below a $() source's root: the writes at a path (the
+// owner's L3: set(v), remove(), raf(); clause 10's deep-path law).
+export type Lens<V> = PathReads<V> & {
+  set(v: V): void
+  remove(): void // depth 1 removes the row; deeper DELETES the field (clause 10a; absent targets no-op)
   raf(): RafWriter<V>
-  // W14: subtree-scoped records — relative keys; depth 1 = partition-scoped,
-  // deeper = the deep-scalar emission mode.
-  connect(records: ChangeRecordV2[], opts?: SinkOpts): SubscriptionHandle
-  connect(anchor: object, fn: (record: ChangeRecordV2) => void, opts?: SinkOpts): SubscriptionHandle
-  connect(anchor: object, prop: string): SubscriptionHandle
-} & ([V] extends [object]
-    ? {
-        get<K extends Extract<keyof V, string>>(k: K): DataChild<V[K]>
-        set<K extends Extract<keyof V, string>>(k: K, v: V[K]): void
-      } & Children<V>
-    : unknown)
+  at(...keys: readonly (string | number)[]): Lens<any>
+} & Steps<V>
 
-// ── property sugar (minus RESERVED) ──────────────────────────────────────────
+// A lens at a path below a view's root: reads and links only.
+export type ReadonlyLens<V> = PathReads<V> & {
+  at(...keys: readonly (string | number)[]): ReadonlyLens<any>
+} & ReadonlySteps<V>
 
-export type Children<T> = T extends readonly (infer R)[]
-  ? { readonly [i: number]: DataChild<R> }
-  : { readonly [K in Exclude<Extract<keyof T, string>, Reserved>]: DataChild<T[K]> }
+// The steps: one key down, a lens a key (never filtered by Reserved: a
+// name is a key until it is called); the probe names are not steps. An
+// `any` value steps anywhere; a primitive has no steps.
+export type Steps<T> = 0 extends 1 & T
+  ? { readonly [key: string]: Lens<any> }
+  : T extends readonly (infer R)[]
+    ? { readonly [i: number]: Lens<R> }
+    : T extends object
+      ? { readonly [K in Exclude<Extract<keyof T, string>, Probe>]-?: Lens<T[K]> }
+      : {}
 
-export type ReadonlyChildren<T> = T extends readonly (infer R)[]
-  ? { readonly [i: number]: ReadonlyChild<R> }
-  : { readonly [K in Exclude<Extract<keyof T, string>, Reserved>]: ReadonlyChild<T[K]> }
+export type ReadonlySteps<T> = 0 extends 1 & T
+  ? { readonly [key: string]: ReadonlyLens<any> }
+  : T extends readonly (infer R)[]
+    ? { readonly [i: number]: ReadonlyLens<R> }
+    : T extends object
+      ? { readonly [K in Exclude<Extract<keyof T, string>, Probe>]-?: ReadonlyLens<T[K]> }
+      : {}
 
 // ── operators (generated-from-registry is the end state; hand-mirrored) ──────
 
@@ -282,7 +353,7 @@ export type CmpFn<T> = (a: RowOf<T>, b: RowOf<T>) => number
 export type KeyedView<R> = View<Record<string, R>> | View<readonly R[]>
 
 // between's bounds: a static numeric tuple, or (runtime divergence — see the
-// header) any View of one (a $ child handle holding [lo, hi], a tuple-typed
+// header) any View of one (a path lens holding [lo, hi], a tuple-typed
 // or plain-numeric-array leaf) — betweenR binds it to setBounds, the O(Δ)
 // brush walk. Half-open / empty bounds open to ±Infinity.
 export type BetweenBounds = readonly [(number | undefined)?, (number | undefined)?]
@@ -367,28 +438,40 @@ export interface Ops<T> {
   distinct(): ReadonlyData<Record<string, RowOf<T>>>
   distinct<U>(fn: (row: RowOf<T>) => U): ReadonlyData<Record<string, U>>
 
-  // effect / iter
-  tap(fn: ((change: ChangeRecordV2) => void) | (() => void)): ReadonlyData<T>
+  // iter (tap is gone since the lens: connect(fn) does its job)
   keys(): ReadonlyData<Record<string, string>>
   values(): ReadonlyData<KeyedOf<T>>
 }
 
-// ── the read core shared by source + operator handles ────────────────────────
+// ── root lenses (a source's or a view's) ─────────────────────────────────────
 
-interface ReadCore<T> {
+// What every collection view's root lens reads and links; W: whether its
+// steps write (a $() source's) or only read (a view's).
+interface RootReads<T, W extends boolean> {
   readonly [value]: SnapshotOf<T>
   readonly [node]: object
+  get(): SnapshotOf<T> // reads once, holds nothing: a fresh container, each row frozen
   snapshot(): SnapshotOf<T>
-  connect(records: ChangeRecordV2[], opts?: SinkOpts): SubscriptionHandle
-  connect(anchor: object, fn: (record: ChangeRecordV2) => void, opts?: SinkOpts): SubscriptionHandle
-  connect(anchor: object, prop: string): SubscriptionHandle
-  sink(fn: (value: this, c: Commit<RowOf<T>>) => void): SubscriptionHandle // data 5
-  // a function is never taken as a NativeSink (Function's own apply would
-  // let any function pass for one, past the function form's checks)
+  snapshot(opts?: { freeze?: boolean }): unknown // its rows are always frozen when handed out (data 5); { freeze: true } freezes the container too
+  // connect(fn): fn(value, c) at once (at the batch's commit inside a
+  // batch) and in each commit that changes the view; value is this lens,
+  // c the commit object (part 1's sink(fn), renamed; the owner's L4)
+  connect(fn: (value: this, c: Commit<RowOf<T>>) => void, opts?: LinkOpts): Link<this>
+  connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<this> // v2 records (compat's profile)
+  connect(obj: object, prop: string, opts?: LinkOpts): Link<this> // obj[prop] kept set to the view's value
+  connect(opts?: LinkOpts): Loop<this, RowOf<T>> // for await (const [v, c] of d.connect())
+  // the object form stays (the owner's L7); a function is never taken as a
+  // NativeSink (Function's own apply would let any function pass for one)
   sink(s: NativeSink & { readonly call?: never }): SubscriptionHandle
   each(fn: (key: RowKey, row: RowOf<T>) => void): void // W9: no-copy one-pass read
   rowCount(): number // W9: live count, no snapshot
-  snapshot(opts?: { freeze?: boolean }): unknown // its rows are always frozen when handed out (data 5); { freeze: true } freezes the container too
+  // a lens at the first or last key now (its order's, else its first and last)
+  first(): W extends true ? Lens<RowOf<T>> : ReadonlyLens<RowOf<T>>
+  last(): W extends true ? Lens<RowOf<T>> : ReadonlyLens<RowOf<T>>
+  // at(k): the step by a key held in a variable (or named like a probe);
+  // a number key is its text
+  at<K extends KeyOf<T>>(key: K): W extends true ? Lens<MemberOf<T, K>> : ReadonlyLens<MemberOf<T, K>>
+  at(...keys: readonly (string | number)[]): W extends true ? Lens<any> : ReadonlyLens<any>
   median(col?: string): Scalar<number | undefined> // W13
   percentile(col: string, p: number): Scalar<number | undefined> // W13
   percentile(p: number): Scalar<number | undefined>
@@ -396,20 +479,11 @@ interface ReadCore<T> {
   quantile(q: number): Scalar<number | undefined>
   dispose(): void
   mirror(): Mirror<T>
-  [Symbol.iterator](): IterableIterator<RowOf<T>>
 }
 
-// ── navigation ───────────────────────────────────────────────────────────────
-
-interface ReadNav<T> {
-  get(k: RowKey): ReadonlyChild<RowOf<T>>
-  first(): ReadonlyChild<RowOf<T>>
-  last(): ReadonlyChild<RowOf<T>>
-}
-
+// The root writes of a $() source (the owner's L3: set(k, v) and update(v)
+// are gone; a row is written at its path, d.at(k).set(row)).
 interface Writes<T> {
-  get<K extends KeyOf<T>>(k: K): DataChild<MemberOf<T, K>>
-  set<K extends KeyOf<T>>(k: K, v: MemberOf<T, K>): void
   insert(v: RowOf<T>, at?: number): RowKey
   patch(pairs: readonly (readonly [KeyOf<T>, RowOf<T>])[]): void
   ingest(
@@ -420,22 +494,21 @@ interface Writes<T> {
       readonly onReject?: (reject: { readonly index: number; readonly record: WireRecord | ChangeRecordV2; readonly error: unknown }) => void
     },
   ): { readonly applied: number; readonly rejected: number }
-  first(): DataChild<RowOf<T>>
-  last(): DataChild<RowOf<T>>
   // W11: pre-pay the container-adoption spike (seed-then-serve boots).
   // SOURCE-ONLY like ingest() — the runtime throws on operator views.
   promote(): void
-  // NB deliberately ABSENT (the runtime THROWS on both at a source root):
-  // update() and remove() — row removal is d.get(k).remove() / d.a.remove().
+  // NB deliberately ABSENT (the runtime THROWS on each at a source root):
+  // set(v), update(v) and remove() — a row is d.at(k).set(row), its
+  // removal d.at(k).remove().
 }
 
-// ── the handles ──────────────────────────────────────────────────────────────
+// ── the lens types by their names (kept from the handle) ─────────────────────
 
-// A $() source handle: read + methods-only writes + child sugar.
-export type Data<T> = ReadCore<T> & Ops<T> & Writes<T> & Children<T>
+// A $() source's root lens: reads + root writes + writable steps.
+export type Data<T> = RootReads<T, true> & Ops<T> & Writes<T> & Steps<T>
 
-// An operator-view handle: read-only projection (writes live on the source).
-export type ReadonlyData<T> = ReadCore<T> & Ops<T> & ReadNav<T> & ReadonlyChildren<T>
+// A view's root lens (an operator's, a backed source's): read-only.
+export type ReadonlyData<T> = RootReads<T, false> & Ops<T> & ReadonlySteps<T>
 
 // An ordered view (az/za/top/limit): rows as an ARRAY in rank order.
 export type OrderedData<T> = ReadonlyData<RowOf<T>[]>
@@ -577,14 +650,14 @@ export declare function normChildren(children: readonly unknown[]): VNodeLike[]
 //
 // Typed to what the renderer ACTUALLY accepts (render/index.ts prop
 // dispatch), not to React's vocabulary: on* FUNCTION props →
-// addEventListener; handle / bind() prop values → per-binding attr
+// addEventListener; lens / bind() prop values → per-binding attr
 // subscriptions; static values through normAttr (null/undefined/false REMOVE
 // the attribute, true → '' presence, everything else stringifies); 'checked'
 // / 'value' write the DOM PROPERTY when the element carries it. Attributes
 // are LITERAL: no className / style objects / class maps / htmlFor / ref.
 
 // Every attribute value widens with Attr<T>: a static value, a live view
-// (handle / scalar / child handle / DataNode — anything with snapshot()), or
+// (a view's root lens / scalar / path lens / DataNode — anything with snapshot()), or
 // a bind(view, fn) record.
 export type Attr<T> = T | ViewLike | BindLike
 
@@ -1222,7 +1295,7 @@ export interface IngestOpts {
 
 // The module-level record-apply ingress: one batch() commit per call, both
 // wire profiles auto-detected, per-record isolation (clause 10d). Target is
-// a $() source handle or a raw SourceNode.
+// a $() source's root lens or a raw SourceNode.
 export declare function ingest(
   target: object,
   records: readonly IngestRecord[],
@@ -1248,29 +1321,29 @@ export type HotLane = (records: readonly HotRecord[], versions?: ArrayLike<numbe
 export declare function lane(target: object, opts?: IngestOpts): HotLane
 // data 5: the version a row's last versioned write stored — undefined when
 // the row is not live, no write named one, or its last change named none.
-// Never a field of the row. Target: a $() source handle or a raw SourceNode,
-// or a backed() handle, whose rows' versions come from the backing (NaN
-// there, "none", is undefined here). A child handle (d.get('a')) is refused
-// at run time, naming what to pass: versionOf(d, 'a').
+// Never a field of the row. Target: a $() source's root lens or a raw
+// SourceNode, or a backed() source's, whose rows' versions come from the
+// backing (NaN there, "none", is undefined here). A path lens (d.at('a')) is
+// refused at run time, naming what to pass: versionOf(d, 'a').
 export declare function versionOf(target: object, key: RowKey): number | undefined
-// data 5: one row by key, as target.get(key)[value] gives it at that moment,
-// or undefined when there is no such row — and no handle kept: get(key)
-// keeps a child handle per key for the source's life, rowOf keeps none, and
-// makes no node and subscribes nothing. By reference on a plain source and
-// on a view. On a backed source: by text key, one find() and a new frozen
-// value. On a view of a backed source: by text key, one numOf() for its row
-// number, then what get(key)[value] costs on that view (measured): a filter
-// or a union gives the row it holds, the same object each read; az reads
-// the row, one read() and a new value; values and tap make the source's
-// rows in one whole pass, a new value. Target: a $() or
-// backed() handle, the handle of any collection view, or a raw node, which
-// is one typed DataNode<T> (mount().source, fromAsync().source; a handle's
-// [node] is typed object, so pass the handle); a scalar or a child handle is
-// refused (at run time too). A source's key is typed as its get() takes it
-// (a $() handle has insert(), a view's never: so a source's key of the wrong
-// kind is refused by the first form and not taken by the second). An `any`
-// target (handleFor()'s result, an untyped handle) gives `any`, as
-// get(key)[value] does there: the leading form, which only `any` matches.
+// data 5: one row by key, as target.at(key).get() gives it at that moment,
+// or undefined when there is no such row — and no lens made: it makes no
+// node and subscribes nothing. By reference on a plain source and on a view
+// (each row frozen as it is handed out). On a backed source: by text key,
+// one find() and a new frozen value. On a view of a backed source: by text
+// key, one numOf() for its row number, then what at(key).get() costs on
+// that view (measured): a filter or a union gives the row it holds, the
+// same object each read; az reads the row, one read() and a new value;
+// values makes the source's rows in one whole pass, a new value. Target: a
+// $() or backed() source's root lens, the root lens of any collection view,
+// or a raw node, which is one typed DataNode<T> (mount().source,
+// fromAsync().source; a lens's [node] is typed object, so pass the lens); a
+// scalar or a path lens is refused (at run time too). A source's key is
+// typed as its at() takes it (a $() source's root lens has insert(), a
+// view's never: so a source's key of the wrong kind is refused by the first
+// form and not taken by the second). An `any` target (handleFor()'s
+// result, an untyped lens) gives `any`, as at(key).get() does there: the
+// leading form, which only `any` matches.
 export declare function rowOf<H>(target: 0 extends 1 & H ? H : never, key: RowKey): any
 export declare function rowOf<T extends object, K extends KeyOf<T>>(target: Data<T>, key: K): MemberOf<T, K> | undefined
 export declare function rowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
@@ -1283,18 +1356,19 @@ export declare function rowOf<T>(target: DataNode<T>, key: RowKey): T | undefine
 // rows and rounded up. Past 1,024 rows it reads 1,024 of them, drawn evenly
 // through the store with a fixed seed, so it does not grow with the rows.
 // The sizes are V8's on 64-bit Node, measured. undefined for a source with
-// no live row. Target: a $() source's handle or a raw SourceNode; a view, a
-// scalar, a child handle and a backed() source (its rows live in its
+// no live row. Target: a $() source's root lens or a raw SourceNode; a
+// view, a scalar, a path lens and a backed() source (its rows live in its
 // backing) are refused at run time, naming what to pass.
 export declare function bytesPerRow<T extends object>(target: Data<T> | DataNode<T>): number | undefined
 
 // ── backed (data 5): a source whose rows live in a backing ───────────────────
-// (BACKING.md; the twins of seam/backing.ts.) The handle reads and builds
-// views like any source handle, but keeps no rows: every read makes a new
-// frozen value from the row's bytes, every change comes from a take the
-// backing tells, and every write verb throws (so none is typed here: the
-// handle is a ReadonlyData). The module-level ingest() and lane() take any
-// object and throw on a backed handle at run time, as on an operator view.
+// (BACKING.md; the twins of seam/backing.ts.) Its root lens reads and
+// builds views like any source's, but the source keeps no rows: every read
+// makes a new frozen value from the row's bytes, every change comes from a
+// take the backing tells, and every write verb throws (so none is typed
+// here: the lens is a ReadonlyData). The module-level ingest() and lane()
+// take any object and throw on a backed source at run time, as on an
+// operator view.
 
 declare const rowNumberBrand: unique symbol
 // The backing's own number for a row. Only a backing gives one out, and
@@ -1453,7 +1527,7 @@ export declare class InMemoryBacking<T> {
 // reachable from this entry. Typed OPAQUELY/loosely on purpose — reach for
 // these only from inspection tooling, never application code.
 
-// The raw graph node behind every handle (`handle[node]`). Opaque.
+// The raw graph node behind every lens (`lens[node]`). Opaque.
 export declare class DataNode<T = unknown> {
   private constructor()
   private __v3DataNodeBrand: T
@@ -1465,7 +1539,7 @@ export declare class DataNode<T = unknown> {
 // commit's number: +1 per commit, the cascade id CommitInfo.seq carries),
 // graph() (the live registry projection, GraphNodeInfo[]), onCommit(hook)
 // (one CommitInfo per settled commit, per-node ms measured only while a hook
-// is subscribed; dispose() the handle to stop — devtools.d.ts's trace() wraps
+// is subscribed; dispose() what it gives to stop — devtools.d.ts's trace() wraps
 // exactly this). The write protocol (register / written / queueWrite / …) is
 // kernel-internal and stays out. seq is read-only from outside: the kernel
 // advances it.
@@ -1500,7 +1574,7 @@ export interface GraphNodeInfo {
   readonly height: number
 }
 
-// A $ handle over a raw node (tests / the devtools layer).
+// The root lens over a raw node (tests / the devtools layer).
 export declare function handleFor(n: DataNode<any>): any
 
 // Keyed-snapshot → plain value projection (compat/v2-records.ts).

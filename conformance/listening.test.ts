@@ -9,7 +9,7 @@
 // - Counted calls: the reference backing logs every listen() call, and each
 //   test states the whole list it must see, through every way a listener
 //   comes and goes: every effect form (the DOM's text and attribute
-//   bindings and connectRecords among them) and tap, a dedup hit, a scope's
+//   bindings, connectRecords and connect(fn) among them), a dedup hit, a scope's
 //   end (a scope of nodes only too), a mirror, a mid-batch attach.
 // - The seeded run, as C4 runs: two reference backings with two numberings
 //   (places freed and given again in half the runs) and a plain source get
@@ -51,6 +51,7 @@ import { Scope, runInScope } from '../kernel/scope.ts'
 import { countMade } from '../seam/value.ts'
 import { RefBacking, type TakeReport } from './backing-ref.ts'
 import { Rand } from './value-kit.ts'
+import { into } from './model/records.ts'
 
 type Asked = { on: boolean; fields: readonly string[] | null }
 const ON = (fields: readonly string[] | null): Asked => ({ on: true, fields })
@@ -167,22 +168,26 @@ test('C6: nothing listens at bind; a view is the first listener, its dispose the
   listens(b, [ON(null), OFF, ON(null), OFF])
 })
 
-test('C6: every effect form on the source, and tap, listens to the whole row, from its attach to its dispose', () => {
+test('C6: every effect form on the source, and a filter, listens to the whole row, from its attach to its dispose', () => {
   const host = (): any => dom.document.createElement('div')
+  // a link's end is disconnect(), the others' dispose()
+  const link = (l: { disconnect(): void }) => ({ dispose: () => l.disconnect() })
   const forms: [string, (h: any) => { dispose(): void }][] = [
     ['sink', (h) => h.sink({ apply: () => {} })],
     ['sink with init', (h) => h.sink({ init: () => {}, apply: () => {} })],
-    ['connect([])', (h) => h.connect([])],
-    ['connect(anchor, fn)', (h) => h.connect({}, () => {})],
-    ['connect(obj, prop)', (h) => h.connect({}, 'v')],
-    ['a path subscription', (h) => h.a.connect([])],
-    ['a path subscription, connect(obj, prop)', (h) => h.a.connect({}, 'v')],
+    ['connect([])', (h) => link(h.connect([]))],
+    ['connect(fn)', (h) => link(h.connect(() => {}))],
+    ['connect(), a loop', (h) => link(h.connect())],
+    ['connect(obj, prop)', (h) => link(h.connect({}, 'v'))],
+    ['a path subscription', (h) => link(h.a.connect([]))],
+    ['a path link, connect(fn)', (h) => link(h.a.connect(() => {}))],
+    ['a path subscription, connect(obj, prop)', (h) => link(h.a.connect({}, 'v'))],
     ['wireSink', (h) => wireSink(h, () => {})],
     ['connectRecords (the v2-record profile)', (h) => connectRecords(h[node], [])],
-    ['a DOM text binding on a path', (h) => render(host(), el('p', null, text(h.a.get('price'))))],
+    ['a DOM text binding on a path', (h) => render(host(), el('p', null, text(h.a.at('price'))))],
     ['a DOM attribute binding', (h) => render(host(), el('p', { title: bind(h.a, (v: any) => String(v?.qty)) }))],
     // a view, not an effect, but it runs the user's code on every row
-    ['tap', (h) => h.tap(() => {})],
+    ['a filter', (h) => h.filter(() => true)],
   ]
   for (const [name, make] of forms) {
     const b = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
@@ -245,10 +250,10 @@ test('C6: fields: each field aggregate declares its field; the list is the union
     ['max()', () => h.max()],
     ['some(fn)', () => h.some((r: any) => r.qty > 1)],
     ['every(fn)', () => h.every((r: any) => r.qty > 1)],
-    ['sum(a reactive column)', () => h.sum($({ c: 'price' }).get('c'))],
-    ['avg(a reactive column)', () => h.avg($({ c: 'qty' }).get('c'))],
-    ['max(a reactive column)', () => h.max($({ c: 'qty' }).get('c'))],
-    ['min(a reactive column)', () => h.min($({ c: 'qty' }).get('c'))],
+    ['sum(a reactive column)', () => h.sum($({ c: 'price' }).at('c'))],
+    ['avg(a reactive column)', () => h.avg($({ c: 'qty' }).at('c'))],
+    ['max(a reactive column)', () => h.max($({ c: 'qty' }).at('c'))],
+    ['min(a reactive column)', () => h.min($({ c: 'qty' }).at('c'))],
     ['filter', () => h.filter(() => true)],
     ['length(fn)', () => h.length((r: any) => r.name)],
     ['reduce', () => h.reduce((a: number) => a + 1, 0)],
@@ -341,7 +346,7 @@ test('C6: a mid-batch attach inside batch() tells the backing at the commit; a v
   const plain = $({ x: 1 })
   let s: { dispose(): void } | null = null
   batch(() => {
-    plain.set('x', 2)
+    plain.at('x').set(2)
     s = h.sink({ apply: () => {} })
     const r = h.connect([])
     listens(b, [ON(['price'])], 'deferred to the commit (clause 7)')
@@ -354,7 +359,7 @@ test('C6: a mid-batch attach inside batch() tells the backing at the commit; a v
   const b2 = new RefBacking({ rows: { a: ROW(1, 2, 'a') } })
   const h2 = backed(b2)
   batch(() => {
-    plain.set('x', 3)
+    plain.at('x').set(3)
     h2.filter(() => true)
     listens(b2, [ON(null)])
   })
@@ -620,9 +625,9 @@ test('C6: with only sum(\'price\') and length() listening, over rows of three fi
     f({ set: (k, v) => b.set(k, structuredClone(v)), write: (k, p, v) => b.write(k, p, v), remove: (k) => b.remove(k) })
     batch(() =>
       f({
-        set: (k, v) => P.set(k, structuredClone(v)),
-        write: (k, p, v) => P.get(k).set(p[0], v),
-        remove: (k) => P.get(k).remove(),
+        set: (k, v) => P.at(k).set(structuredClone(v)),
+        write: (k, p, v) => P.at(k).at(p[0]).set(v),
+        remove: (k) => P.at(k).remove(),
       }),
     )
   }
@@ -718,8 +723,8 @@ test('C6 and section 11: a read by key makes exactly one row and one backing cal
   let calls = asked(b)
   const reads: [string, () => unknown, unknown, number][] = [
     ['h.a[value]', () => h.a[value], ROW(1, 2, 'a'), 1],
-    ["h.get('b')[value]", () => h.get('b')[value], ROW(3, 4, 'b'), 1],
-    ["h.a.get('qty')[value]", () => h.a.get('qty')[value], 2, 1],
+    ["h.get('b')[value]", () => h.at('b')[value], ROW(3, 4, 'b'), 1],
+    ["h.a.get('qty')[value]", () => h.a.at('qty')[value], 2, 1],
     ['a key not there', () => h.nope[value], undefined, 0],
   ]
   for (const [name, read, want, rowsMade] of reads) {
@@ -757,7 +762,7 @@ test('C6: the key cache does not outlive a lean take: a place given to another k
       assert.deepStrictEqual([b.keyOf(0 as never), b.keyOf(1 as never)], ['x', 'y'])
       const got: unknown[] = []
       const obj: { v?: unknown } = {}
-      if (form === 'records') h.y.connect({}, (r: unknown) => got.push(r))
+      if (form === 'records') h.y.connect(into((r: unknown) => got.push(r)))
       else h.y.connect(obj, 'v')
       if (switchFirst) assert.strictEqual(b.take().kind, 'none')
       b.remove('y')
@@ -929,7 +934,7 @@ function objLive(kind: string, h: any, target: () => unknown, set: boolean): Liv
     state: () => canon(obj.v),
     truth: () => canon(target()),
     after: () => log.push(J(obj.v)),
-    dispose: () => s.dispose(),
+    dispose: () => s.disconnect(),
   }
 }
 
@@ -953,7 +958,7 @@ const KINDS: Kind[] = [
       const s = X.sum('qty')
       const recs: any[] = []
       const c = s.connect(recs)
-      return recordsLive('sum(qty) connect', recs, () => s[value], { dispose: () => (c.dispose(), s.dispose()) }, bs)
+      return recordsLive('sum(qty) connect', recs, () => s[value], { dispose: () => (c.disconnect(), s.dispose()) }, bs)
     },
   },
   // whole-row listeners: views
@@ -977,7 +982,7 @@ const KINDS: Kind[] = [
     make: (X, bs) => {
       const recs: any[] = []
       const c = X.connect(recs)
-      return recordsLive('connect([])', recs, () => X[value], c, bs)
+      return recordsLive('connect([])', recs, () => X[value], { dispose: () => c.disconnect() }, bs)
     },
   },
   { name: 'connect(obj, prop)', fields: null, inTake: true, make: (X) => objLive('connect(obj, prop)', X, () => X[value], true) },
@@ -988,7 +993,7 @@ const KINDS: Kind[] = [
     make: (X, bs) => {
       const recs: any[] = []
       const c = X.k1.connect(recs)
-      return recordsLive('path(k1)', recs, () => X.k1[value], c, bs)
+      return recordsLive('path(k1)', recs, () => X.k1[value], { dispose: () => c.disconnect() }, bs)
     },
   },
   { name: 'wireSink', fields: null, inTake: true, make: (X, bs) => wireLive('wireSink', X, bs) },
@@ -1055,10 +1060,10 @@ function side(name: Side['name'], init: Record<string, unknown>, seed: number): 
       inside: null,
       lives: new Map(),
       write(w) {
-        if (w.op === 'set') X.set(w.k, structuredClone(w.row))
-        else if (w.op === 'field') X.get(w.k).set(w.f, w.v)
-        else if (w.op === 'unfield') X.get(w.k).get('tag').remove()
-        else X.get(w.k).remove()
+        if (w.op === 'set') X.at(w.k).set(structuredClone(w.row))
+        else if (w.op === 'field') X.at(w.k).at(w.f).set(w.v)
+        else if (w.op === 'unfield') X.at(w.k).at('tag').remove()
+        else X.at(w.k).remove()
       },
     }
   }

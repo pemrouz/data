@@ -22,7 +22,7 @@ const form = (
   <div class="wrap" id="root">
     <input type="text" placeholder="search" />
     <input type="checkbox" checked={bind(todos.t1.done)} /> {/* bind over a View<boolean> */}
-    <input type="checkbox" checked={todos.t1.done} /> {/* a bare handle prop auto-binds */}
+    <input type="checkbox" checked={todos.t1.done} /> {/* a bare lens prop auto-binds */}
     <a href="https://example.com" target="_blank" rel="noreferrer">docs</a>
     <button type="submit" disabled={false} onClick={(e) => { void e }}>go</button>
   </div>

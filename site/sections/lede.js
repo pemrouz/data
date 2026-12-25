@@ -7,7 +7,7 @@
 //                                               rows; an update re-runs the row
 //                                               fn and patches ONLY the changed
 //                                               text node in place
-//        trades.t3.qty.update(v)                a scripted writer issues one
+//        trades.t3.qty.set(v)                   a scripted writer issues one
 //                                               deep-path write every ~1.2 s
 //                                               through the page's rAF loop
 //                                               (the value cycle is INPUT)
@@ -121,7 +121,7 @@ if (fig) {
     put(writeVal, String(v)); flash(writeVal)
     last = now
     try {
-      trades.t3.qty.update(v)
+      trades.t3.qty.set(v)
     } catch (e) {
       // clause 4: the commit has already been applied and every sink has run;
       // what surfaces here is another subscriber's effect failure (an

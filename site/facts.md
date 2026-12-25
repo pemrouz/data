@@ -20,13 +20,15 @@ dependencies. MIT. In-repo consumer: fero.
 ```
 const trades = $({ t1: { sym: 'AAPL', side: 'buy', qty: 200, px: 187.5 }, … })   // object-born, keyed
 const rows   = $([ … ])                                                          // array-born, ordered
-trades.t3.qty.update(380)          // a deep-path write: one delta, path ['qty'], prev 500
-trades.get('t3').set('qty', 380)   // same thing
-rows.insert({ … }) · rows.get(k).remove() · rows.patch(k, { … })
+trades.t3.qty.set(380)             // a deep-path write: one delta, path ['qty'], prev 500
+trades.at('t3', 'qty').set(380)    // same thing (at() takes any key, a name or not)
+rows.insert({ … }) · rows.at(k).remove() · rows.patch(k, { … })
 batch(() => { … many writes … })   // ONE commit, consolidated (k writes → 1 delta per key)
 ```
-Builtin verbs on a handle (18): get, snapshot, update, set, insert, remove, patch, connect,
-dispose, mirror, raf, first, last, ingest, sink, promote, each, rowCount.
+Every `$()` and every operator gives a lens: a name is a step (`trades.t3.qty`) until it is
+called. At a path: get, set, remove, raf, connect. At a source's root: insert, patch, ingest,
+promote. At any view's root: get, snapshot, connect, sink (object form), each, rowCount, first,
+last, at, mirror (and a mirror's set(view)), dispose, and the operators.
 
 ## The delta algebra (contract/delta.ts) — the WHOLE protocol
 Three row verbs: `add` · `update` (first-class, carries `prev` and a `path`) · `remove`.
@@ -36,7 +38,9 @@ this. SCHEMA_VERSION 3. A printed delta looks like: `update t3 .qty 500 → 380`
 
 ## Subscriptions
 `view.sink({ init(snapshot), apply(batch) })` — native, by reference.
-`view.connect(opts, fn)` — v2-profile change records (fero's `records()` shape).
+`view.connect(fn)` — `fn(value, c)` now and once a commit; `view.connect(records)` — v2-profile
+change records into an array or an object with push (fero's `records()` shape);
+`view.connect(obj, 'prop')` — keeps `obj.prop` the value; each gives a link `{ value, disconnect }`.
 `wireSink(view, wb => …)` — a WireBatch (JSON-safe) for replication; `ingest(replica, wb.records)` applies it.
 `lane(source, …)` — the HOT ingest lane (fero Recs verbatim).
 `runtime().onCommit(c => …)` — CommitInfo `{ seq, origin, nodes: [{ id, deltas, ms }] }` in settle order.

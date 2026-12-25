@@ -149,7 +149,7 @@ export function ErrorBoundary(props: {
 export function For(props: { each?: unknown; children?: unknown }): ListNode {
   const each = props?.each
   if (!isViewLike(each))
-    throw new Error('data/jsx: <For> requires each={view} — a collection $ handle or DataNode')
+    throw new Error('data/jsx: <For> requires each={view} — a collection view\'s root lens or DataNode')
   if (viewNodeOf(each).kind === 'scalar')
     throw new Error('data/jsx: <For each={…}> expects a COLLECTION view, got a scalar')
   const c = props?.children

@@ -175,8 +175,7 @@ function versionsOf(n               , keys                   )                  
 // own batch (or a numbered view's translated one). The effect phase runs
 // all of a view's sinks one after another with one batch object, so the
 // last one made is kept in one slot, with its batch: every function sink
-// of the view after the first finds it there. (A tap gives its parent's
-// batch object on, and gets its own object unless its sinks run next.)
+// of the view after the first finds it there.
 let lastBatch                          = null
 let lastMade                     = null
 

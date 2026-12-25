@@ -515,6 +515,9 @@ test('exportContract: schema version, full RESERVED set, registry-projected oper
   same(m.SCHEMA_VERSION, 3)
   same(new Set(m.reserved), new Set(RESERVED))
   ok(m.reserved.includes('filter') && m.reserved.includes('get') && m.reserved.includes('ingest'))
+  // data 5's lens: the names a call takes as a verb or an operator; at()
+  // came, update and tap went
+  ok(m.reserved.includes('at') && !m.reserved.includes('update') && !m.reserved.includes('tap'))
 
   // spot-check descriptors against known classifications
   same(m.operators.filter, { category: 'rowop', declarative: false })
@@ -523,7 +526,8 @@ test('exportContract: schema version, full RESERVED set, registry-projected oper
   same(m.operators.max, { category: 'holistic', declarative: true })
   same(m.operators.za.category, 'holistic')
   same(m.operators.intersect, { category: 'rowop', declarative: true })
-  same(m.operators.tap.category, 'iter')
+  same(m.operators.keys.category, 'iter')
+  ok(!('tap' in m.operators))
 
   // sanity over the whole projection
   const cats = new Set(['rowop', 'aggregate-decomposable', 'holistic', 'iter'])

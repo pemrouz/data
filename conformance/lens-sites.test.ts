@@ -23,7 +23,10 @@ import { installMockDom, type El } from '../render/mock-dom.ts'
 
 const dom = installMockDom() // must precede any render() call
 
-import { $, value, node, rowOf, versionOf, lane, HOT, render, el, text, list, bind, component, boundary, HTML, h, For, ErrorBoundary } from '../api/index.ts'
+import { value, node, lane, HOT, render, el, text, list, bind, component, boundary, HTML, h, For, ErrorBoundary } from '../api/index.ts'
+// the handle the lens replaced: each site is given a lens and a handle at
+// one address (the model's rowOf and versionOf take both)
+import { $, rowOf, versionOf } from './model/handle.ts'
 import { raf } from '../render/index.ts'
 import { resolveNode, inspect } from '../devtools/index.ts'
 import { lensOf } from '../api/lens.ts'

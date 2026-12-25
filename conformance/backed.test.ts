@@ -475,12 +475,12 @@ function check(w: World, where: string, pc: Seen[][], bc: Seen[][], views: any[]
   const { P, B } = w
   // get() of every key: the same value, a new object each read, frozen
   for (const k of KEYS) {
-    const pv = P.get(k)[value]
-    const bv = B.get(k)[value]
+    const pv = P.at(k)[value]
+    const bv = B.at(k)[value]
     assert.ok(sameValue(pv, bv), `${where}: get(${JSON.stringify(k)}): plain ${show(pv)} but backed ${show(bv)}`)
     assert.ok(sameValue(bv, w.model.get(k)), `${where}: get(${JSON.stringify(k)}) is not the model row: model ${show(w.model.get(k))} but backed ${show(bv)}`)
     assert.ok(deeplyFrozen(bv), `${where}: get(${JSON.stringify(k)}) is not deeply frozen`)
-    if (bv !== null && typeof bv === 'object') assert.notStrictEqual(B.get(k)[value], bv, `${where}: two reads of ${JSON.stringify(k)} gave one object`)
+    if (bv !== null && typeof bv === 'object') assert.notStrictEqual(B.at(k)[value], bv, `${where}: two reads of ${JSON.stringify(k)} gave one object`)
     assert.strictEqual(versionOf(B, k), versionOf(P, k), `${where}: versionOf(${JSON.stringify(k)})`)
   }
   // [value], each(), rowCount()
@@ -729,9 +729,9 @@ test('C2 by hand: a change record\'s row read after end() throws; a public sink 
 test('C2 by hand: a write verb on a backed source throws', () => {
   const b = new RefBacking({ rows: { a: { v: 1 } } })
   const B = backed(b)
-  assert.throws(() => B.set('a', 1), /set\(\) on a backed source/)
-  assert.throws(() => B.a.v.update(2), /update\(\) on a backed source/)
-  assert.throws(() => B.get('a').remove(), /remove\(\) on a backed source/)
+  assert.throws(() => B.at('a').set(1), /set\(\) on a backed source/)
+  assert.throws(() => B.a.v.set(2), /set\(\) on a backed source/)
+  assert.throws(() => B.at('a').remove(), /remove\(\) on a backed source/)
   assert.deepStrictEqual(B.a[value], { v: 1 })
   B.dispose()
 })

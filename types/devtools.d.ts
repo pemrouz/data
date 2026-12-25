@@ -43,7 +43,7 @@ import type { DataNode, Runtime, RowKey, CommitInfo, GraphNodeInfo } from './pub
 // ── the consumption layer (devtools/index.ts) ────────────────────────────────
 
 // Anything the helpers accept as "where is the graph": a Runtime, a raw
-// DataNode, or a public handle (resolved via Symbol.for('data.v4.node'));
+// DataNode, or a lens (resolved via Symbol.for('data.v4.node'));
 // null / undefined = the default runtime().
 export type DevtoolsTarget = Runtime | DataNode<any> | object | null | undefined
 
@@ -88,12 +88,12 @@ export interface Cascade {
   readonly nodes: readonly CascadeNode[]
 }
 
-// A public handle (via Symbol.for('data.v4.node')) or a raw node → the node;
-// throws on anything else.
-export declare function resolveNode(handleOrNode: unknown): DataNode<any>
+// A lens (via Symbol.for('data.v4.node'); a path lens gives its root's
+// node) or a raw node → the node; throws on anything else.
+export declare function resolveNode(lensOrNode: unknown): DataNode<any>
 
 // One node's identity + topology + current value.
-export declare function inspect(handleOrNode: unknown): InspectInfo
+export declare function inspect(lensOrNode: unknown): InspectInfo
 
 // The full graph as data: the kernel's GraphNodeInfo[] plus a flat
 // parent → child edge list. Plain JSON — safe to postMessage or persist.
@@ -152,7 +152,7 @@ export interface DevtoolsPanelFacade {
 
 declare module './public.js' {
   namespace $ {
-    function inspect(handleOrNode: unknown): InspectInfo
+    function inspect(lensOrNode: unknown): InspectInfo
     function graph(target?: DevtoolsTarget): GraphInfo
     function trace(target: DevtoolsTarget, fn: () => void): CommitInfo[]
     function profile(target: DevtoolsTarget, fn: () => void): ProfileRow[]

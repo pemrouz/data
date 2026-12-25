@@ -205,7 +205,7 @@ function nodeOf(view: any): DataNode<any> {
   if (lens !== null) return lens.node
   const n = view?.[NODE]
   if (n instanceof DataNode) return n
-  throw new Error('data/render: expected a view — a DataNode or a $ handle')
+  throw new Error('data/render: expected a view — a DataNode or a lens')
 }
 
 // A read thunk for text bindings: scalar nodes read value(); handles read
@@ -215,14 +215,14 @@ function readerOf(view: any): () => unknown {
   if (view instanceof DataNode) {
     if (view.kind === 'scalar') return () => (view as any).value()
     throw new Error(
-      'data/render: text() over a raw collection node — pass a scalar view (sum/avg/…/to) or a handle',
+      'data/render: text() over a raw collection node — pass a scalar view (sum/avg/…/to) or a lens',
     )
   }
   // a lens reads as its get() does (the handle's [value] at the same path)
   const lens = lensAt(view)
   if (lens !== null) return () => lens.read()
   if (view != null && view[NODE] instanceof DataNode) return () => view[VALUE]
-  throw new Error('data/render: text() expects a scalar view or a $ handle')
+  throw new Error('data/render: text() expects a scalar view or a lens')
 }
 
 function toText(v: unknown): string {
@@ -1078,7 +1078,7 @@ export function render(host: any, ast: VNode | readonly VNode[], _runtime?: Runt
 // ── mirror() — the re-pointable view slot (the v2 $(view)-swap, done right) ──
 
 // Whether a live DOM list shows n's rows, or the rows of a view whose order
-// is n's (DataNode.keepsOrderOf: a tap of it, a mirror of it, and so on).
+// is n's (DataNode.keepsOrderOf: a mirror of it, a mirror of that, and so on).
 function listedUnder(n: DataNode<any>): boolean {
   if (liveLists.size === 0) return false
   const same = new Set<DataNode<any>>([n])
@@ -1231,7 +1231,7 @@ export class MirrorNode<T> extends DataNode<T> {
         'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
       )
     // A DOM list over this mirror (or over a view whose order is the
-    // mirror's: a tap of it, a mirror of it) would show its rows in the
+    // mirror's: a mirror of it, and so on) would show its rows in the
     // order they came once the mirror points at an unordered view with no
     // arrival order: refused, as making the list over that view is
     // (BACKING.md section 5 item 6).
@@ -1322,7 +1322,7 @@ export class MirrorNode<T> extends DataNode<T> {
       applyOrderDeltas(this.order, dataBatch.order)
     }
     // This node's order is its parent's own. A parent whose order is a
-    // mirror's (a mirror, a tap of one) turns ordered or unordered when that
+    // mirror's (a mirror, a mirror of one) turns ordered or unordered when that
     // mirror moves between an ordered view and an unordered one, and no
     // delta says so: the removes of every key leave an empty order, which
     // would hide every row added later. So the order turns with the
@@ -1389,7 +1389,7 @@ export class MirrorNode<T> extends DataNode<T> {
 // A mirror with no rows turned ordered or unordered (MirrorNode.settleRepoint,
 // or rebirth): it held no rows at its last commit either (a move between two
 // views that differ in their rows or their order gives a batch). Every mirror
-// whose order is its own (a mirror of it, of a tap of it, and so on:
+// whose order is its own (a mirror of it, of a mirror of it, and so on:
 // DataNode.keepsOrderOf) holds the rows it held, none, and turns with it,
 // with one exception: a mirror that still holds rows. It holds what its
 // parent gave at its last commit, so such a one does not hold its parent's

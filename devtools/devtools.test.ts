@@ -70,13 +70,13 @@ test('inspect: resolves a handle via Symbol.for(data.v4.node) — id/kind/op/hei
   // A raw DataNode works too (same resolution surface as a handle).
   same(inspect(x.d[node]).id, i.src)
   same(resolveNode(x.north), x.north[node])
-  assert.throws(() => inspect({}), /expected a data handle or DataNode/)
-  assert.throws(() => inspect(42), /expected a data handle or DataNode/)
+  assert.throws(() => inspect({}), /expected a data lens or DataNode/)
+  assert.throws(() => inspect(42), /expected a data lens or DataNode/)
 })
 
 test('inspect: value tracks writes (reads live state, no caching)', () => {
   const x = chain()
-  x.d.get('b').set('region', 'north') // b enters filter; val 20 enters window
+  x.d.at('b').at('region').set('north') // b enters filter; val 20 enters window
   same(inspect(x.total).value, 50) // 30 + 20
   same(inspect(x.north).value.b, { region: 'north', val: 20 })
 })
@@ -129,8 +129,8 @@ test('trace: CommitInfo per commit; seq monotonic; node ids ⊆ graph ids; settl
   const x = chain()
   const i = ids(x)
   const commits = trace(x.d, () => {
-    x.d.get('a').get('val').update(11) // in-filter, in-window → full chain settles
-    x.d.get('c').get('val').update(31)
+    x.d.at('a').at('val').set(11) // in-filter, in-window → full chain settles
+    x.d.at('c').at('val').set(31)
   })
   same(commits.length, 2) // bare writes = one commit each
 
@@ -159,8 +159,8 @@ test('trace: batch() is ONE cascade; consolidation-empty commits emit nothing', 
   const x = chain()
   const commits = trace(x.d, () => {
     batch(() => {
-      x.d.get('a').get('val').update(12)
-      x.d.get('c').get('val').update(32)
+      x.d.at('a').at('val').set(12)
+      x.d.at('c').at('val').set(32)
     })
   })
   same(commits.length, 1)
@@ -170,11 +170,11 @@ test('trace: batch() is ONE cascade; consolidation-empty commits emit nothing', 
 test('trace: subscription detaches on return — later writes are not observed', () => {
   const x = chain()
   const commits = trace(x.d, () => {
-    x.d.get('a').get('val').update(13)
+    x.d.at('a').at('val').set(13)
   })
   same(commits.length, 1)
-  x.d.get('a').get('val').update(14) // after trace returned
-  x.d.get('c').get('val').update(34)
+  x.d.at('a').at('val').set(14) // after trace returned
+  x.d.at('c').at('val').set(34)
   same(commits.length, 1) // the returned array is a closed capture
 })
 
@@ -183,13 +183,13 @@ test('trace: subscription detaches when fn throws', () => {
   let captured: readonly unknown[] = []
   assert.throws(() =>
     trace(x.d, () => {
-      x.d.get('a').get('val').update(15)
+      x.d.at('a').at('val').set(15)
       throw new Error('boom')
     }),
   /boom/)
   // A fresh trace still works and the broken one observes nothing further.
   captured = trace(x.d, () => {
-    x.d.get('a').get('val').update(16)
+    x.d.at('a').at('val').set(16)
   })
   same(captured.length, 1)
 })
@@ -200,7 +200,7 @@ test('profile: per-operator rows for the whole chain — structurally-empty prof
   const x = chain()
   const i = ids(x)
   const rowsOut = profile(x.d, () => {
-    for (let k = 0; k < 5; k++) x.d.get('a').get('val').update(100 + k) // monotonic (never the no-op path)
+    for (let k = 0; k < 5; k++) x.d.at('a').at('val').set(100 + k) // monotonic (never the no-op path)
   })
 
   const byId = new Map(rowsOut.map((r) => [r.id, r]))
@@ -223,7 +223,7 @@ test('profile: a write that dies mid-chain profiles only the nodes that settled'
   const x = chain()
   const i = ids(x)
   const rowsOut = profile(x.d, () => {
-    x.d.get('b').get('val').update(21) // b is south — filter emits nothing downstream
+    x.d.at('b').at('val').set(21) // b is south — filter emits nothing downstream
   })
   const touched = new Set(rowsOut.map((r) => r.id))
   ok(touched.has(i.src))
@@ -237,8 +237,8 @@ test('cascades: grouped by seq with names resolved from graph()', () => {
   const x = chain()
   const i = ids(x)
   const cs = cascades(x.d, () => {
-    x.d.get('a').get('val').update(200)
-    x.d.get('b').get('region').update('north') // b enters: filter add → window → sum
+    x.d.at('a').at('val').set(200)
+    x.d.at('b').at('region').set('north') // b enters: filter add → window → sum
   })
   same(cs.length, 2)
   ok(cs[1].seq > cs[0].seq)
@@ -260,9 +260,9 @@ test('cascades: grouped by seq with names resolved from graph()', () => {
 test('cascades: dispose semantics — nothing observed outside fn', () => {
   const x = chain()
   const cs = cascades(x.d, () => {
-    x.d.get('a').get('val').update(300)
+    x.d.at('a').at('val').set(300)
   })
-  x.d.get('a').get('val').update(301)
+  x.d.at('a').at('val').set(301)
   same(cs.length, 1)
 })
 
@@ -273,9 +273,9 @@ test('kernel measures only while a hook is live (trace-scoped, not ambient)', ()
   // runtime each see exactly their own commits, and [value] reads between them
   // reflect all writes (tracing never gates the data path).
   const x = chain()
-  const t1 = trace(x.d, () => x.d.get('a').get('val').update(400))
-  x.d.get('a').get('val').update(401) // untraced
-  const t2 = trace(x.d, () => x.d.get('a').get('val').update(402))
+  const t1 = trace(x.d, () => x.d.at('a').at('val').set(400))
+  x.d.at('a').at('val').set(401) // untraced
+  const t2 = trace(x.d, () => x.d.at('a').at('val').set(402))
   same(t1.length, 1)
   same(t2.length, 1)
   ok(t2[0].seq > t1[0].seq + 1) // the untraced commit consumed a seq

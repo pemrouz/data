@@ -84,7 +84,7 @@ export function resolveNode(handleOrNode         )                {
     const n = (handleOrNode                           )[NODE]
     if (n instanceof DataNode) return n
   }
-  throw new Error('data devtools: expected a data handle or DataNode — got ' + typeof handleOrNode)
+  throw new Error('data devtools: expected a data lens or DataNode — got ' + typeof handleOrNode)
 }
 
 function resolveRuntime(target                )          {

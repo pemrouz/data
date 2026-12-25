@@ -75,7 +75,7 @@ test("bytesPerRow: each kind of store, small rows at 10^5, is within 25 % of the
       const a: unknown[] = []
       for (let i = 0; i < N + 1; i++) a.push(made(small(r, i, N)))
       const d = $(a, { runtime: new Runtime() }) as any
-      d.get(0).remove()
+      d.at(0).remove()
       return d
     }),
   )
@@ -330,7 +330,7 @@ test("bytesPerRow: the key Map's room after the one-pass paths is within 25 % of
     'one number a row, array-born, after one remove (materializeKeys)',
     await measure(() => {
       const d = $(Array.from({ length: N + 1 }, (_, i) => i), { runtime: new Runtime() }) as any
-      d.get(0).remove()
+      d.at(0).remove()
       return d
     }),
   )
@@ -390,7 +390,7 @@ test('bytesPerRow: a source with no row gives undefined, one emptied by removes 
   assert.equal(bytesPerRow(d[node]), undefined, 'a raw SourceNode')
 })
 
-test('bytesPerRow: a whole number of bytes, the same for two calls on the same rows, and a raw node gives what its handle does', () => {
+test('bytesPerRow: a whole number of bytes, the same for two calls on the same rows, and a raw node gives what its lens does', () => {
   const d = laneSource(5_000, mixed, 41)
   const a = bytesPerRow(d) as number
   assert.ok(Number.isInteger(a) && a > 0)
@@ -398,19 +398,20 @@ test('bytesPerRow: a whole number of bytes, the same for two calls on the same r
   assert.equal(bytesPerRow(d[node]), a)
 })
 
-test('bytesPerRow: a view, a scalar, a child handle, a backed source and anything not a source are refused, naming what to pass', () => {
+test('bytesPerRow: a view, a scalar, a lens at a path, a backed source and anything not a source are refused, naming what to pass', () => {
   const d = $({ a: { n: 1 }, b: { n: 2 } }) as any
   const v = d.filter((r: { n: number }) => r.n > 1)
   assert.throws(() => bytesPerRow(v), /bytesPerRow\(\) counts a source's store — a view \(filter\) keeps no rows of its own/)
   assert.throws(() => bytesPerRow(v[node]), /a view \(filter\) keeps no rows of its own/)
   assert.throws(() => bytesPerRow(d.sum('n')), /a view \(sum\) keeps no rows of its own/)
-  assert.throws(() => bytesPerRow(d.get('a')), /not a child path — pass the source's handle \(bytesPerRow\(d\), not bytesPerRow\(d\.get\("a"\)\)\)/)
+  assert.throws(() => bytesPerRow(d.at('a')), /not a path below it — pass the source's root lens \(bytesPerRow\(d\), not bytesPerRow\(d\.at\("a"\)\)\)/)
   const bk = backed(new RefBacking(), { runtime: new Runtime() }) as any
   assert.throws(() => bytesPerRow(bk), /a backed\(\) source keeps none: its rows live in its backing/)
   assert.throws(() => bytesPerRow(bk[node]), /a backed\(\) source keeps none/)
   assert.throws(() => bytesPerRow(42), /target must be a source .*\(got number\)/)
   assert.throws(() => bytesPerRow(null), /\(got null\)/)
-  assert.throws(() => bytesPerRow({ a: 1 }), /\(got an object that is not a handle\)/)
+  assert.throws(() => bytesPerRow({ a: 1 }), /\(got an object that is not a node\)/)
+  assert.throws(() => bytesPerRow(() => 1), /\(got function\)/)
   assert.throws(() => bytesPerRow([1]), /\(got an array\)/)
 })
 

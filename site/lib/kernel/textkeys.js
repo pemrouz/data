@@ -6,8 +6,8 @@
 // differs from server to server, so it never leaves data: every key that
 // goes out is the row's text key.
 //
-// - Subscriptions (sink, connect's record forms, connectRecords, wireSink,
-//   a DOM list, tap's records) on a numbered node attach to the node
+// - Subscriptions (sink, connect's forms, connectRecords, wireSink, a DOM
+//   list) on a numbered node attach to the node
 //   itself, as any sink on a plain node does: the same height and the same
 //   place among the node's effects, so clause 4's order of effects is the
 //   one a plain source gives (BACKING.md section 5 item 1). Each goes

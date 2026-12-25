@@ -10,7 +10,14 @@
 // The shape is E-55 claim 8's (fero's design record): 100,000 rows of
 // E-05's small row, K path subscriptions on K distinct rows, each
 // get(k).connect({}, fn, { clone: false, initial: false }), and writes over
-// every row in turn, each get(k).get('n').update(v), as E-55 timed data;
+// every row in turn, each get(k).get('n').update(v), as E-55 timed data
+// (since the lens, D2's switch: each reader a lens at its row,
+// s.at(k).connect(records, { clone: false, initial: false }), the records
+// an array whose push counts, and each write a kept leaf lens's set(v),
+// s.at(k, 'n'); every reader's lens and every writer's leaf lens is made
+// before any timing, so the gate times the index and not the steps, and
+// on a tree with no lens, the base, the same shape on today's child
+// handles, each kept the same way);
 // ns a write, at K = 0, 10, 100, 1,000, 10,000 and 100,000, each K on a
 // source and a runtime of its own. The readers sit on evenly spaced rows,
 // so any run of writes meets a reader K/N of the time.
@@ -112,6 +119,7 @@ type Case = {
   spacing: number // rows between two readers (N when K = 0: none is met)
   unit: number // a sample's writes are a whole number of these: the spacing (1 when K = 0)
   s: any
+  leaves: any[] // the leaf at each row's n, kept: every write goes through one
   told: number // deliveries, all readers
   cursor: number // the next row written
   written: number // writes so far
@@ -121,27 +129,59 @@ type Case = {
   settledNs: number[] // the second reading's (not judged)
 }
 
+// The reader and the writer's leaf, on either tree: a lens is a function,
+// a handle is not.
+const NO_COPY = { clone: false, initial: false }
+const counted = (fn: () => void): unknown[] => {
+  const a: unknown[] = []
+  Object.defineProperty(a, 'push', {
+    value: () => {
+      fn()
+      return 0
+    },
+  })
+  return a
+}
+const reader = (s: any, k: string, fn: () => void): void => {
+  if (typeof s === 'function') s.at(k).connect(counted(fn), NO_COPY)
+  else s.get(k).connect({}, fn, NO_COPY)
+}
+const leavesOf = (s: any): any[] => {
+  const l: any[] = new Array(N)
+  for (let i = 0; i < N; i++) l[i] = typeof s === 'function' ? s.at(keys[i], 'n') : s.get(keys[i]).get('n')
+  return l
+}
+
 function make(K: number): Case {
   const s = $(seed(), { runtime: new Runtime() })
   s.promote()
-  const c: Case = { K, spacing: K === 0 ? N : N / K, unit: K === 0 ? 1 : N / K, s, told: 0, cursor: 0, written: 0, v: 1e9, W: 0, ns: [], settledNs: [] }
+  const c: Case = { K, spacing: K === 0 ? N : N / K, unit: K === 0 ? 1 : N / K, s, leaves: [], told: 0, cursor: 0, written: 0, v: 1e9, W: 0, ns: [], settledNs: [] }
   const fn = () => {
     c.told++
   }
-  for (let j = 0; j < K; j++) s.get(keys[j * c.spacing]).connect({}, fn, { clone: false, initial: false })
-  // the child handles every write goes through, made outside the timed part
-  for (let i = 0; i < N; i++) s.get(keys[i]).get('n')
+  for (let j = 0; j < K; j++) reader(s, keys[j * c.spacing], fn)
+  // the leaf every write goes through, made outside the timed part
+  c.leaves = leavesOf(s)
   return c
 }
 
 function writes(c: Case, w: number): number {
-  const s = c.s
+  const leaves = c.leaves
   let i = c.cursor
   let v = c.v
-  const t0 = process.hrtime.bigint()
-  for (let x = 0; x < w; x++) {
-    s.get(keys[i]).get('n').update(++v)
-    if (++i === N) i = 0
+  let t0: bigint
+  if (typeof c.s === 'function') {
+    t0 = process.hrtime.bigint()
+    for (let x = 0; x < w; x++) {
+      leaves[i].set(++v)
+      if (++i === N) i = 0
+    }
+  } else {
+    t0 = process.hrtime.bigint()
+    for (let x = 0; x < w; x++) {
+      leaves[i].update(++v)
+      if (++i === N) i = 0
+    }
   }
   const ns = Number(process.hrtime.bigint() - t0) / w
   c.cursor = i
@@ -243,8 +283,9 @@ function countLine(): { writes: number; lookups: number; visited: number; cut: b
   const fn = () => {
     told++
   }
-  for (let j = 0; j < N; j++) s.get('q' + j).connect({}, fn, { clone: false, initial: false })
-  for (let i = 0; i < N; i++) s.get(keys[i]).get('n')
+  for (let j = 0; j < N; j++) reader(s, 'q' + j, fn)
+  const leaves = leavesOf(s)
+  const lens = typeof s === 'function'
   const idx = s[node].paths
   const l0 = idx.lookups
   const v0 = idx.visited
@@ -252,7 +293,8 @@ function countLine(): { writes: number; lookups: number; visited: number; cut: b
   let v = 1e9
   let w = 0
   while (w < N) {
-    s.get(keys[w++]).get('n').update(++v)
+    if (lens) leaves[w++].set(++v)
+    else leaves[w++].update(++v)
     if (idx.lookups - l0 + idx.visited - v0 > most) break
   }
   if (told !== 0) throw new Error(`m6 count line: ${told} readers told, none due`)

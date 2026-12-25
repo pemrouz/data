@@ -166,7 +166,7 @@ const ALL_TIE = (): number => 0
 
 const bracket = (k: string): string => '[' + k + ']'
 
-function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any[]; group: any[] }): Out[] {
+function outputs(X: any, ctl: any, other: any): Out[] {
   const kf = (r: Row, k: string): boolean => (k.length + r.n) % 3 !== 0
   const gt2 = X.gt('n', 2)
   const azn = X.az('n')
@@ -185,10 +185,10 @@ function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any
     { name: 'map(fn)', h: X.map((r: Row, k: string) => ({ k, n: r.n, g: r.g })), ops: ['map'] },
     { name: 'gt', h: X.gt('n', 4), ops: ['gt'] },
     { name: 'lt', h: X.lt('n', 3), ops: ['lt'] },
-    { name: 'gte(reactive)', h: X.gte('n', ctl.get('t')), ops: ['gte'] },
+    { name: 'gte(reactive)', h: X.gte('n', ctl.at('t')), ops: ['gte'] },
     { name: 'lte', h: X.lte('n', 6), ops: ['lte'] },
     { name: 'between', h: X.between('n', [2, 6]), ops: ['between'] },
-    { name: 'between(reactive)', h: X.between('n', ctl.get('lo')), ops: ['between'] },
+    { name: 'between(reactive)', h: X.between('n', ctl.at('lo')), ops: ['between'] },
     // set operators, over views of the one domain
     { name: 'union', h: X.gt('n', 6).union(X.lt('n', 2)), ops: ['union', 'gt', 'lt'] },
     { name: 'intersect', h: X.filter(kf).intersect(X.gte('n', 3)), ops: ['intersect'] },
@@ -197,8 +197,8 @@ function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any
     { name: 'group(fn)', h: X.group((r: Row, k: string) => r.g + (k.length % 2)), ops: ['group'] },
     { name: 'group over lte', h: X.lte('n', 6).group((r: Row) => r.g), ops: ['group'] },
     // a control write moves many rows in one commit, in the parent's order
-    { name: 'group over gte(reactive)', h: X.gte('n', ctl.get('t')).group((r: Row) => r.s), ops: ['group'] },
-    { name: 'distinct over gte(reactive)', h: X.gte('n', ctl.get('t')).distinct((r: Row) => r.s), ops: ['distinct'] },
+    { name: 'group over gte(reactive)', h: X.gte('n', ctl.at('t')).group((r: Row) => r.s), ops: ['group'] },
+    { name: 'distinct over gte(reactive)', h: X.gte('n', ctl.at('t')).distinct((r: Row) => r.s), ops: ['distinct'] },
     { name: 'length(fn)', h: X.length((r: Row, k: string) => r.g + (k < 'm' ? '<' : '>')), ops: ['lengthBuckets'] },
     { name: 'distinct', h: X.distinct((r: Row) => r.g), ops: ['distinct'] },
     { name: 'distinct(n % 4)', h: X.distinct((r: Row) => r.n % 4), ops: ['distinct'] },
@@ -208,22 +208,20 @@ function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any
     { name: 'distinct (1 or "1")', h: X.distinct((r: Row) => (r.f ? r.n % 3 : String(r.n % 3))), ops: ['distinct'], plain: false },
     { name: 'keys', h: X.keys(), ops: ['keys'] },
     { name: 'values', h: X.values(), ops: ['values'] },
-    { name: 'tap', h: X.tap((c: unknown) => taps.rows.push(c)), ops: ['tap'] },
     { name: 'mirror', h: X.filter(kf).mirror(), ops: [] },
     // ordered views
     { name: 'az', h: azn, ops: ['az'], parent: X, tie: (r) => r.n },
     { name: 'za(n, 3)', h: X.za('n', 3), ops: ['za'], parent: X, tie: (r) => r.n },
-    { name: 'az(s, reactive n)', h: X.az('s', ctl.get('lim')), ops: ['az'], parent: X, tie: (r) => r.s },
+    { name: 'az(s, reactive n)', h: X.az('s', ctl.at('lim')), ops: ['az'], parent: X, tie: (r) => r.s },
     { name: 'az(cmp)', h: X.az((a: Row, b: Row) => (a.g < b.g ? -1 : a.g > b.g ? 1 : 0)), ops: ['az'], parent: X, tie: (r) => r.g },
     { name: 'za(cmp, 4)', h: X.za((a: Row, b: Row) => a.n - b.n, 4), ops: ['za'], parent: X, tie: (r) => r.n },
     { name: 'top', h: mapped.top(4), ops: ['top', 'map'], parent: mapped, tie: (r) => r },
     { name: 'limit', h: X.limit(5), ops: ['limit'], parent: X, tie: ALL_TIE },
-    { name: 'limit(reactive)', h: X.limit(ctl.get('lim')), ops: ['limit'], parent: X, tie: ALL_TIE },
+    { name: 'limit(reactive)', h: X.limit(ctl.at('lim')), ops: ['limit'], parent: X, tie: ALL_TIE },
     { name: 'reverse', h: X.reverse(), ops: ['reverse'], parent: X, tie: ALL_TIE },
     { name: 'za over gt', h: gt2.za('n', 5), ops: ['za'], parent: gt2, tie: (r) => r.n },
     { name: 'reverse of az', h: azn.reverse(), ops: ['reverse'], parent: X, tie: ALL_TIE },
     { name: 'limit of az', h: azn.limit(4), ops: ['limit'], parent: X, tie: ALL_TIE },
-    { name: 'tap of az', h: azn.tap((c: unknown) => taps.ordered.push(c)), ops: ['tap'], parent: X, tie: (r) => r.n },
     // scalars
     { name: 'sum', h: X.sum('n'), ops: ['sum'] },
     { name: 'avg', h: X.avg('n'), ops: ['avg'] },
@@ -264,7 +262,6 @@ function outputs(X: any, ctl: any, other: any, taps: { rows: any[]; ordered: any
     // over a group view
     { name: 'group(s)', h: G, ops: ['group'] },
     { name: 'limit over group', h: G.limit(3), ops: ['limit'], parent: G, tie: ALL_TIE },
-    { name: 'tap over group', h: G.tap((c: unknown) => taps.group.push(c)), ops: ['tap'] },
     { name: 'reverse over group', h: G.reverse(), ops: ['reverse'], parent: G, tie: ALL_TIE },
     { name: 'az over group (ties)', h: G.az((a: object, b: object) => size(a) - size(b)), ops: ['az'], parent: G, tie: size },
     { name: 'reduce over group', h: G.reduce((acc: string, b: object, k: string) => acc + k + ':' + Object.keys(b).join('|') + ',', ''), ops: ['reduce'], plain: false },
@@ -299,7 +296,6 @@ interface Side {
   X: any
   ctl: any
   outs: Out[]
-  taps: { rows: any[]; ordered: any[]; group: any[] }
   subs: Sub[] // every subscription, in the order made
   run(step: Step, after: () => void): void // the step's actions, after() past each one
   inBatch(t: number, read: () => void): void // read() inside an open batch that writes ctl's t
@@ -401,7 +397,7 @@ function sinkSub(o: Out): Sub {
   }
 }
 
-// v2 records (connect([]), and tap's): positional on an ordered view
+// v2 records (connect([])): positional on an ordered view
 function recordsSub(name: string, o: Out, recs: any[], ordered: () => boolean): Sub {
   const log: string[] = []
   const keys: unknown[] = []
@@ -449,13 +445,15 @@ function recordsSub(name: string, o: Out, recs: any[], ordered: () => boolean): 
   return sub
 }
 
-function wireSub(o: Out): Sub {
+// wire records, folded: wireSink's, and connect(fn)'s c.recs() (the same
+// records, made by the same code: seam/commit.ts wireRecords)
+function wireSub(o: Out, form: 'wireSink' | 'connect(fn)'): Sub {
   const log: string[] = []
   const keys: unknown[] = []
   const rows = new Map<string, unknown>()
   let order: string[] | null = null
-  wireSink(o.h, (w: any) => {
-    for (const r of w.records) {
+  const fold = (records: readonly any[]): void => {
+    for (const r of records) {
       keys.push(r.k)
       if (r.t === 'add') {
         rows.set(r.k, r.v)
@@ -470,10 +468,20 @@ function wireSub(o: Out): Sub {
         order!.splice(r.to, 0, r.k)
       }
     }
-    log.push(`${w.keyDomain} seq ${w.seq} ${J(w.records)}`)
-  })
+  }
+  if (form === 'wireSink')
+    wireSink(o.h, (w: any) => {
+      fold(w.records)
+      log.push(`${w.keyDomain} seq ${w.seq} ${J(w.records)}`)
+    })
+  else
+    o.h.connect((_v: unknown, c: any) => {
+      const records = c.recs()
+      fold(records)
+      log.push(`${c.first} ${J(records)}`)
+    })
   return {
-    name: o.name + ' wireSink',
+    name: `${o.name} ${form}`,
     form: 'pairs',
     out: o,
     log,
@@ -560,8 +568,8 @@ function textSub(o: Out): Sub {
 // connectPath on a source's row: records relative to the row
 function pathSub(X: any, k: string): Sub {
   const recs: any[] = []
-  X.get(k).connect(recs)
-  const o: Out = { name: `source.get(${J(k)})`, h: X.get(k), ops: [], kind: 'scalar' }
+  X.at(k).connect(recs)
+  const o: Out = { name: `source.get(${J(k)})`, h: X.at(k), ops: [], kind: 'scalar' }
   return recordsSub(o.name + ' connect', o, recs, () => false)
 }
 
@@ -616,7 +624,7 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     ctl = $(structuredClone(ctlInit))
     other = $(structuredClone(OTHER))
     inBatch = (t, read) => batch(() => {
-      ctl.set('t', t)
+      ctl.at('t').set(t)
       read()
     })
   } else {
@@ -639,12 +647,11 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     ctl = handleFor(new SourceNode(rt, structuredClone(ctlInit)))
     other = handleFor(new SourceNode(rt, structuredClone(OTHER)))
     inBatch = (t, read) => rt.batch(() => {
-      ctl.set('t', t)
+      ctl.at('t').set(t)
       read()
     })
   }
-  const taps = { rows: [] as any[], ordered: [] as any[], group: [] as any[] }
-  const outs = outputs(X, ctl, other, taps)
+  const outs = outputs(X, ctl, other)
   const subs: Sub[] = []
   for (const o of outs) {
     o.kind = o.h[node].kind === 'scalar' ? 'scalar' : o.h[node].currentOrder() !== null ? 'ordered' : 'rows'
@@ -667,18 +674,11 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     const recs: any[] = []
     o.h.connect(recs)
     subs.push(recordsSub(o.name + ' connect([])', o, recs, () => o.kind === 'ordered'))
-    const fnRecs: any[] = []
-    o.h.connect({}, (r: unknown) => fnRecs.push(r))
-    subs.push(recordsSub(o.name + ' connect(anchor, fn)', o, fnRecs, () => o.kind === 'ordered'))
-    subs.push(wireSub(o))
+    subs.push(wireSub(o, 'connect(fn)'))
+    subs.push(wireSub(o, 'wireSink'))
     const l = listSub(o, name !== 'P')
     if (l !== null) subs.push(l)
   }
-  const tapOut = outs.find((o) => o.name === 'tap') as Out
-  const tapAz = outs.find((o) => o.name === 'tap of az') as Out
-  subs.push(recordsSub('tap records', tapOut, taps.rows, () => false))
-  subs.push(recordsSub('tap of az records', tapAz, taps.ordered, () => true))
-  subs.push(recordsSub('tap over group records', outs.find((o) => o.name === 'tap over group') as Out, taps.group, () => false))
   for (const k of PROBES) subs.push(pathSub(X, k))
   const mirror = (outs.find((o) => o.name === 'mirror') as Out).h
   // the views above are the first listeners; this empty take turns
@@ -693,23 +693,22 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
       else backing.remove(w.k)
       return
     }
-    if (w.op === 'set') X.set(w.k, structuredClone(w.row))
+    if (w.op === 'set') X.at(w.k).set(structuredClone(w.row))
     else if (w.op === 'field') {
-      let h = X.get(w.k)
-      for (const p of w.path.slice(0, -1)) h = h.get(p)
-      h.set(w.path[w.path.length - 1], w.v)
+      let h = X.at(w.k)
+      for (const p of w.path.slice(0, -1)) h = h.at(p)
+      h.at(w.path[w.path.length - 1]).set(w.v)
     } else if (w.op === 'unfield') {
-      let h = X.get(w.k)
-      for (const p of w.path) h = h.get(p)
+      let h = X.at(w.k)
+      for (const p of w.path) h = h.at(p)
       h.remove()
-    } else X.get(w.k).remove()
+    } else X.at(w.k).remove()
   }
   const side: Side & { backing?: RefBacking } = {
     name,
     X,
     ctl,
     outs,
-    taps,
     subs,
     backing,
     inBatch,
@@ -717,7 +716,7 @@ function build(name: Side['name'], init: Record<string, Row>, seed: number): Sid
     told: { again: 0, mixed: 0 },
     run(step, after) {
       if (step.ctl !== null) {
-        ctl.set(step.ctl[0], structuredClone(step.ctl[1]))
+        ctl.at(step.ctl[0]).set(structuredClone(step.ctl[1]))
         after()
       }
       side.inTake = null
@@ -798,8 +797,8 @@ function show(side: Side): Shown {
     // child reads: a text key coming in
     for (const k of PROBES) {
       const leave = ordered && out.has(k)
-      const row = J(h.get(k)[value])
-      const n = J(h.get(k).get('n')[value])
+      const row = J(h.at(k)[value])
+      const n = J(h.at(k).at('n')[value])
       at(`get(${J(k)})`, row, leave ? null : row)
       at(`get(${J(k)}).get('n')`, n, leave ? null : n)
     }

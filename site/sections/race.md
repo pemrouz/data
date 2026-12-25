@@ -10,7 +10,7 @@
   231,083 rows built in chunks across frames, `$(flights)` and the old data lane's graph
   (four reactive `between`s, leave-one-out `intersect` → `length(bin)`, `intersect(all
   four).length()`) constructed one step per frame behind an attested progress line; a brush
-  handle is one `filters.get(name).update([lo, hi])` timed with `performance.now()` (both
+  handle is one `filters.at(name).set([lo, hi])` timed with `performance.now()` (both
   commits, settle + effects included) → ms/brush + session p50 / p95 / n; the bars are the
   buckets' values, the readout is `count[value]` of `rowCount()`. The audit prints ZERO `[race]`
   lines. Nothing canned survives in d's code path: `makeBrushPanel` / `makeBins` / `makeLatency` /
@@ -47,7 +47,7 @@
   stay a·b's). `frame(now)` is a guard around `tick(now)` (the loop body): a commit that
   throws stops the section honestly (`stop(err)`, below) instead of escaping into the page's
   one rAF loop. `window.__race = { brush: lane, book() }` is exposed for probes only (the
-  lane's nodes / stats; the book's `orders / liquid / avgBid / avgAsk / bids / asks` handles).
+  lane's nodes / stats; the book's `orders / liquid / avgBid / avgAsk / bids / asks` lenses).
 - `race/brush.js` — the brushing card: DEFS (the four dims, each with `res` — the column's
   value resolution; the seeded dim's indexing step and crossfilter's `[lo, hi)` nudge are
   half of it — and, since 2026-09-20, `snap` — the pointer's value on that grid), the d chart painter (empty until `setBins`, inert until built),
@@ -87,9 +87,9 @@
    the array is adopted), `filters` (`$({ time: [6, 11], delay: [], distance: [], date: [] })`
    — the initial brush is a construction-time filter, the old lib-data seeding idiom, so
    nothing is written or cascaded for it), `between('time'|'delay'|'distance'|'date')` (each
-   `source.between(col, filters.get(col))` — reactive bounds via `betweenR`, `[]` = ±∞),
+   `source.between(col, filters.at(col))` — reactive bounds via `betweenR`, `[]` = ±∞),
    `intersect · X` + `length(bin) · X` ×4 (leave-one-out: `source.intersect(...the other three
-   dims).length(binX)`), `intersect · all four`, `length()`, `tap × 4` (parameterless taps mark
+   dims).length(binX)`), `intersect · all four`, `length()`, `connect × 4` (a `connect(fn)` link on each histogram marks
    the charts whose histogram emitted; the histograms as constructed become the dim background
    bars), `indexing · delay | distance | date` (the column's DOMAIN `[d0, d1]` written per
    unseeded dim: `between` builds its sorted index lazily on the first bounds walk, so without
@@ -116,14 +116,14 @@
    2026-09-20 note) →
    `brush(name, range)` → `write(name, bounds)` (skipped when the bounds did not move — a
    redundant pointermove is never written nor counted, for either engine) →
-   `t0; filters.get(name).update(bounds); ms` →
-   two synchronous commits inside `update()` (the filters commit, whose effect — the
+   `t0; filters.at(name).set(bounds); ms` →
+   two synchronous commits inside `set()` (the filters commit, whose effect — the
    reactive-arg binder — writes the between's hidden bounds source; then the bounds commit:
-   between's O(Δ) walk → the intersects → the histograms → the taps) — `runtime().seq` advances
+   between's O(Δ) walk → the intersects → the histograms → the links) — `runtime().seq` advances
    by 2 per brush (asserted) → the stats → the dirty charts repaint from `hist[value]`
    (`{ [bucket]: { value: N } }` → a dense array by `(bucket − d0) / step`) → the readout. A
    range collapsed to a point mid-drag is transient (band hidden, nothing written); the
-   release writes the reset (`update(domain)`) once. `null` = unfiltered = the full domain.
+   release writes the reset (`set(domain)`) once. `null` = unfiltered = the full domain.
    Under a peer the SAME `bounds` then go through `peerBrush()`: `t0; adapter.brush(name,
    bounds); hist(name) × 4; active(); ms` — the peer's ms/brush — its session is recorded
    (`samples`; `base` = data's ms for the same brush, index for index — nothing else is

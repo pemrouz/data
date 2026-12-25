@@ -91,7 +91,7 @@ test('clause 2b: a disposed view, and a view cut off with it, gives its last sta
   const Z = P.az((x: Row, y: Row) => x.n - y.n) // reads its rows through P
   const last = { a: { m: 1 }, b: { m: 5 } }
   rt.batch(() => {
-    S.set('c', { n: 3 })
+    S.at('c').set({ n: 3 })
     same(C[value], { ...last, c: { m: 3 } }) // live: it reflects the write so far (2b)
     P.dispose()
     same(P[value], { a: { n: 1 }, b: { n: 5 } }) // disposed: its last state
@@ -104,25 +104,25 @@ test('clause 2b: a disposed view, and a view cut off with it, gives its last sta
 })
 
 //! Clause 2b (SCHEDULE_VERSION 6) — by every read, whatever is written after: a disposed view
-//! whose rows are its parents' (an order, a tap) keeps a copy of the rows it had. Before, one
+//! whose rows are its parents' (an order, values) keeps a copy of the rows it had. Before, one
 //! with no view below it kept none and read its live parents after its dispose: a write after
 //! it showed, and a row removed read as null in the order.
-test('clause 2b: a disposed view whose rows are its parents\' (an order, a tap) gives its last state after later writes, a row removed and inside a batch too, and an except made over it later reads that state', () => {
+test('clause 2b: a disposed view whose rows are its parents\' (an order, values) gives its last state after later writes, a row removed and inside a batch too, and an except made over it later reads that state', () => {
   const rt = new Runtime()
   const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
   const Z = S.az((x: Row, y: Row) => x.n - y.n)
-  const T = S.tap(() => {})
+  const T = S.values()
   Z.dispose() // no view below either of them
   T.dispose()
   const lastZ = [{ n: 1 }, { n: 2 }]
   const lastT = { a: { n: 1 }, b: { n: 2 } }
-  S.get('a').set('n', 40)
-  S.set('c', { n: 3 })
+  S.at('a').at('n').set(40)
+  S.at('c').set({ n: 3 })
   same(Z[value], lastZ)
   same(T[value], lastT)
   rt.batch(() => {
-    S.get('b').remove()
-    S.set('d', { n: 0 })
+    S.at('b').remove()
+    S.at('d').set({ n: 0 })
     same(Z[value], lastZ) // a disposed view never pulls (2b)
     same(T[value], lastT)
   })
@@ -130,14 +130,14 @@ test('clause 2b: a disposed view whose rows are its parents\' (an order, a tap) 
   same(T[value], lastT)
   same(Z[node].rowCount(), 2)
   same(Z[node].currentOrder(), ['a', 'b'])
-  // an except made now over a live source, the disposed tap its other
+  // an except made now over a live source, the disposed values view its other
   // operand: it is not cut off (its rows are its first operand's), and it
-  // reads the tap at its last state, a and b
+  // reads the values view at its last state, a and b
   const A = $({ a: 0, b: 0, c: 0, d: 0 }, { runtime: rt })
   const E = A.except(T)
   same(E[node].held, false)
   same(Object.keys(E[value]), ['c', 'd'])
-  S.set('e', { n: 5 })
+  S.at('e').set({ n: 5 })
   same(Object.keys(E[value]), ['c', 'd'])
 })
 
@@ -157,10 +157,10 @@ test('clause 2b: over a backed source, a read of a disposed or cut-off view\'s r
   b.take()
   for (const h of [P, C] as any[]) {
     assert.throws(() => h[value], /disposed/)
-    assert.throws(() => h.get('b')[value], /disposed/)
+    assert.throws(() => h.at('b')[value], /disposed/)
     assert.throws(() => h.each(() => {}), /disposed/)
     rt.batch(() => {
-      $({ t: 0 }, { runtime: rt }).set('t', 1)
+      $({ t: 0 }, { runtime: rt }).at('t').set(1)
       assert.throws(() => h[value], /disposed/)
     })
   }
@@ -301,8 +301,8 @@ test('clause 4: a view whose rows come from a disposed or stopped view is cut of
   assert.throws(
     () =>
       rt.batch(() => {
-        S.set('c', { n: 99 })
-        D.set('t', 1)
+        S.at('c').set({ n: 99 })
+        D.at('t').set(1)
       }),
     (e: any) =>
       e instanceof AggregateError &&
@@ -312,8 +312,8 @@ test('clause 4: a view whose rows come from a disposed or stopped view is cut of
   ok(Z[node].disposed)
   same(calls, was) // not settled in the stopping commit: its function is not called there
   same([toldC, toldBelow], [[], []]) // and its effects are told nothing
-  D.set('t', 3) // a later move of the dependency
-  S.set('d', { n: 2 })
+  D.at('t').set(3) // a later move of the dependency
+  S.at('d').set({ n: 2 })
   same(calls, was) // nor in any later commit
   same([toldC, toldBelow], [[], []])
   same(C[value], lastC) // it keeps its last state
@@ -333,7 +333,7 @@ test('clause 4: a view whose rows come from a disposed or stopped view is cut of
   P.dispose()
   sc.dispose()
   const was2 = calls
-  D.set('t', 6)
+  D.at('t').set(6)
   same(calls, was2)
   same([toldOwner, toldScope], [[], []])
   same([byOwner[value], byScope[value]], [lastOwner, lastScope])
@@ -352,7 +352,7 @@ test('clause 4: a view whose rows come from a disposed or stopped view is cut of
   X.dispose()
   Y.dispose()
   W.dispose()
-  S.set('e', { n: 7 })
+  S.at('e').set({ n: 7 })
   same(toldU, [])
   same(toldI, [])
   same(toldE, ['add:e']) // not cut off: it follows S; Y, disposed, excludes nothing more
@@ -379,8 +379,8 @@ test('clause 4: a view whose rows come from a disposed source is cut off with it
   S.dispose()
   same([F[node].held, Z[node].held], [true, true])
   rt.batch(() => {
-    S.set('c', { n: 9 })
-    S.get('a').remove()
+    S.at('c').set({ n: 9 })
+    S.at('a').remove()
     same(Z[value], [{ n: 1 }, { n: 5 }])
   })
   same(S[value], { b: { n: 5 }, c: { n: 9 } })
@@ -430,8 +430,8 @@ test('clause 4: a scope\'s end cuts off the views below each view it disposes at
     // after P's dispose and before theirs
     runInScope(scope(), () =>
       onCleanup(() => {
-        D.set('t', 3)
-        S.set('q', { n: 200 })
+        D.at('t').set(3)
+        S.at('q').set({ n: 200 })
       }),
     )
     C = P.filter((r: Row) => (calls++, r.n > (D.t as any)[value]), D)
@@ -467,12 +467,12 @@ test('clause 4: a view disposed while it waits to settle in the commit in flight
   })
   fire = true
   rt.batch(() => {
-    S.get('b').set('n', 6)
-    S.set('z', { n: 77 })
+    S.at('b').at('n').set(6)
+    S.at('z').set({ n: 77 })
   })
   same(P[value], { a: { n: 1 }, b: { n: 5 } })
   same(T[value], 6)
-  S.get('a').set('n', 2)
+  S.at('a').at('n').set(2)
   same(P[value], { a: { n: 1 }, b: { n: 5 } })
   same(T[value], 6)
 })
@@ -542,13 +542,13 @@ test('clause 5: a mirror\'s move issued inside an effect queues whole, in order:
   const T = $({ go: 0 }, { runtime: rt })
   T.sink({
     apply: () => {
-      S.get('b').set('n', 3)
-      seen.push(S.get('b')[value])
+      S.at('b').at('n').set(3)
+      seen.push(S.at('b')[value])
       M.set(Y)
       seen.push(M[value])
     },
   })
-  T.set('go', 1)
+  T.at('go').set(1)
   same(seen, [{ n: 2 }, { a: { n: 1 } }])
   same(told, ['remove:a,add:b']) // the write first (it reaches Y, not M), then the move
   same(M[value], { b: { n: 3 } })
@@ -670,7 +670,7 @@ test('clause 7: sink()/connect() attached INSIDE batch() — init is the settled
   const recs3: any[] = []
   rt.batch(() => {
     src.write('e', [], { n: 5 })
-    h.connect(recs3).dispose()
+    h.connect(recs3).disconnect()
   })
   same(recs3.length, 0)
   src.write('e', ['n'], 6)
@@ -689,7 +689,7 @@ test('clause 7: an attach on a disposed or cut-off view gets its last state as i
   const P = S.filter((r: Row) => r.n > 0)
   const C = P.filter((r: Row) => r.n > (D.t as any)[value], D)
   const Z = S.az((x: Row, y: Row) => x.n - y.n)
-  const T = Z.tap(() => {}) // reads its rows through Z
+  const T = Z.limit(2) // reads its rows through Z, in Z's order
   const first: Record<string, unknown> = {}
   const told: string[] = []
   const attach = (name: string, h: any) =>
@@ -700,8 +700,8 @@ test('clause 7: an attach on a disposed or cut-off view gets its last state as i
     })
   const last = { rows: { a: { n: 1 }, b: { n: 5 } }, order: null }
   rt.batch(() => {
-    S.get('a').set('n', 2)
-    D.set('t', 1)
+    S.at('a').at('n').set(2)
+    D.at('t').set(1)
     attach('C in a batch', C) // deferred to the commit (clause 7, SCHEDULE_VERSION 4)
     attach('T in a batch', T)
     P.dispose()
@@ -709,22 +709,22 @@ test('clause 7: an attach on a disposed or cut-off view gets its last state as i
   })
   same(first['C in a batch'], last)
   same(first['T in a batch'], { rows: last.rows, order: ['a', 'b'] })
-  D.set('t', 4)
+  D.at('t').set(4)
   attach('C after', C)
   same(first['C after'], last)
-  S.get('b').set('n', 6)
-  D.set('t', 0)
+  S.at('b').at('n').set(6)
+  D.at('t').set(0)
   same(told, [])
 })
 
 //! Clause 7 (SCHEDULE_VERSION 6) — whatever is written after: an attach on a disposed view
-//! whose rows are its parents' (an order, a tap) gets the rows it had. Before, one with no
+//! whose rows are its parents' (an order, values) gets the rows it had. Before, one with no
 //! view below it gave its live parents' rows.
-test('clause 7: an attach on a disposed view whose rows are its parents\' (an order, a tap) gets its last state as its first state after later writes, a row removed and inside a batch too, and nothing after', () => {
+test('clause 7: an attach on a disposed view whose rows are its parents\' (an order, values) gets its last state as its first state after later writes, a row removed and inside a batch too, and nothing after', () => {
   const rt = new Runtime()
   const S = $({ a: { n: 1 }, b: { n: 2 } }, { runtime: rt })
   const Z = S.az((x: Row, y: Row) => x.n - y.n)
-  const T = S.tap(() => {})
+  const T = S.values()
   Z.dispose()
   T.dispose()
   const first: Record<string, unknown> = {}
@@ -736,24 +736,24 @@ test('clause 7: an attach on a disposed view whose rows are its parents\' (an or
       apply: () => void told.push(name),
     })
   const last = { rows: { a: { n: 1 }, b: { n: 2 } }, order: ['a', 'b'] }
-  const lastT = { rows: last.rows, order: null } // a tap's order is its parent's: a keyed source has none
-  S.get('a').set('n', 40)
-  S.get('b').remove()
-  S.set('c', { n: 3 })
+  const lastT = { rows: last.rows, order: null } // a values view has no order
+  S.at('a').at('n').set(40)
+  S.at('b').remove()
+  S.at('c').set({ n: 3 })
   attach('Z after', Z)
   attach('T after', T)
   rt.batch(() => {
-    S.set('d', { n: 0 })
+    S.at('d').set({ n: 0 })
     attach('Z in a batch', Z) // deferred to the commit (SCHEDULE_VERSION 4)
     attach('T in a batch', T)
-    S.get('a').set('n', 41)
+    S.at('a').at('n').set(41)
   })
   same(first['Z after'], last)
   same(first['Z in a batch'], last)
   same(first['T after'], lastT)
   same(first['T in a batch'], lastT)
-  S.get('c').remove()
-  rt.batch(() => S.set('e', { n: 9 }))
+  S.at('c').remove()
+  rt.batch(() => S.at('e').set({ n: 9 }))
   same(told, [])
 })
 
@@ -772,7 +772,7 @@ test('clause 7: over a backed source, an attach on a disposed or cut-off view th
     assert.throws(
       () =>
         rt.batch(() => {
-          $({ t: 0 }, { runtime: rt }).set('t', 1)
+          $({ t: 0 }, { runtime: rt }).at('t').set(1)
           h.sink({ init() {}, apply() {} }) // deferred to the commit
         }),
       (e: any) => /disposed/.test((e.errors?.[0] ?? e).message),

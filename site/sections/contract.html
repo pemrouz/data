@@ -55,10 +55,10 @@
           <div class="law-l"><span class="clause-no" data-literal>01</span><span class="law-title">Apply phase</span><span class="law-gist">every write routes through the runtime's commit</span><span class="law-n" id="law-n-1-b"></span></div>
 <pre class="code law-proof" id="law-proof-1-b">const trades = $({ t3: { sym: 'AAPL', qty: 500 } }), got = []
 trades.sink({ apply: b =&gt; got.push(b) })
-trades.t3.qty.update(380)  // a bare write = a synchronous batch of one
-print(`seq ${got[0].seq}: ${show(got[0].rows[0])} — delivered before update() returned`)
+trades.t3.qty.set(380)  // a bare write = a synchronous batch of one
+print(`seq ${got[0].seq}: ${show(got[0].rows[0])} — delivered before set() returned`)
 // →
-trades.t3.qty.update(380)  // Object.is-equal at the leaf
+trades.t3.qty.set(380)  // Object.is-equal at the leaf
 print(`nothing emitted: still ${got.length} batch, seq still ${runtime().seq}`)
 // →</pre>
           <span class="law-ok" id="law-ok-1-b">·</span>
@@ -84,7 +84,7 @@ const big = rows.filter(r =&gt; r.qty &gt; 100), n = big.length()  // height 1, 
 const name = { [rows[node].id]: 'source', [big[node].id]: 'filter', [n[node].id]: 'length' }
 const hook = runtime().onCommit(c =&gt; print(`seq ${c.seq} settled ${c.nodes.map(x =&gt; name[x.id]).join(' → ')}, each once`))
 big.sink({ apply: () =&gt; print(`the sink fires after settle: n already reads ${n[value]}`) })
-rows.get(0).set('qty', 500); hook.dispose()  // 50 → 500 joins big; n 2 → 3
+rows.at(0, 'qty').set(500); hook.dispose()  // 50 → 500 joins big; n 2 → 3
 // →
 // →</pre>
           <span class="law-ok" id="law-ok-3-b">·</span>
@@ -105,9 +105,9 @@ print(`state intact: rowCount ${was} → ${rows.rowCount()}, the write committed
         <div class="law-row pending" data-clause="5">
           <div class="law-l"><span class="clause-no" data-literal>05</span><span class="law-title">Re-entrancy</span><span class="law-gist">a write inside an effect queues as the next commit</span><span class="law-n" id="law-n-5-b"></span></div>
 <pre class="code law-proof" id="law-proof-5-b">const a = $({ n: 1 }), b = $({ n: 0 }), log = []
-a.sink({ apply: c =&gt; { log.push(`seq ${c.seq}: a.n = ${a.n[value]}`); b.n.update(a.n[value] * 2) } })
-b.sink({ apply: c =&gt; log.push(`seq ${c.seq}: b.n = ${b.n[value]}`) })
-a.n.update(21)  // an effect that writes
+a.sink({ apply: c =&gt; { log.push(`seq ${c.seq}: a.n = ${a.n.get()}`); b.n.set(a.n.get() * 2) } })
+b.sink({ apply: c =&gt; log.push(`seq ${c.seq}: b.n = ${b.n.get()}`) })
+a.n.set(21)  // an effect that writes
 print(`${log.join(' · ')} — the effect's write became the NEXT commit`)
 // →</pre>
           <span class="law-ok" id="law-ok-5-b">·</span>
@@ -130,7 +130,7 @@ print(`peer-A's own sink: ${calls.mine} applies, skipped · the other sink: ${ca
 const sink = { init: s =&gt; (got.init = s.size), apply: b =&gt; (got.first ??= b.seq) }
 batch(() =&gt; { rows.insert({ qty: 3 }); rows.sink(sink); rows.insert({ qty: 4 }) })  // attached mid-batch
 print(`init saw ${got.init} rows — the settled batch (seq ${runtime().seq}), both inserts · applies so far: ${got.first ?? 'none'}`)
-rows.get(0).set('qty', 9)
+rows.at(0, 'qty').set(9)
 print(`apply first fired at seq ${got.first} — the NEXT commit`)
 // →
 // →</pre>
@@ -141,9 +141,9 @@ print(`apply first fired at seq ${got.first} — the NEXT commit`)
           <div class="law-l"><span class="clause-no" data-literal>08</span><span class="law-title">Emission legality</span><span class="law-gist">at most one row delta per key per batch; add on an existing key is illegal</span><span class="law-n" id="law-n-8-b"></span></div>
 <pre class="code law-proof" id="law-proof-8-b">const rows = $([{ qty: 1 }]), t = $({ t: { qty: 500 } }), got = []
 rows.sink({ apply: b =&gt; got.push(b) }); t.sink({ apply: b =&gt; got.push(b) })
-batch(() =&gt; { const k = rows.insert({ qty: 2 }); rows.get(k).remove() })  // add + remove, one batch
+batch(() =&gt; { const k = rows.insert({ qty: 2 }); rows.at(k).remove() })  // add + remove, one batch
 print(`add + remove annihilated: ${got.length} batches delivered, no delta`)
-batch(() =&gt; { t.t.qty.update(1); t.t.qty.update(2); t.t.qty.update(3) })  // three writes, one key
+batch(() =&gt; { t.t.qty.set(1); t.t.qty.set(2); t.t.qty.set(3) })  // three writes, one key
 print(`${got.length} batch, ${got[0].rows.length} delta: ${show(got[0].rows[0])} — first prev, last value`)
 // →
 // →</pre>
@@ -167,7 +167,7 @@ print(`default: ${q().length} chunks → ${commits.sync} commits · coalesce('mi
 <pre class="code law-proof" id="law-proof-10-b">const t = $({ t3: { meta: { tag: 'old', book: null } } }), got = []; t.sink({ apply: b =&gt; got.push(...b.rows) })
 t.t3.meta.tag.remove()  // nested remove: first-class (pathDelete)
 t.t9.meta.tag.remove()  // absent target: idempotent no-op
-t.t3.meta.book.depth.update(3)  // null intermediate: vivified (pathCopy)
+t.t3.meta.book.depth.set(3)  // null intermediate: vivified (pathCopy)
 print(`${show(got[0])} · deleted: ${got[0].deleted} · row.meta = ${JSON.stringify(got[0].row.meta)}`)
 print(`${got.length} deltas for three writes — the absent-target remove emitted nothing · ${show(got[1])}, vivified from null`)
 // →
@@ -179,7 +179,7 @@ print(`${got.length} deltas for three writes — the absent-target remove emitte
           <div class="law-l"><span class="clause-no" data-literal>11</span><span class="law-title">The value-domain portability table</span><span class="law-gist">which JS values cross the wire intact</span><span class="law-n" id="law-n-11-b"></span></div>
 <pre class="code law-proof" id="law-proof-11-b">const src = $({})
 ingest(src, [{ t: 'add', k: '\x00key', v: { px: NaN, at: undefined } }])
-const row = src.get('\x00key')[value]
+const row = src.at('\x00key').get()
 print(`${src.rowCount()} row · key ${JSON.stringify('\x00key')} live: ${row !== undefined} — a NUL byte is just a key`)
 print(`px is NaN: ${Number.isNaN(row.px)} · row owns 'at': ${'at' in row}, at === undefined: ${row.at === undefined} — both first-class`)
 // →

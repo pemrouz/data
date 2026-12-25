@@ -14,7 +14,7 @@
         <b>data</b> takes the change literally. A write carries its exact path,
         and each operator in the chain does work scoped to that path alone:
       </p>
-      <pre class="code" data-hl="off">trades.t3.qty.update<span class="tok-pun">(</span><span class="tok-num">380</span><span class="tok-pun">)</span>   <span class="tok-com">// one delta · path ['qty'] · prev 500</span></pre>
+      <pre class="code" data-hl="off">trades.t3.qty.set<span class="tok-pun">(</span><span class="tok-num">380</span><span class="tok-pun">)</span>   <span class="tok-com">// one delta · path ['qty'] · prev 500</span></pre>
       <ul class="prop-list">
         <li><span class="op">filter</span> re-tests the predicate for <em>one</em> row</li>
         <li><span class="op">za</span> moves <em>one</em> rank</li>
@@ -49,7 +49,7 @@
       <div class="arg-strip" id="arg-strip-b">
         <div class="arg-card" data-step="0">
           <span class="arg-k">write</span>
-          <code class="arg-code" id="arg-call-b">trades<span class="arg-path">.t3.qty</span>.update<span class="tok-pun">(</span><span class="tok-num" id="arg-call-v-b"></span><span class="tok-pun">)</span></code>
+          <code class="arg-code" id="arg-call-b">trades<span class="arg-path">.t3.qty</span>.set<span class="tok-pun">(</span><span class="tok-num" id="arg-call-v-b"></span><span class="tok-pun">)</span></code>
           <span class="arg-cell"><span class="arg-cell-k">source</span><span class="arg-cell-v dimv">trades · <b id="arg-rows-b"></b> rows</span></span>
           <span class="arg-cell"><span class="arg-cell-k" data-literal>row t3</span><span class="arg-cell-v dimv"><span id="arg-row-sym-b"></span> · qty <b id="arg-row-b"></b></span></span>
           <span class="arg-sub">one call · one deep path</span>

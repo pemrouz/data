@@ -1,8 +1,8 @@
 // M5 gate: what disposing a big graph costs, now that a disposed view keeps
 // its last state (SCHEDULE clauses 2b, 4 and 7, VERSION 6).
 //
-// A view whose rows are its parents' (an order, a between, a tap, values, a
-// set operator) copies them as it is disposed or cut off, while a parent it
+// A view whose rows are its parents' (an order, a between, values, a set
+// operator) copies them as it is disposed or cut off, while a parent it
 // reads them from can still change them: one pass over its rows, and only
 // once. A view below a disposed one is cut off at that dispose, its copy
 // made then; its own dispose makes none. This gate watches that cost.
@@ -10,14 +10,21 @@
 // Shapes (each disposed whole, five fresh graphs a shape, the median kept):
 //   D1 a scope's end of 1,000 sorts of 1,000 rows over one live source,
 //      a filter below each (every sort copies its rows: 10^6 rows)
-//   D2 the same with a between of each and a tap below it (the between
-//      copies; the tap reads the between's copy)
+//   D2 the same with a between of each and a values view below it (the
+//      between copies; the values view reads the between's copy)
 //   D3 a scope's end of a filter of a live source of 100 rows and 10^4
 //      unions of it with that source (cut off at the filter's dispose, each
 //      union copies there, and not again at its own dispose)
 //   D4 an owner's dispose of a filter of that source with 10^4 views below
-//      it, a quarter each sorts, betweens, taps and unions with the source
-//      (the unions copy; the rest read the filter's frozen rows)
+//      it, a quarter each sorts, betweens, values views and unions with the
+//      source (the unions copy; the rest read the filter's frozen rows)
+//
+// Since the lens (data 5, D2), tap is gone: each tap(() => {}) these
+// shapes had below a view is a values view, also a view whose rows are
+// its parent's, so the copy counts are the same. D4's 2,500 are made with
+// the kernel's valuesView, past the dedup cache, as each tap was a view of
+// its own (F.values() 2,500 times would give one view). The ceilings were
+// read with taps; the base was read again on this shape (STATUS.md).
 //
 // What gates:
 // 1. the copies, counted (machine-independent): one pass of the shape with
@@ -40,7 +47,8 @@
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m5-dispose.ts
 
-const { $, Runtime } = await import('../api/index.ts')
+const { $, Runtime, node } = await import('../api/index.ts')
+const { valuesView } = await import('../ops/misc.ts')
 const { scope, runInScope } = await import('../kernel/scope.ts')
 
 declare const global: any
@@ -79,7 +87,7 @@ const SHAPES: { name: string; copies: number; ceiling: number; build: () => Buil
     },
   },
   {
-    name: 'D2 scope end: 1,000 betweens of 1,000 rows, a tap below each',
+    name: 'D2 scope end: 1,000 betweens of 1,000 rows, a values view below each',
     copies: 1000,
     ceiling: 198.12,
     build: () => {
@@ -87,7 +95,7 @@ const SHAPES: { name: string; copies: number; ceiling: number; build: () => Buil
       const S = $(rows1k, { runtime: rt })
       const sc = scope()
       runInScope(sc, () => {
-        for (let i = 0; i < 1000; i++) S.between('n', [i, 900]).tap(() => {})
+        for (let i = 0; i < 1000; i++) S.between('n', [i, 900]).values()
       })
       return { rt, go: () => sc.dispose() }
     },
@@ -119,7 +127,7 @@ const SHAPES: { name: string; copies: number; ceiling: number; build: () => Buil
         const j = i % 4
         if (j === 0) F.az(byN)
         else if (j === 1) F.between('n', [i % 50, 60 + (i % 40)])
-        else if (j === 2) F.tap(() => {})
+        else if (j === 2) valuesView(F[node])
         else F.union(S)
       }
       return { rt, go: () => F.dispose() }

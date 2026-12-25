@@ -55,16 +55,16 @@ const ORDER = ['trades', 'buys', 'largest', 'typical', 'volume']
 const one = (w) => () => rt.withOrigin(ORIGIN, w)
 const many = (w) => () => rt.batch(w, ORIGIN)
 const SCRIPT = [
-  one(() => trades.t3.qty.update(395)),
-  one(() => trades.t1.px.update(188.1)),
-  one(() => trades.set('t6', { sym: 'META', side: 'buy', qty: 310, px: 512.9 })),
-  one(() => trades.t2.side.update('buy')),
-  one(() => trades.t3.qty.update(380)),
-  one(() => trades.get('t6').remove()),
-  many(() => { trades.t1.qty.update(210); trades.t4.qty.update(225) }),
-  one(() => trades.t2.side.update('sell')),
-  one(() => trades.t1.px.update(187.5)),
-  many(() => { trades.t1.qty.update(200); trades.t4.qty.update(240) }),
+  one(() => trades.t3.qty.set(395)),
+  one(() => trades.t1.px.set(188.1)),
+  one(() => trades.at('t6').set({ sym: 'META', side: 'buy', qty: 310, px: 512.9 })),
+  one(() => trades.t2.side.set('buy')),
+  one(() => trades.t3.qty.set(380)),
+  one(() => trades.at('t6').remove()),
+  many(() => { trades.t1.qty.set(210); trades.t4.qty.set(225) }),
+  one(() => trades.t2.side.set('sell')),
+  one(() => trades.t1.px.set(187.5)),
+  many(() => { trades.t1.qty.set(200); trades.t4.qty.set(240) }),
 ]
 let step = 0
 const write = () => { SCRIPT[step % SCRIPT.length](); step++ }

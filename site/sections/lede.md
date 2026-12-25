@@ -25,13 +25,13 @@ per commit. The flashed cell is the node a MutationObserver on the tbody saw the
 
 ## Synthetic input
 The writer: `t3.qty` walks a fixed nine-value cycle (380 → 410 → 365 → 420 → 390 → 445 → 375 →
-430 → 500) — each step is one real deep-path write `trades.t3.qty.update(v)` (one commit), issued
+430 → 500) — each step is one real deep-path write `trades.t3.qty.set(v)` (one commit), issued
 every ~1.2 s from the page's rAF loop (`onFrame`). One write on load so the figure is never empty;
 then the writer runs only while the variant is shown, the figure intersects the viewport, the tab is
 visible, and motion is welcome (`prefers-reduced-motion` → the single load write, then rest). The
 media query is followed LIVE (lede.js keeps its own `matchMedia` listener rather than engine.js's
 load-time `REDUCED` const): toggling reduce mid-visit stops the writer and the flash; toggling back
-resumes it. Each `update()` call is guarded: per clause 4 the commit is already applied and every
+resumes it. Each `set()` call is guarded: per clause 4 the commit is already applied and every
 sink has run when a foreign effect's AggregateError surfaces, so the writer reports it
 (`console.error`) instead of letting it unwind through the page's shared rAF loop (engine.js re-arms
 the frame only after every tick returns — one throw from any tick freezes every section).

@@ -94,7 +94,7 @@ test('rtext over a child-path $ handle: surgical text update, string-equality cu
   const src = new SourceNode<Row>(rt, { a: { t: 'hi' }, b: { t: 'yo' } })
   const hnd = handleFor(src)
   const h = host()
-  render(h, el('div', null, text(hnd.get('a').get('t'))))
+  render(h, el('div', null, text(hnd.at('a').at('t'))))
   eq(h.text, 'hi')
   dom.reset()
   src.write('a', ['t'], 'hey')
@@ -412,7 +412,7 @@ test('raf(): accepts a $ child handle (.update target) — the v2 bounds-writer 
   const rt = new Runtime()
   const src = new SourceNode<{ v: number }>(rt, { k: { v: 0 } })
   const hnd = handleFor(src)
-  const w = raf<number>(hnd.get('k').get('v'))
+  const w = raf<number>(hnd.at('k').at('v'))
   w(41)
   w(42)
   eq(src.get('k')!.v, 0)
@@ -548,8 +548,8 @@ test('live form props: checked/value write the PROPERTY when the element has one
   const hnd = handleFor(src)
   const h = host()
   render(h, el('input', {
-    checked: bind(hnd.get('a').get('on')),
-    value: bind(hnd.get('a').get('txt')),
+    checked: bind(hnd.at('a').at('on')),
+    value: bind(hnd.at('a').at('txt')),
   }))
   const input = h.children[0]
   // the mock El has no checked/value fields → attribute fallback
