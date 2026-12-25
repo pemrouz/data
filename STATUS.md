@@ -5538,8 +5538,13 @@ rule as a path link follows it, never looser:
   which is what `get()` reads there (clause 2b). A binding mounted on a
   path of a disposed view shows its last state and is never told (over a
   backed source the read throws, as `get()` does). A disposed source
-  still takes writes (data 4's rule) and tells its readers: a binding on
-  it runs as on any source, as an effect on it does today.
+  still takes writes (data 4's rule), but its dispose drops its effects
+  and its path index with its readers (D1): a binding made before the
+  dispose is told nothing more, as today's binding, an effect, is not,
+  and a path link is not; one mounted after it is told as on any source,
+  as an effect or a link made after it is. (Corrected with the code: this
+  line first said a binding made before the dispose runs on; a probe of
+  today's code showed its effect goes with the dispose.)
 - Decided: a scope's end. The binding belongs to the scope render gives
   it (the mount's, a list row's, a component's, a boundary's subtree), as
   today, and to no other: its reader goes at that scope's end and is told

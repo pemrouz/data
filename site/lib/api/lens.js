@@ -190,6 +190,43 @@ class At                   {
   read()          {
     return readOn(this.#t)
   }
+
+  // The path's link for a module that shows the value at the lens (B7:
+  // render's text(), bind() and props at a path), below the root only:
+  // tell(v) in each commit that changes the value there, by the rule a path
+  // link follows (PathLink, below), never at the attach; last is the value
+  // the caller read now and shows. Inside an open batch the attach waits
+  // for the batch's commit (clause 7): the reader is filed, the value read
+  // again, and tell(v) called if it moved, so a tell that throws there (an
+  // attach's error, the flush's) leaves the reader filed. The handle joins
+  // no scope: the caller's holds it.
+  follow(last         , tell                      )                     {
+    const t = this.#t
+    if (t[UP] === null) throw new Error('data: follow() reads a path below the root')
+    const root = rootOf(t)
+    const n = root.node
+    if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(t).join('.')})`)
+    const key = linkKey(root, firstKey(t))
+    const entry = new Follow(subOf(t), last, tell)
+    const rt = n.runtime
+    if (!rt.midBatch) return unowned(() => connectKey(n, key, entry))
+    let sub                            = null
+    let dead = false
+    rt.attachWhenSettled(() => {
+      if (dead) return
+      sub = unowned(() => connectKey(n, key, entry))
+      const v = readOn(t)
+      if (Object.is(v, entry.last)) return
+      entry.last = v
+      tell(v)
+    })
+    return {
+      dispose() {
+        dead = true
+        if (sub !== null) sub.dispose()
+      },
+    }
+  }
 }
 
 function text(t        )         {
@@ -1168,6 +1205,40 @@ class PathLink                          {
       const rel = relPath(d, rest)
       core.turns .one(d.key, prev, v, rel === null ? EMPTY_PATH : rel, rel !== null && d.op === 'update' && d.deleted === true, ver)
     }
+  }
+}
+
+// A binding's reader (B7, At.follow): the path link's rule (PathLink.apply,
+// above), with no link around it: told the one delta of its key in each
+// commit, it hands tell the value at its path, frozen, when that is not
+// the value it holds (Object.is), and never for a write beside the path
+// (where the value can differ only through a row that was no object: it
+// is held, with no call, as a link holds it).
+class Follow                          {
+           origin = null
+           rest      
+  last         
+           tell                      
+  constructor(rest      , last         , tell                      ) {
+    this.rest = rest
+    this.last = last
+    this.tell = tell
+  }
+
+  apply(d               )       {
+    const rest = this.rest
+    let v      = d.op === 'remove' ? undefined : d.row
+    for (let i = 0; i < rest.length; i++) {
+      if (v == null) {
+        v = undefined
+        break
+      }
+      v = v[rest[i]]
+    }
+    if (Object.is(v, this.last)) return
+    this.last = v
+    if (d.op === 'update' && beside(d.path, rest)) return
+    this.tell(handOut(v))
   }
 }
 

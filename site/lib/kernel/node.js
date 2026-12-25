@@ -48,13 +48,20 @@ export function nextStamp()         {
 // node's root (the row key first, as the source keys it), and read(), the
 // value there now, as the lens's get() gives it. A lens is a function, so a
 // module that meets a value that may be one asks lensAt(x) before it takes a
-// function for the user's (`typeof x === 'function'`).
+// function for the user's (`typeof x === 'function'`). follow(last, tell),
+// at a path below the root (data 5, D2's B7): the path's link for a module
+// that shows the value there (render's bindings), a reader of its row in
+// the node's path index; tell(v) is called in each commit that changes the
+// value, by the rule a path link follows (api/lens.ts), with last the value
+// the caller read and shows. The handle joins no scope: the caller's holds
+// it.
 export const LENS                = Symbol('data.lens')
                          
                               
                                        
                      
                  
+                                                                       
  
 export function lensAt(x         )                {
   if (typeof x !== 'function') return null

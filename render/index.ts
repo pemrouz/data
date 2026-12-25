@@ -46,6 +46,14 @@
 //   normalized equality cutoff, setAttribute/removeAttribute only on real
 //   change. A bare handle/node prop value auto-binds (fn = identity).
 // - `text(view, fn?)` — rtext gained the optional format fn.
+// - data 5, D2's B7 (the owner's pick L10 (a)): a binding given a lens at a
+//   path (text(), bind(), a prop, a child, through the builders and JSX)
+//   recomputes in a commit that changes the value at its path, not in each
+//   commit of its view: it reads through the path's link (LensAt.follow, a
+//   reader of its row in the node's path index), by the rule a path link
+//   follows (a write at or below it when the value moved, above it when the
+//   value changed, beside it never). A root lens, a node or a handle still
+//   recomputes on each commit of its view.
 // - STRUCTURAL ROW REBUILD: patchRow now reports whether the row's shape
 //   matched; on mismatch (child count / tag / kind changed — e.g. a group
 //   bucket gaining a member) the list sink rebuilds that row in place (same
@@ -84,7 +92,7 @@ import type {
   CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey,
 } from '../contract/delta.ts'
 import { DataNode, SourceNode, backedOf, lensAt, reheight, reup } from '../kernel/node.ts'
-import type { SubscriptionHandle } from '../kernel/node.ts'
+import type { LensAt, SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
 import { outward, type Outward } from '../kernel/textkeys.ts'
@@ -277,6 +285,8 @@ function bindAttr(
   scope: Scope,
   boundary: BoundarySlot | null,
 ): void {
+  const lens = lensAt(view)
+  if (lens !== null && lens.path.length > 0) return bindAttrAt(dom, name, lens, fn, scope, boundary)
   const read = readerOf(view)
   const compute = () => normAttr(fn === null ? read() : fn(read()))
   let last = compute()
@@ -297,11 +307,59 @@ function bindAttr(
   scope.add(sub)
 }
 
+// A binding on a lens at a path (data 5, D2's B7): read through the path's
+// link (LensAt.follow, a reader of its row in the node's path index), so fn
+// runs at the mount and then only in a commit that changes the value at the
+// path, by the rule a path link follows (a write at or below it when the
+// value moved, above it when the value changed, beside it never). A binding
+// on a root lens, a node or a handle stays an effect on its node, read
+// again in each of its commits (bindAttr, materialize's rtext).
+function bindAttrAt(
+  dom: any,
+  name: string,
+  lens: LensAt,
+  fn: ((v: any) => unknown) | null,
+  scope: Scope,
+  boundary: BoundarySlot | null,
+): void {
+  const first = lens.read()
+  let last = normAttr(fn === null ? first : fn(first))
+  if (last !== null || name === 'checked' || name === 'value') applyAttr(dom, name, last)
+  const run = (v: unknown): void => {
+    const next = normAttr(fn === null ? v : fn(v))
+    if (next === last) return // normalized-string cutoff — no redundant DOM writes
+    last = next
+    applyAttr(dom, name, next)
+  }
+  scope.add(lens.follow(first, boundary === null ? run : (v) => guardedAt(run, v, boundary)))
+}
+
+function textAt(v: RTextNode, lens: LensAt, ctx: Ctx): Mounted {
+  const fmt = v.fn
+  const first = lens.read()
+  const tn = ctx.doc.createTextNode(toText(fmt === null ? first : fmt(first)))
+  const run = (x: unknown): void => {
+    const s = toText(fmt === null ? x : fmt(x))
+    if (s !== tn.textContent) tn.textContent = s
+  }
+  const b = ctx.boundary
+  ctx.scope.add(lens.follow(first, b === null ? run : (x) => guardedAt(run, x, b)))
+  return { vnode: v, dom: tn, children: null }
+}
+
 // Effect-phase error routing: run fn; a throw goes to the boundary instead of
 // escaping into the kernel's commit-error collection.
 function guarded(fn: () => void, boundary: BoundarySlot): void {
   try {
     fn()
+  } catch (e) {
+    boundary.handle(e)
+  }
+}
+
+function guardedAt(fn: (v: unknown) => void, v: unknown, boundary: BoundarySlot): void {
+  try {
+    fn(v)
   } catch (e) {
     boundary.handle(e)
   }
@@ -327,6 +385,8 @@ function materialize(v: VNode, ctx: Ctx): Mounted {
     case 'text':
       return { vnode: v, dom: ctx.doc.createTextNode(v.s), children: null }
     case 'rtext': {
+      const lens = lensAt(v.view)
+      if (lens !== null && lens.path.length > 0) return textAt(v, lens, ctx)
       const n = nodeOf(v.view)
       const raw = readerOf(v.view)
       const fmt = v.fn
