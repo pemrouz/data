@@ -114,6 +114,12 @@ export class PathIndex<T> {
   private mask = 1023
   private filed = 0 // keys filed under a bit now
   private stale = 0 // bits set for keys no longer filed (at most)
+  // The work its commits did, counted (perf/m6-paths.ts's count line, which
+  // must bite on the index itself whatever the clock says): the Map
+  // lookups the filter let through (byKey, and a numbered node's waiting
+  // keys) and the readers visited in the slots found.
+  lookups = 0
+  visited = 0
   // The commit in flight: the readers to tell and the delta each is given,
   // in stamp order, made once for the batch (collect) and let go of when
   // they are told (done). An index dropped while its readers are told (its
@@ -283,13 +289,16 @@ export class PathIndex<T> {
       const byKey = this.byKey
       const bits = this.bits
       const mask = this.mask
+      let looks = 0
       for (let i = 0; i < rows.length; i++) {
         const d = rows[i]
         const b = keyBit(d.key) & mask
         if ((bits[b >>> 5] & (1 << (b & 31))) === 0) continue // no reader holds it
+        looks++
         const s = byKey.get(d.key)
         if (s !== undefined && this.pick(s, d, seq, origin, false)) hits++
       }
+      this.lookups += looks
     } else hits = this.numbered(rows, seq, origin)
     if (hits > 1) this.inStampOrder()
     this.for = b
@@ -307,7 +316,11 @@ export class PathIndex<T> {
     for (let i = 0; i < rows.length; i++) {
       const d = rows[i]
       const b = keyBit(d.key) & this.mask
-      let s = (this.bits[b >>> 5] & (1 << (b & 31))) === 0 ? undefined : byKey.get(d.key)
+      let s: Slot<T> | undefined = undefined
+      if ((this.bits[b >>> 5] & (1 << (b & 31))) !== 0) {
+        this.lookups++
+        s = byKey.get(d.key)
+      }
       if (s !== undefined && dom.textOf(d.key) !== s.text) {
         this.wait(s)
         s = undefined
@@ -315,6 +328,7 @@ export class PathIndex<T> {
       if (s === undefined) {
         if (waiting.size === 0 || d.op === 'remove') continue
         const t = dom.textOf(d.key)
+        this.lookups++
         s = waiting.get(t)
         if (s === undefined) continue
         waiting.delete(t)
@@ -332,7 +346,9 @@ export class PathIndex<T> {
   // only if one is told.
   private pick(s: Slot<T>, d: RowDelta<T>, seq: number, origin: OriginToken, text: boolean): boolean {
     let given: RowDelta<T> | null = null
+    let seen = 0
     for (let r = s.first; r !== null; r = r.next) {
+      seen++
       if (r.dead || r.bornSeq === seq) continue
       const o = r.origin
       if (o !== null && o === origin) continue // echo suppression (clause 6)
@@ -340,6 +356,7 @@ export class PathIndex<T> {
       this.told.push(r)
       this.deltas.push(given)
     }
+    this.visited += seen
     return given !== null
   }
 

@@ -23,30 +23,50 @@
 //    is machine-independent; the other Ks are recorded, not judged.
 // 2. the deliveries, counted (machine-independent): each write to a row
 //    with a reader tells that reader once, and no write tells another.
+// 3. THE COUNT LINE (machine-independent, as m5 counts copies; STATUS.md,
+//    "The review of D1, fixed: decided before the code", item 2): one more
+//    source of the same 100,000 rows with 100,000 path readers on keys
+//    with no row (q0 to q99999, never told), then one write to each row in
+//    turn. The index's Map lookups plus the readers it visits, over the
+//    writes, at most 1/16: the filter in front of the Map holds one bit a
+//    key and is made again past one key in 16 bits, so a key no reader
+//    holds passes it at most 1/16 of the time for a hash that spreads keys
+//    evenly (at 100,000 keys the filter is 2^22 bits: about 0.024 is
+//    expected). A filter that is off gives 1 a write, a walk of every
+//    reader 100,000: both turn it red (planted). It does not replace the
+//    timed bar.
 //
-// Methodology: one process; a full GC before each sample (--expose-gc),
-// then 200 ms for the collector's own threads to finish (settled, below);
+// Methodology (item 9 of the frame, as written before the index ran): one
+// process; a full GC before each sample (--expose-gc), and nothing more;
 // every K warmed (100 ms of writes each), then each K's writes a sample
 // fixed once from a timed probe of 50 ms or more, at about 100 ms of writes
-// (at least 1,000, at most 100,000, a whole number of reader spacings);
-// values monotonic, so every write is real; the write cursor of each source
-// runs on across samples, over every row in turn.
+// (at least 1,000, at most 100,000, a whole number of reader spacings; one
+// write is K = 0's unit); values monotonic, so every write is real; the
+// write cursor of each source runs on across samples, over every row in
+// turn.
 //
-// Readings (the 4-core box, under its perf lock, 2026-12-25; ns a write,
-// the median of 9 runs; STATUS.md has every run):
-//   base (the old walk, data-5 at 089fbe0): K = 0 2,532; K = 10 2,683;
-//     K = 100 6,580; K = 1,000 36,889; K = 10,000 490,878; K = 100,000
-//     5,355,761. K = 10,000 over K = 0: 196.7 (lowest 135.0, highest
-//     234.6), and 186.7 on a second run: FAIL, as the old walk must.
-//   D1 (the index by key): K = 0 2,095; K = 10 2,204; K = 100 2,498;
-//     K = 1,000 2,017; K = 10,000 2,507; K = 100,000 3,509. K = 10,000
-//     over K = 0: 1.179 (lowest 0.987, highest 1.385), and 1.212 and
-//     1.268 on two more runs: PASS, with little room; one run's lowest and
-//     highest can be 0.6 and 2.2 on this box.
+// Of b728977's three changes to this sampling, made after the index's
+// first runs, the first two stand: they make the harness do what item 9
+// says (K = 0's samples were 100,000 writes, about 250 ms, where the others
+// took about 100 ms; each K's sample size came from a 1,000-write probe
+// taken while the other Ks were cold). The third, a 200 ms pause after each
+// full GC, was new method chosen after the index read over the bar: it does
+// not decide. With M6_SETTLED=1 m6 prints a second reading of 9 more runs
+// with that pause after each GC, marked as not judged, to show the box's
+// noise; it never changes the verdict.
+//
+// Readings (the 4-core box, under its perf lock; ns a write, the median of
+// 9 runs; STATUS.md has every run):
+//   base (the old walk, data-5 at 089fbe0, with b728977's sampling):
+//     K = 0 2,532; K = 10 2,683; K = 100 6,580; K = 1,000 36,889; K =
+//     10,000 490,878; K = 100,000 5,355,761. K = 10,000 over K = 0: 196.7
+//     (lowest 135.0, highest 234.6), and 186.7 on a second run: FAIL, as
+//     the old walk must.
+//   D1 and its review's fixes: STATUS.md, "The review of D1, fixed".
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m6-paths.ts
 
-const { $, Runtime } = await import('../api/index.ts')
+const { $, Runtime, node } = await import('../api/index.ts')
 
 declare const global: any
 if (typeof global.gc !== 'function') {
@@ -57,12 +77,9 @@ const gc = () => {
   global.gc()
   global.gc()
 }
-// A full GC, then a pause: after a full collection of this heap (six
-// sources of 100,000 rows and their handles, about 1.2 GB) the collector
-// keeps working on its own threads, and a sample timed at once meets it
-// (one source's 30 samples of 40,000 writes: 2,025 to 3,760 ns a write,
-// quartiles 2,498 and 3,326, at once; 1,636 to 2,468, quartiles 1,936 and
-// 2,206, after 200 ms).
+// The second reading's (not judged): a full GC, then 200 ms for the
+// collector's own threads to finish (b728977's third change).
+const SETTLED = process.env.M6_SETTLED === '1'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const settled = async () => {
   gc()
@@ -74,6 +91,7 @@ const N = 100_000
 const KS = [0, 10, 100, 1_000, 10_000, 100_000]
 const RUNS = 9
 const BAR = 1.3
+const COUNT_BOUND = 1 / 16 // the count line's (above)
 const TARGET_NS = 100e6 // about 100 ms of writes a sample
 
 // E-05's small row, as E-55's seedRows makes it
@@ -97,12 +115,13 @@ type Case = {
   v: number
   W: number // writes a sample
   ns: number[]
+  settledNs: number[] // the second reading's (not judged)
 }
 
 function make(K: number): Case {
   const s = $(seed(), { runtime: new Runtime() })
   s.promote()
-  const c: Case = { K, spacing: K === 0 ? N : N / K, unit: K === 0 ? 1 : N / K, s, told: 0, cursor: 0, written: 0, v: 1e9, W: 0, ns: [] }
+  const c: Case = { K, spacing: K === 0 ? N : N / K, unit: K === 0 ? 1 : N / K, s, told: 0, cursor: 0, written: 0, v: 1e9, W: 0, ns: [], settledNs: [] }
   const fn = () => {
     c.told++
   }
@@ -148,7 +167,7 @@ function timed(c: Case, ms: number): number {
 const cases = KS.map(make)
 for (const c of cases) timed(c, 100) // every K warmed first, so each probe meets the same code
 for (const c of cases) {
-  await settled()
+  gc()
   const probe = timed(c, 50)
   let W = Math.round(TARGET_NS / probe)
   W = Math.min(100_000, Math.max(1_000, W))
@@ -156,17 +175,33 @@ for (const c of cases) {
   c.W = W
 }
 
+// The judged runs: a full GC before each sample, nothing more.
 const ratio: number[] = []
 const ratioAll: number[] = []
 for (let r = 0; r < RUNS; r++) {
   for (let j = 0; j < cases.length; j++) {
     const c = cases[(j + r) % cases.length] // the Ks take turns, so drift meets each alike
-    await settled()
+    gc()
     c.ns.push(writes(c, c.W))
   }
   const at = (K: number) => cases[KS.indexOf(K)].ns[r]
   ratio.push(at(10_000) / at(0))
   ratioAll.push(at(100_000) / at(0))
+}
+
+// The second reading, not judged: the same runs, each GC followed by a
+// 200 ms pause.
+const ratioSettled: number[] = []
+if (SETTLED) {
+  for (let r = 0; r < RUNS; r++) {
+    for (let j = 0; j < cases.length; j++) {
+      const c = cases[(j + r) % cases.length]
+      await settled()
+      c.settledNs.push(writes(c, c.W))
+    }
+    const at = (K: number) => cases[KS.indexOf(K)].settledNs[r]
+    ratioSettled.push(at(10_000) / at(0))
+  }
 }
 
 let countsOk = true
@@ -186,14 +221,59 @@ const r3 = (x: number) => x.toFixed(3)
 const m = med(ratio)
 console.log(`K=10,000 over K=0, every run: ${ratio.map(r3).join(', ')}`)
 console.log(`K=100,000 over K=0, every run (recorded, not judged): ${ratioAll.map(r3).join(', ')}`)
+if (SETTLED)
+  console.log(
+    `not judged: with a 200 ms pause after each GC, K=10,000 over K=0, every run: ${ratioSettled.map(r3).join(', ')}; median ${r3(med(ratioSettled))} (lowest ${r3(Math.min(...ratioSettled))}, highest ${r3(Math.max(...ratioSettled))})`,
+  )
+
+// The count line (3, above): the timed sources let go first, so its heap
+// does not weigh on them.
+cases.length = 0
+gc()
+// It stops as soon as the count passes the bound for all N writes (the
+// count only grows, so the verdict is known then; a walk of every reader
+// would otherwise take hours).
+function countLine(): { writes: number; lookups: number; visited: number; cut: boolean } {
+  const s = $(seed(), { runtime: new Runtime() })
+  s.promote()
+  let told = 0
+  const fn = () => {
+    told++
+  }
+  for (let j = 0; j < N; j++) s.get('q' + j).connect({}, fn, { clone: false, initial: false })
+  for (let i = 0; i < N; i++) s.get(keys[i]).get('n')
+  const idx = s[node].paths
+  const l0 = idx.lookups
+  const v0 = idx.visited
+  const most = COUNT_BOUND * N
+  let v = 1e9
+  let w = 0
+  while (w < N) {
+    s.get(keys[w++]).get('n').update(++v)
+    if (idx.lookups - l0 + idx.visited - v0 > most) break
+  }
+  if (told !== 0) throw new Error(`m6 count line: ${told} readers told, none due`)
+  return { writes: w, lookups: idx.lookups - l0, visited: idx.visited - v0, cut: w < N }
+}
+const cl = countLine()
+const work = (cl.lookups + cl.visited) / (cl.cut ? N : cl.writes)
+console.log(
+  cl.cut
+    ? `count line: ${N.toLocaleString('en')} never-told readers: ${cl.lookups} Map lookups + ${cl.visited} readers visited in the first ${cl.writes.toLocaleString('en')} writes, past the ${COUNT_BOUND * N} the bound (1/16) allows all ${N.toLocaleString('en')}; stopped there`
+    : `count line: ${N.toLocaleString('en')} never-told readers, ${cl.writes.toLocaleString('en')} writes: ${cl.lookups} Map lookups + ${cl.visited} readers visited = ${work.toFixed(4)} a write; bound ≤ ${COUNT_BOUND} (1/16)`,
+)
 console.log('---')
 console.log(`K=10,000 over K=0: median ${r3(m)} of ${RUNS} runs (lowest ${r3(Math.min(...ratio))}, highest ${r3(Math.max(...ratio))}); bar ≤ ${BAR}`)
 if (!countsOk) {
   console.log('FAIL: M6 path gate: a reader was told a write it does not hold, or missed one')
   process.exit(1)
 }
+if (!(work <= COUNT_BOUND)) {
+  console.log(`FAIL: M6 path gate: for readers never told the index did ${cl.lookups + cl.visited} lookups and reader visits${cl.cut ? ` in ${cl.writes} writes` : ''}, over the bound's ${COUNT_BOUND * N} for ${N} writes (1/16 a write)`)
+  process.exit(1)
+}
 if (!(m <= BAR)) {
   console.log(`FAIL: M6 path gate: K=10,000 over K=0 is ${r3(m)} (median of ${RUNS} runs), over the bar ${BAR}`)
   process.exit(1)
 }
-console.log(`PASS: M6 path subscriptions found by key (deliveries exact; K=10,000 over K=0 ${r3(m)} ≤ ${BAR})`)
+console.log(`PASS: M6 path subscriptions found by key (deliveries exact; count ${work.toFixed(4)} ≤ 1/16; K=10,000 over K=0 ${r3(m)} ≤ ${BAR})`)
