@@ -4098,7 +4098,8 @@ their cost and a pick. The build takes the pick unless the owner
 answers otherwise.
 
 *Answered 2026-12-25: the owner took every pick, L1 to L11 (fero's
-decision V5-85). The build goes on with B3 and B4 as the picks say.*
+decision V5-86; it was numbered V5-85 until it reached fero's v5). The
+build goes on with B3 and B4 as the picks say.*
 
 - **L1. What `get()` gives in data.** The record has `await
   lens.get()` (V5-12 pick 11), for fero, where a read may take a trip;
@@ -4758,7 +4759,7 @@ on B5. So no number is over at the end.
 
 ### fero's slice 4, part 2: the lens, B3: the read verbs, as built
 
-B3 of the frame above, by the picks L4 to L7 and L9 (V5-85). The verbs
+B3 of the frame above, by the picks L4 to L7 and L9 (V5-86). The verbs
 live in api/lens.ts, which no entry imports yet. The kernel gives them
 two small things, and the build id moves with them: `attachSettled`
 takes `owned` (false: the attach makes no hold in the current scope,
@@ -4886,7 +4887,7 @@ clause 10c's.
 
 ### fero's slice 4, part 2: the lens, B4: views owned, as built
 
-B4 of the frame above, by the pick L8 (b) (V5-85): data exports one new
+B4 of the frame above, by the pick L8 (b) (V5-86): data exports one new
 call, `scope(fn)`, which runs `fn` at once in a new scope and gives back
 its end. Its name is the builder's, kept as built until the owner names
 it (below, "Open for the owner").
@@ -5268,7 +5269,7 @@ which fero copies or keeps out until its shape rule.
   decided before the code", above), and of its plan B1, B2 and B5 are
   built (2026-12-25: the readings, the lens beside the handle, and a
   lens told apart where a handle is). The owner answered the frame's
-  L1 to L11 on 2026-12-25, every pick (fero's V5-85), and B3 and B4
+  L1 to L11 on 2026-12-25, every pick (fero's V5-86), and B3 and B4
   are built (the read verbs; views owned, with `scope(fn)`), with the
   speed work on m7's lines ("B3 and B4: m7's speed work": two lines pass
   now, five still miss, for the owner); then B6 and B7.

@@ -610,7 +610,7 @@ function viewsOf(n: DataNode<any>, make: boolean): Map<string, DataNode<any>> | 
 // ── links: connect() and its handle (B3) ─────────────────────────────────────
 //
 // The read verbs of the frame's item 3, under the owner's picks L4 to L7
-// (fero's V5-85):
+// (fero's V5-86):
 // - connect(fn) calls fn(value, c) at once, inside connect() (at the batch's
 //   commit inside a batch; with the commit in flight inside an effect), as
 //   data's sinks are told (clause 7, attachSettled), then once in each

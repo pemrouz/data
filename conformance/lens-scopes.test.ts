@@ -1,5 +1,5 @@
 // conformance/lens-scopes.test.ts — views owned (data 5, D2, B4; the lens
-// frame's item 4 and L8 (b), fero's V5-85): scope(fn) runs fn in a new
+// frame's item 4 and L8 (b), fero's V5-86): scope(fn) runs fn in a new
 // scope and gives back its end; every view, link and sink made while fn
 // runs belongs to it, and none is called after its end.
 //

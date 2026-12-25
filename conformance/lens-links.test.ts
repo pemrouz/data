@@ -5,7 +5,7 @@
 // connect(records), connect(obj, prop), sink(obj), and changes() and
 // past(), which throw (STATUS.md, "fero's slice 4, part 2: the lens, decided
 // before the code", items 3 and 7, B3, under the owner's picks L4 to L7 and
-// L9, fero's V5-85).
+// L9, fero's V5-86).
 //
 // The seeded runs keep two worlds on runtimes of their own, made from one
 // seed: links through the lens in one, today's handle in the other. The
