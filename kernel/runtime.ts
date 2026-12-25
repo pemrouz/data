@@ -816,8 +816,14 @@ export class Runtime {
       const n = emitN[i]
       const effects = n.effects
       const paths = n.paths
-      if (effects.length === 0 && paths === null) continue
       const batch = emitB[i]
+      if (effects.length === 0) {
+        if (paths === null) continue
+        // a plain node's one-row batch with path readers only (the most
+        // common such commit): the index's filter says at once that no
+        // reader holds the row, with no call of withPaths (data 5, D1)
+        if (paths.dom === null && batch.rows.length === 1 && !paths.mayHold(batch.rows[0].key)) continue
+      }
       fx.length = 0
       // Filter AT PUSH time (W8/B4): dead, born-this-commit, and
       // origin-suppressed entries never enter the snapshot — a fully

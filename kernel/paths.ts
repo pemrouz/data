@@ -283,10 +283,19 @@ export class PathIndex<T> {
 
   // ── a commit ───────────────────────────────────────────────────────────────
 
+  // The filter alone: false when no reader holds key (never false for a
+  // key filed). The runtime asks it for a plain node's one-row batch with no
+  // effect, the most common commit, before it calls withPaths at all.
+  mayHold(key: RowKey): boolean {
+    const b = keyBit(key) & this.mask
+    return (this.bits[b >>> 5] & (1 << (b & 31))) !== 0
+  }
+
   // The readers batch b tells, and the delta each is given, into told and
   // deltas (stamp order); their count. Made once for a batch: a numbered
   // node's in the runtime's early pass, before any attach or effect, and
-  // then read again at its turn.
+  // then read again at its turn (for: a plain node's is made at its turn
+  // only, so it keeps no note of the batch).
   collect(b: CommitBatch<T>, seq: number): number {
     if (this.for === b) return this.told.length
     const told = this.told
@@ -314,7 +323,7 @@ export class PathIndex<T> {
       this.lookups += looks
     } else hits = this.numbered(rows, seq, origin)
     if (hits > 1) this.inStampOrder()
-    this.for = b
+    if (this.byText !== null) this.for = b
     return told.length
   }
 
@@ -417,7 +426,7 @@ export class PathIndex<T> {
       this.told.length = 0
       this.deltas.length = 0
     }
-    this.for = null
+    if (this.for !== null) this.for = null
   }
 }
 
