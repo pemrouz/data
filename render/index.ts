@@ -83,7 +83,7 @@
 import type {
   CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey,
 } from '../contract/delta.ts'
-import { DataNode, SourceNode, backedOf, reheight, reup } from '../kernel/node.ts'
+import { DataNode, SourceNode, backedOf, lensAt, reheight, reup } from '../kernel/node.ts'
 import type { SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
@@ -174,8 +174,8 @@ export function component(
   fn: (props: any) => unknown,
   props?: Record<string, unknown> | null,
 ): ComponentNode {
-  if (typeof fn !== 'function')
-    throw new Error('data/render: component(fn, props?) expects a function — got ' + typeof fn)
+  if (lensAt(fn) !== null || typeof fn !== 'function')
+    throw new Error('data/render: component(fn, props?) expects a function — got ' + (lensAt(fn) !== null ? 'a lens' : typeof fn))
   return { kind: 'component', fn, props: props ?? {} }
 }
 
@@ -186,7 +186,7 @@ export function boundary(
   child: unknown,
   fallback: (err: unknown, reset: () => void) => unknown,
 ): BoundaryNode {
-  if (typeof fallback !== 'function')
+  if (lensAt(fallback) !== null || typeof fallback !== 'function')
     throw new Error(
       'data/render: boundary(child, fallback) expects a fallback FUNCTION (err, reset) => vnode',
     )
@@ -195,8 +195,14 @@ export function boundary(
 
 // ── view unwrapping ──────────────────────────────────────────────────────────
 
+// A lens (api/lens.ts, data 5's D2) is a function: each check below asks
+// lensAt() first, before anything takes a function for the user's (a
+// listener, a raf() commit). Its node is its root's, as a child handle's
+// is: a binding subscribes the owning node and reads at the lens's path.
 function nodeOf(view: any): DataNode<any> {
   if (view instanceof DataNode) return view
+  const lens = lensAt(view)
+  if (lens !== null) return lens.node
   const n = view?.[NODE]
   if (n instanceof DataNode) return n
   throw new Error('data/render: expected a view — a DataNode or a $ handle')
@@ -212,6 +218,9 @@ function readerOf(view: any): () => unknown {
       'data/render: text() over a raw collection node — pass a scalar view (sum/avg/…/to) or a handle',
     )
   }
+  // a lens reads as its get() does (the handle's [value] at the same path)
+  const lens = lensAt(view)
+  if (lens !== null) return () => lens.read()
   if (view != null && view[NODE] instanceof DataNode) return () => view[VALUE]
   throw new Error('data/render: text() expects a scalar view or a $ handle')
 }
@@ -230,6 +239,7 @@ function isBindProp(x: unknown): x is BindProp {
 
 function isView(x: unknown): boolean {
   if (x instanceof DataNode) return true
+  if (lensAt(x) !== null) return true
   return x !== null && typeof x === 'object' && (x as any)[NODE] instanceof DataNode
 }
 
@@ -344,14 +354,16 @@ function materialize(v: VNode, ctx: Ctx): Mounted {
       if (v.props !== null) {
         for (const k of Object.keys(v.props)) {
           const pv = v.props[k]
-          if (k.startsWith('on') && typeof pv === 'function') {
+          if (isView(pv)) {
+            // checked BEFORE the listener check, since a lens is a function
+            // (an on… key given a lens or a handle binds the attribute), and
+            // BEFORE isBindProp: probing .kind on a handle would route
+            // through its proxy (a scalar handle throws on child reads)
+            bindAttr(dom, k, pv, null, ctx.scope, ctx.boundary)
+          } else if (k.startsWith('on') && typeof pv === 'function') {
             const evt = k.slice(2).toLowerCase()
             dom.addEventListener(evt, pv)
             ctx.scope.onDispose(() => dom.removeEventListener(evt, pv))
-          } else if (isView(pv)) {
-            // checked BEFORE isBindProp: probing .kind on a handle would
-            // route through its proxy (a scalar handle throws on child reads)
-            bindAttr(dom, k, pv, null, ctx.scope, ctx.boundary)
           } else if (isBindProp(pv)) {
             bindAttr(dom, k, pv.view, pv.fn, ctx.scope, ctx.boundary)
           } else if (pv != null && pv !== false) {
@@ -436,7 +448,7 @@ function collectDoms(m: Mounted, out: any[]): void {
 // mismatch (kind / tag / child count changed — a rowFn whose SHAPE depends
 // on the row) reports false and the list sink REBUILDS that row in place.
 function staticProp(x: unknown): boolean {
-  return typeof x !== 'function' && !isView(x) && !isBindProp(x)
+  return !isView(x) && typeof x !== 'function' && !isBindProp(x)
 }
 
 function patchProps(
@@ -511,9 +523,22 @@ function patchRow(m: Mounted, v: VNode): boolean {
 // Records compare by shape; functions and views/handles must be REFERENCE-
 // equal (a fresh closure means fresh inputs). Handles are identity-only and
 // probed via the NODE symbol FIRST — reading .kind on a handle proxy would
-// route through its child-path dispatch.
+// route through its child-path dispatch. A lens keeps nothing, so two reads
+// of one address are two lenses (d.k !== d.k): lenses compare by their node
+// and path (sameView), checked before the function test.
+function sameView(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  const la = lensAt(a)
+  if (la === null) return false
+  const lb = lensAt(b)
+  if (lb === null || la.node !== lb.node || la.path.length !== lb.path.length) return false
+  for (let i = 0; i < la.path.length; i++) if (la.path[i] !== lb.path[i]) return false
+  return true
+}
+
 function vnodeEq(a: unknown, b: unknown): boolean {
   if (a === b) return true
+  if (lensAt(a) !== null || lensAt(b) !== null) return sameView(a, b)
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false
     for (let i = 0; i < a.length; i++) if (!vnodeEq(a[i], b[i])) return false
@@ -533,11 +558,11 @@ function vnodeEq(a: unknown, b: unknown): boolean {
       return ea.tag === eb.tag && propsEq(ea.props, eb.props) && vnodeEq(ea.children, eb.children)
     }
     case 'rtext':
-      return (a as RTextNode).view === (b as RTextNode).view && (a as RTextNode).fn === (b as RTextNode).fn
+      return sameView((a as RTextNode).view, (b as RTextNode).view) && (a as RTextNode).fn === (b as RTextNode).fn
     case 'bind':
-      return (a as BindProp).view === (b as BindProp).view && (a as BindProp).fn === (b as BindProp).fn
+      return sameView((a as BindProp).view, (b as BindProp).view) && (a as BindProp).fn === (b as BindProp).fn
     case 'list':
-      return (a as ListNode).view === (b as ListNode).view && (a as ListNode).rowFn === (b as ListNode).rowFn
+      return sameView((a as ListNode).view, (b as ListNode).view) && (a as ListNode).rowFn === (b as ListNode).rowFn
     case 'component':
       return (a as ComponentNode).fn === (b as ComponentNode).fn && propsEq((a as ComponentNode).props, (b as ComponentNode).props)
     case 'boundary':
@@ -1450,14 +1475,19 @@ export interface RafWriter<V = unknown> {
   cancel(): void
 }
 
-// target: a commit function `(v) => …` or anything with `.update(v)` (a $
-// child handle). write(v) schedules ONE commit of the LATEST value per
+// target: a commit function `(v) => …`, anything with `.update(v)` (a $
+// child handle), or a lens, which writes with set(v) (told apart first: a
+// lens is a function too). write(v) schedules ONE commit of the LATEST value per
 // animation frame; flush() commits immediately (pointerup wants the final
 // position without an extra frame's latency); cancel() drops the pending
 // value. Outside a browser the frame is setTimeout(cb, 16).
 export function raf<V>(target: ((v: V) => void) | { update(v: V): void }): RafWriter<V> {
   const commit: (v: V) => void =
-    typeof target === 'function' ? target : (v: V) => target.update(v)
+    lensAt(target) !== null
+      ? (v: V) => (target as any).set(v)
+      : typeof target === 'function'
+        ? target
+        : (v: V) => target.update(v)
   let pending = false
   let latest: V
   let handle: any = null

@@ -25,7 +25,7 @@
 
 import { el, text, bind } from './index.js'
                                                          
-import { DataNode } from '../kernel/node.js'
+import { DataNode, lensAt } from '../kernel/node.js'
 
 // The versioned handle symbol (Symbol.for — shared with api/index.ts without
 // importing it, keeping this module render-layer-only).
@@ -36,10 +36,13 @@ const NODE = Symbol.for('data.v4.node')
 // ORDER MATTERS in all of these: a $ handle is a proxy whose STRING property
 // reads route through child-path dispatch (a scalar handle THROWS on a child
 // read — the crossfilter-v3 `.kind`-probe bug), so the handle check ([NODE],
-// a safe symbol read) must come BEFORE any `.kind` probe.
+// a safe symbol read) must come BEFORE any `.kind` probe. A lens (api/lens.ts,
+// data 5's D2) is a function, told apart by data's private symbol (lensAt)
+// before any typeof test.
 
 function isViewLike(x         )          {
   if (x instanceof DataNode) return true
+  if (lensAt(x) !== null) return true
   return x !== null && typeof x === 'object' && (x       )[NODE] instanceof DataNode
 }
 
@@ -57,6 +60,7 @@ function isBindShape(x         )                {
 // VNode / BindProp / $ handle / DataNode (strings, numbers, arrays are
 // children by construction).
 function isPropsObject(x         )          {
+  if (lensAt(x) !== null) return false // a lens: a child (reactive text)
   if (x === null || typeof x !== 'object') return false
   if (Array.isArray(x)) return false
   if (x instanceof DataNode) return false

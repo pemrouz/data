@@ -18,7 +18,7 @@
 
 import { Runtime } from '../kernel/runtime.ts'
 import type { CommitInfo, GraphNodeInfo } from '../kernel/runtime.ts'
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, lensAt } from '../kernel/node.ts'
 import { materialize } from '../compat/v2-records.ts'
 import { materializeOut } from '../kernel/textkeys.ts'
 import { runtime as defaultRuntime } from '../api/index.ts'
@@ -76,6 +76,10 @@ export interface Cascade {
 
 export function resolveNode(handleOrNode: unknown): DataNode<any> {
   if (handleOrNode instanceof DataNode) return handleOrNode
+  // a lens (api/lens.ts, data 5's D2) is a function: its root's node, as a
+  // child handle gives its root's
+  const lens = lensAt(handleOrNode)
+  if (lens !== null) return lens.node
   if (handleOrNode !== null && typeof handleOrNode === 'object') {
     const n = (handleOrNode as Record<symbol, unknown>)[NODE]
     if (n instanceof DataNode) return n

@@ -18,7 +18,7 @@
 
 import { Runtime } from '../kernel/runtime.js'
                                                                      
-import { DataNode } from '../kernel/node.js'
+import { DataNode, lensAt } from '../kernel/node.js'
 import { materialize } from '../compat/v2-records.js'
 import { materializeOut } from '../kernel/textkeys.js'
 import { runtime as defaultRuntime } from '../api/index.js'
@@ -76,6 +76,10 @@ const NODE = Symbol.for('data.v4.node')
 
 export function resolveNode(handleOrNode         )                {
   if (handleOrNode instanceof DataNode) return handleOrNode
+  // a lens (api/lens.ts, data 5's D2) is a function: its root's node, as a
+  // child handle gives its root's
+  const lens = lensAt(handleOrNode)
+  if (lens !== null) return lens.node
   if (handleOrNode !== null && typeof handleOrNode === 'object') {
     const n = (handleOrNode                           )[NODE]
     if (n instanceof DataNode) return n

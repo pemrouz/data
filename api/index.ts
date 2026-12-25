@@ -20,7 +20,7 @@ import '../ops/quantile.ts'
 
 import { registry } from '../ops/registry.ts'
 import { Runtime } from '../kernel/runtime.ts'
-import { DataNode, SourceNode, attachSettled, handOut, leafAt, makeAll } from '../kernel/node.ts'
+import { DataNode, SourceNode, attachSettled, handOut, leafAt, lensAt, makeAll } from '../kernel/node.ts'
 import type { EffectEntry, SubscriptionHandle } from '../kernel/node.ts'
 import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
 import type { OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
@@ -600,16 +600,22 @@ function operatorCall(state: HandleState, prop: string, def: any): (...args: any
     // Unwrap ROOT-view handle args to their nodes (set-ops take view
     // operands). CHILD handles pass through intact — a path-addressed
     // reactive param ("cfg.t") must keep its path; reactiveArg reads
-    // the leaf through the handle's [value].
+    // the leaf through the handle's [value]. A lens (api/lens.ts, data 5's
+    // D2) is a function, told apart first: a root lens is its node, a lens
+    // at a path goes as it is (a reactive argument).
     const args = rawArgs.map((a) => {
+      const lens = lensAt(a)
+      if (lens !== null) return lens.path.length === 0 ? lens.node : a
       if (a === null || typeof a !== 'object') return a
       const st = (a as any)[HANDLE] as HandleState | undefined
       if (st !== undefined && st.path.length === 0 && (a as any)[node] instanceof DataNode)
         return (a as any)[node]
       return a
     })
-    // length(fn) routes to the histogram (v2's length(fn) contract)
-    const def2 = prop === 'length' && typeof args[0] === 'function' ? registry.get('lengthBuckets')! : def
+    // length(fn) routes to the histogram (v2's length(fn) contract); a lens
+    // at a path is a function too, and is not the user's
+    const def2 =
+      prop === 'length' && lensAt(args[0]) === null && typeof args[0] === 'function' ? registry.get('lengthBuckets')! : def
     const key = def2.dedupKey ? def2.dedupKey(...args) : null
     if (key !== null && state.dedup !== null) {
       const hit = state.dedup.get(key)
@@ -751,6 +757,10 @@ export function $<T extends object>(v: T | unknown[], opts?: SourceOpts): any {
     throw new Error(
       'data: $(handle) would copy through the live proxy — use handle.mirror() for a re-pointable slot, or $(structuredClone(handle[value])) to fork a plain snapshot',
     )
+  // a lens (api/lens.ts) is a function with no keys of its own: a source
+  // made of one would be empty, and nothing would say so
+  if (lensAt(v) !== null)
+    throw new Error('data: $(lens) would copy through the live lens — use $(structuredClone(lens.get())) to fork a plain snapshot')
   let src: SourceNode<any>
   if (opts === undefined) src = new SourceNode(defaultRuntime, v as any)
   else {
@@ -823,7 +833,11 @@ export function rowOf(target: unknown, key: RowKey): unknown {
 export function versionOf(target: IngestTarget, key: RowKey): number | undefined {
   if (target instanceof SourceNode) return target.versionOf(key) // a raw SourceNode
   const st = target !== null && typeof target === 'object' ? ((target as any)[HANDLE] as HandleState | undefined) : undefined
-  if (st === undefined) return sourceVersionOf(target, key) // a raw backed source, or refused there
+  if (st === undefined) {
+    const n = lensNode(target, 'versionOf')
+    if (n instanceof SourceNode) return n.versionOf(key)
+    return sourceVersionOf(n as IngestTarget, key) // a raw backed source, or refused there
+  }
   if (st.path.length > 0) childVersionRefused(st.path)
   const n = st.node
   if (n instanceof SourceNode) return n.versionOf(key)
@@ -844,6 +858,9 @@ function rowOfOther(n: unknown, key: RowKey, target: unknown): unknown {
     if (n.kind === 'scalar') throw new Error('data: rowOf() reads a row of a collection view — a scalar view has no rows; read it with [value]')
     return viewRow(n, typeof key === 'string' ? key : String(key))
   }
+  // a lens (api/lens.ts): its root's node, or refused at a path; told after
+  // the raw nodes, so their reads pay nothing for it
+  if (lensAt(n) !== null) return rowOfOther(lensNode(n, 'rowOf'), key, target)
   throw new Error(
     `data: rowOf() target must be a view — pass the api handle of a $() or backed() source or of any collection view, or a raw node (got ${target === null ? 'null' : Array.isArray(target) ? 'an array' : typeof target === 'object' ? 'an object that is not a handle' : typeof target})`,
   )
@@ -856,6 +873,22 @@ function rowOfOther(n: unknown, key: RowKey, target: unknown): unknown {
 // throws a bare TypeError, where get() answers.
 function plainRow(src: SourceNode<any>, k: RowKey): unknown {
   return src.get((src.ordered ? typeof k === 'number' && k >>> 0 === k : typeof k === 'string') ? k : sourceKey(src, k))
+}
+
+// rowOf's and versionOf's target when it is no handle: a root lens is its
+// node; a lens at a path is refused, as a child handle is (its node is its
+// root's, so it would answer for the root's row, whatever its path); any
+// other target goes on as it is.
+function lensNode(target: unknown, call: 'rowOf' | 'versionOf'): unknown {
+  const lens = lensAt(target)
+  if (lens === null) return target
+  if (lens.path.length === 0) return lens.node
+  const k = JSON.stringify(String(lens.path[0]))
+  throw new Error(
+    call === 'rowOf'
+      ? `data: rowOf() reads a row of a view, not of a path below it — pass the view's root lens (a lens at a path reads with get())`
+      : `data: versionOf() reads the version of a source's row, not of a path below it — pass the source's root lens and the row's key (versionOf(d, ${k}), not versionOf(d.at(${k}), key))`,
+  )
 }
 
 function childPathRefused(): never {

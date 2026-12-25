@@ -4599,6 +4599,124 @@ stays, where the frame puts the cache. By the rule's letter m1's bare
 write and m3's frame-16 best were over after the second set; whether
 that counts against B2, after the third set, is the owner's.
 
+### fero's slice 4, part 2: the lens, B5: a lens told apart where a handle is, as built
+
+B5 of the frame above. A lens is a function, so every place that takes a
+handle today now asks data's private symbol (`lensAt`, kernel/node.ts)
+before any `typeof … === 'function'` can take a lens for the user's
+function. Both forms are taken; a handle behaves as before (the rest of
+the suite), and a lens does what a handle at its address does.
+
+**What is built**, by module:
+
+- render/index.ts: `nodeOf` (a lens's node is its root's, as a child
+  handle's is); `readerOf` (a lens reads as its `get()`); `isView`;
+  `staticProp`; an element's props, where the view check now comes
+  before the `on…` listener check, so a lens given to an `on…` key binds
+  the attribute, as a handle there does; `raf(lens)`, which writes with
+  `set(v)` as `raf(handle)` writes with `update(v)`; `component()` and
+  `boundary()`, which refuse a lens as their function as they refuse a
+  handle; and `vnodeEq`, which compares lenses by node and path, since
+  two reads of one address are two lenses (a component or a boundary
+  given a lens stands through a row update, as one given a handle does).
+- render/builders.ts: `isViewLike` (a lens child is reactive text, a lens
+  class value is bound) and `isPropsObject`.
+- jsx/index.ts: `isViewLike`, `viewNodeOf`, a component's lens child
+  (reactive text, as a handle child is, not passed on as a render prop),
+  `For`'s row function and `ErrorBoundary`'s fallback (a lens is neither).
+- devtools/index.ts: `resolveNode`.
+- ops/reactive.ts: `reactiveArg` and `bindParam` already tell a lens (B2).
+- api/index.ts: a handle's operator takes a root lens as its node (a set
+  operator's operand) and a lens at a path as it is (a reactive
+  argument), and `length(lens)` is no histogram; `rowOf` and `versionOf`
+  take a root lens as the handle of its node and refuse a lens at a path
+  as they refuse a child handle; `$(lens)` is refused as `$(handle)` is.
+  `setRowOfArg`'s hook is unchanged: `bindParam` asks `lensAt` before it.
+
+Decided (the frame leaves these open):
+
+- `vnodeEq` compares two lenses by node and path, keys by `===` (the
+  frame's words); a lens and a handle are never equal there.
+- `raf(lens)` writes with `set(v)`.
+- `versionOf` is told a lens too, though the frame's list names only
+  `rowOf`: the frame's table says it refuses a lens at a path as it
+  refuses a child handle.
+- render's `component()` and `boundary()`, and jsx's `For` row function
+  and `ErrorBoundary` fallback, refuse a lens: they are the other
+  `typeof … === 'function'` checks in render and jsx, and each refuses a
+  handle at construction.
+- `rowOf` tells a lens after the raw nodes, so their reads pay nothing
+  for it. The first form asked first, on every target that is no handle:
+  a raw node's read went from 34.2 to 34.4 ns to 36.9 to 38.4 in the
+  same runs (the median of 9 rounds of 2 × 10^6 reads, 10^3 keys). Asked
+  last, three runs a tree: of a handle 68.7 to 75.8 ns on B2 and 60.8 to
+  82.2 after; of a raw node 34.6 to 40.6 and 29.2 to 39.5.
+- Left as they are: the operators' function slots (`filter`, `map`,
+  `az`/`za`'s comparator, `reduce`, `some`/`every`, `tap`) and a handle's
+  `sink(fn)` take any function, a lens too; none takes a handle today, and
+  B6 decides what a lens is there. seam's `ingest`, `lane` and `wireSink`
+  already take a function by `[node]`, so a lens resolves to its root's
+  node there, as a child handle does.
+
+**Tests** (conformance/lens-sites.test.ts, 8 tests, under the mock DOM):
+each site is given a lens and a handle at one address, over twin
+sources, and must give the same DOM after every write, the same rows and
+refusals, or the same node. On the code before B5 all eight are red.
+Each site's check, taken out alone in a copy of this tree:
+
+| check taken out | red in |
+|---|---|
+| the frame's plant: the `on…` check before the brand | the first test (a lens given to `onclick` was bound as a listener) |
+| `readerOf`'s | the first, second, builders and jsx tests |
+| `isView`'s | the first, second and builders tests |
+| `vnodeEq`'s (identity only) | the second test (a component given a lens was made again on a row update) |
+| `raf`'s | the raf test |
+| builders' `isViewLike` | the builders and jsx tests |
+| jsx's `isViewLike`; the component child; `For`'s row function; `ErrorBoundary`'s fallback | the jsx test, each alone |
+| render's `component()` and `boundary()` | the jsx test |
+| devtools' `resolveNode` | the devtools test |
+| the operators' arguments; `length`'s | the operators test, each alone |
+| `reactiveArg`'s and `bindParam`'s (B2's) | the operators test, each alone |
+| `rowOf`'s; `versionOf`'s; `$`'s | the last test, each alone |
+
+Four checks change nothing a test can see, since what follows them
+already gives the same answer: `nodeOf` and jsx's `viewNodeOf` (a lens
+answers `[node]` with its root's node, as a child handle does),
+`staticProp` (a lens is a function, never static) and `isPropsObject` (a
+lens is not an object). They are there so that the brand comes first.
+
+**m1 to m6**, base (8e86153) against the B5 tip, three rounds taking
+turns under the perf lock, then three more for the one number over 1.10,
+then six rounds taking turns on the base, B2 and B5:
+
+| number | rounds 1 to 3: base, tip (tip/base) | rounds 4 to 6 | six rounds: base, B2, B5 |
+|---|---|---|---|
+| m1 chain/bare ratio | 1.643, 1.578 (0.96) | | |
+| m1 bare, µs a write | 0.785, 0.790 (1.01) | | |
+| m1 chain, µs a write | 1.181, 1.253 (1.06) | | |
+| m2 brush, ms a step | 0.213, 0.198 (0.93) | | |
+| m2 batch, ms a commit | 0.043, 0.046 (1.07) | | |
+| m3 frame-16, best of rounds, µs a record | 0.424, 0.387 (0.91) | | |
+| m3 frame-16 with versions, best | 0.506, 0.490 (0.97) | | |
+| m3 frame-16 at 10^6 keys, best | 1.574, 1.646 (1.05) | | |
+| m4 B1 retention, batch512 / batch16 | 133.0 / 128.8, 132.9 / 128.8 (1.00) | | |
+| m4 B2 update residual | -1.09, -1.09 (both under 64) | | |
+| m4 B3, B4, B5, best | 1.133 / 0.449 / 0.530, 1.130 / 0.370 / 0.522 (1.00 / 0.82 / 0.98) | | |
+| m5 D1, ms | 158.3, 156.7 (0.99) | 180.8, 172.0 (0.95) | 157.2, 156.6, 157.7 |
+| m5 D2 | 98.4, 101.2 (1.03) | 107.1, 105.3 (0.98) | 93.8, 91.7, 94.4 |
+| m5 D3 | 154.0, 160.8 (1.04) | 173.7, 171.6 (0.99) | 151.1, 141.8, 144.9 |
+| m5 D4 | 33.5, 44.6 (1.33) | 38.1, 42.4 (1.12) | 35.6, 32.9, 34.5 (0.97) |
+| m5 copies | exact in every run | | |
+| m6 K = 10,000 over K = 0 | 1.311, 1.084 (0.83) | | |
+
+Every gate passed in every run but m6's bar on the base tree, twice
+(1.524 and 1.311 against 1.3; the tip read 1.084, 1.114 and 0.790). m5's D4 was over after two sets (1.33, 1.12); the base's
+own runs there read 31.8 to 49.5 ms. D4 times an owner's dispose, a
+path B5 does not touch (its build calls the handle's operators, where
+B5 asks `lensAt` of each argument, but the build is not timed), and
+six rounds taking turns read it 35.6 on the base, 32.9 on B2 and 34.5
+on B5. So no number is over at the end.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -4714,7 +4832,12 @@ which fero copies or keeps out until its shape rule.
   fero's slice 4. D2 makes each step a callable made on use, with `at()`
   and `get()`, no child handle kept for the parent's life, and the read
   verbs `connect`, `changes` and `past`. It is breaking; its lens steps
-  connect through D1's `connectKey`.
+  connect through D1's `connectKey`. Its frame is written ("the lens,
+  decided before the code", above), and of its plan B1, B2 and B5 are
+  built (2026-12-25: the readings, the lens beside the handle, and a
+  lens told apart where a handle is). B3, B4, B6 and B7 wait on the
+  owner's answers to the frame's L1 to L11; so do m7's two lines that
+  miss at 10^5 rows (the B2 section).
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -5362,3 +5485,15 @@ million rows read at fero's batch line or over it.
   native addon built, and was not run). The site's honesty audit was
   not run (no Playwright here); `site/lib` and `site/gen` were made
   again.
+- 2026-12-25 — A LENS TOLD APART WHERE A HANDLE IS (D2's B5; see "the
+  lens, B5" above): render, the builders, jsx, devtools and the api ask
+  `lensAt` before any `typeof … === 'function'`, so a lens is taken
+  wherever a handle is and does what a handle at its address does; a
+  handle behaves as before. No clause changed (`SCHEDULE_VERSION` 6), no
+  public verb. conformance/lens-sites.test.ts is red on the code before,
+  and with the frame's plant (the `on…` check before the brand). m1 to
+  m6 base against tip: no number over at the end. Suite 813/813, the
+  four type programs clean, the build and its smoke ok. fero's client
+  and derive suites, `data` linked to this tree's build, 634/634. The
+  site's honesty audit was not run (no Playwright here); `site/lib` and
+  `site/gen` were made again.

@@ -37,7 +37,7 @@
 import { el, list, component, boundary } from '../render/index.ts'
 import type { VNode, ListNode } from '../render/index.ts'
 import { normChildren } from '../render/builders.ts'
-import { DataNode } from '../kernel/node.ts'
+import { DataNode, lensAt } from '../kernel/node.ts'
 import type { RowKey } from '../contract/delta.ts'
 
 // The versioned handle symbol (Symbol.for — shared with api/index.ts without
@@ -49,23 +49,29 @@ const NODE = Symbol.for('data.v4.node')
 // reactive-text sources, null) — the mount normalizes it via normChildren.
 export type Component = (props: any) => unknown
 
+// A lens (api/lens.ts, data 5's D2) is a function: each check asks lensAt()
+// first, before a typeof test takes it for a render prop or a row function.
 function isViewLike(x: unknown): boolean {
   if (x instanceof DataNode) return true
+  if (lensAt(x) !== null) return true
   return x !== null && typeof x === 'object' && (x as any)[NODE] instanceof DataNode
 }
 
 function viewNodeOf(x: unknown): DataNode<any> {
-  return x instanceof DataNode ? x : ((x as any)[NODE] as DataNode<any>)
+  if (x instanceof DataNode) return x
+  const lens = lensAt(x)
+  return lens !== null ? lens.node : ((x as any)[NODE] as DataNode<any>)
 }
 
 // Component-children normalization: normChildren's vocabulary, EXCEPT a
 // FUNCTION child passes through raw (the render-prop protocol — For's row
 // fn). String tags use normChildren directly, so a function child of an
-// ELEMENT still throws.
+// ELEMENT still throws. A lens child is reactive text, as a handle child is:
+// told apart before the function test.
 function normComponentChildren(children: unknown[]): unknown[] {
   const out: unknown[] = []
   const push = (c: unknown): void => {
-    if (typeof c === 'function') {
+    if (lensAt(c) === null && typeof c === 'function') {
       out.push(c)
       return
     }
@@ -130,7 +136,7 @@ export function ErrorBoundary(props: {
   children?: unknown
 }): VNode {
   const fb = props?.fallback
-  if (typeof fb !== 'function')
+  if (lensAt(fb) !== null || typeof fb !== 'function')
     throw new Error(
       'data/jsx: <ErrorBoundary> requires fallback={(err, reset) => vnode} — the child to show when the subtree errors',
     )
@@ -148,7 +154,7 @@ export function For(props: { each?: unknown; children?: unknown }): ListNode {
     throw new Error('data/jsx: <For each={…}> expects a COLLECTION view, got a scalar')
   const c = props?.children
   const kids = Array.isArray(c) ? c : c == null ? [] : [c]
-  if (kids.length !== 1 || typeof kids[0] !== 'function')
+  if (kids.length !== 1 || lensAt(kids[0]) !== null || typeof kids[0] !== 'function')
     throw new Error(
       'data/jsx: <For each={view}> takes exactly ONE child — the row function (row, key) => vnode. ' +
         'Iteration is ONLY For/list(); a bare view child is reactive text, and the v2 [vp, fn] shorthand is gone.',
