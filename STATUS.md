@@ -3120,6 +3120,180 @@ one-notice-a-row runs get their own bit 5 floor, about half of what they
 give, as every floor here is; C7's floors are about half of what its
 fixed seeds give. Tests: 778, up 5 *(counted)*.
 
+### fero's slice 4, part 2: decided before the code
+
+Part 2 (fero's spec/SURFACE.md 2.15 and its step AD) is the lens, path
+subscriptions found by key, two-level sources, views owned by their
+handle and the schedule version's merge. Its first piece is D1, path
+subscriptions found through an index by key (`data-paths.1`: "A change
+reaches only the path subscriptions on the keys it touches, found
+through an index by key, so the cost of a write does not grow with the
+number of path readers"). Each later piece is framed here before its
+code. Each choice below could change what a test shows, so it is written
+before the code.
+
+1. **Which subscribers move onto the index.** The path subscriptions:
+   `connectPath`'s three forms on a child of a source, plain or backed,
+   at any depth below the row (`get(k)….connect([], opts)`,
+   `connect(anchor, fn, opts)`, `connect(obj, prop)`). Their records,
+   compat's v2 profile relative to the subtree (W14), stay exactly as
+   today. Today each is its own effect on the source and walks every
+   row of every commit's batch for its key. The others found, and why
+   each stays:
+   - `tap(fn)` with a parameter is told every row of its view, as
+     records; it has no per-key form (an operator on a child path
+     throws).
+   - compat's `connectRecords` and `V2RecordSink` take a whole view;
+     compat's per-path records are `connectPath`'s, which move.
+   - The DOM's `text()` and `bind()` on a child handle, and a reactive
+     argument given as a child handle, walk no batch: each reads its
+     value again in every commit of the node that owns it (one read and
+     a compare each). On the index they would run only in a commit that
+     touches their row. That changes when a binding's function runs
+     (render's comment: "recompute on the view's commit"), which is a
+     promise, so it is the owner's; they stay as they are, and their
+     cost is written down.
+   - `sink`, `wireSink` and `connect` on a view take the whole view.
+2. **Where the index lives and who owns it.** A kernel piece,
+   kernel/paths.ts: `PathIndex`, held by the node it serves in
+   `DataNode.paths` (null until then). The first path reader on a node
+   makes it; the last one to go drops it (the field is null again); the
+   node's dispose drops it with its readers, as it does its effects. Any
+   node could own one; today only a source gets one, from
+   `connectPath`. Its entry is `connectKey(node, key, entry)`, with
+   `entry` `{ origin, apply(d) }`: `apply` is given the one row delta of
+   its key in a commit (delta.ts: at most one a key a batch). It returns
+   a handle, owned by the scope it is made in, as `connect` does. The api
+   calls it inside `attachSettled`, as `connectPath` connects today.
+   D2 (the lens) routes each lens step's `connect` through the same
+   entry. No public verb: the entry is not exported.
+3. **How a commit's batch is walked.** Once, at the node's place in the
+   effect phase (as today): each row delta's key is looked up in the
+   index, and each key it finds gives its readers in the order they
+   attached. A reader that is disposed, that attached in this commit
+   (its `bornSeq`), or whose origin is the batch's (clause 6) is left
+   out as the list is made; one disposed later in the phase, by a reader
+   or an effect before it, is skipped when its turn comes. So a commit
+   costs its rows (one lookup each) plus the readers of the keys it
+   touched; a node with no path reader has no index and pays one field
+   check.
+4. **The order of delivery with other subscribers stays as today.**
+   Today a path reader is an effect of its source, so in a commit the
+   source's effects and path readers are told in the order they
+   attached, after every view has settled (clause 4), at the source's
+   place in the effect phase. Kept exactly: every effect and every path
+   reader takes an attach stamp from one counter as it attaches, and the
+   effect phase of a node with an index runs its effects (in their array,
+   which is in stamp order) and the readers to tell (sorted by stamp)
+   merged by stamp. No test pins this order today (checked: no test has a
+   path subscription and another subscriber of the same source logging
+   to one list); conformance/paths.test.ts pins it now.
+5. **A backed source's keys in the index are row numbers**, the keys its
+   nodes use inside (BACKING.md section 5). A reader names a text key,
+   and meets the index so:
+   - At attach, a key with no slot yet gets one, filed under the row
+     number `numOfText` gives (one `numOf()` of the backing for each new
+     key, none for a second reader of a key). A key with no row (-1)
+     waits in a list by text.
+   - In a commit, each delta's number is looked up. A hit is checked
+     against the key cache (`textOf`, filled at the take's end for every
+     delta, so no backing call): the number still names the slot's key,
+     else the slot goes back to waiting. A miss, while some key waits,
+     reads `textOf` and looks for that key among those waiting: an add
+     that brings a key with no row yet files it under its number then.
+   - A remove takes the slot off its number, back to waiting: the key may
+     come back at another number in a later take, and the add that
+     brings it files it there.
+   This leans on B6 (within a take a key keeps its number) and on the
+   source listening while it has a reader: a path reader is a listener of
+   the whole row, as today, so what the backing is told does not change.
+   No row number leaves data: readers of a numbered node are given, for
+   each key touched, one delta made with the text key and the rows made,
+   shared by that key's readers. The rows of the touched keys are made,
+   and the list of readers to tell is made, before any attach or effect
+   of the commit runs (where `translateEarly` runs), so a fault in their
+   bytes breaks the source before any sink of its family is told
+   (section 4). A row no reader holds is not made (today the translator
+   made every row of the batch for them).
+6. **The guarantees kept.** Clause 7: an attach inside an open batch
+   waits for the commit (`attachSettled`), its first record is the
+   settled state, and its delivery starts at the next commit. Clause 4:
+   a reader that throws is isolated, its error joins the flush's
+   AggregateError, and the readers after it are told. Clause 6: a reader
+   with an origin is not told its own commits. A reader disposed in a
+   delivery (by itself, another reader or an effect) is told nothing
+   more, in that commit too; a reader added in a delivery is told from
+   the next commit. A disposed source drops its readers with its index (a
+   disposed plain source still takes writes, and tells no reader); a
+   backed source that breaks tells no reader in that commit, and refuses
+   a path subscription after (`assertUsable`). A mirror holds no path
+   reader (a view's child refuses `connect`), and a mirror's move is
+   told to the source's readers at the source's place. A record carries
+   no version, as today; a reader that reads `versionOf` in its function
+   reads it in the commit's effect phase, as today, so a remove's
+   version is still there.
+7. **No SCHEDULE clause changes, and no public verb.** Path readers are
+   told where clause 4 tells an effect, in the same order; clauses 6 and
+   7 hold as they are. `SCHEDULE_VERSION` stays 6; the shipped types do
+   not change. fero's pin does not move.
+8. **The tests, written first.** conformance/paths.test.ts, seeded: path
+   readers on many keys of plain and backed sources (the reference
+   backing, places given again), writes, batches, writes with an origin,
+   takes, removes and keys that come back at another number, readers on
+   keys with no row, readers added inside a batch, inside a take and
+   inside a delivery, readers disposed inside a delivery (themselves, one
+   told before, one told after), readers that throw, mirrors moved, a
+   source disposed, a backed source broken; and readers of the kernel
+   entry itself beside the public forms. Two worlds run the same steps:
+   one through the index, and one through a copy of the old walk, kept
+   in the test as the model (each reader its own effect on the source,
+   walking every row of the batch). After every step, each world's one
+   log of every delivery (which reader, the record, the key a kernel
+   reader is given, the version `versionOf` reads then) and of every
+   other subscriber's call, in order, and the errors each flush threw,
+   must be equal, record for record. Each plant must turn it red: (a) a
+   reader told a key it does not hold; (b) a reader missed when two
+   readers share a key; (c) the order of two readers on one key
+   swapped; (d) a reader removed during a delivery still told; (e) a row
+   number given to a reader as its key.
+9. **The cost: a sixth perf gate, `perf/m6-paths.ts`.** E-55 claim 8's
+   shape (fero's design record): 100,000 rows of E-05's small row, K
+   path subscriptions on K distinct rows
+   (`get(k).connect({}, fn, { clone: false, initial: false })`, as E-55
+   timed data), writes over every row in turn
+   (`get(k).get('n').update(v)`, as E-55 timed data), ns a write, at K
+   = 0, 10, 100, 1,000, 10,000 and 100,000, each K on a source and a
+   runtime of its own. The readers sit on evenly spaced rows, so any run
+   of writes meets a reader K/N of the time (E-55's 50,000 writes from
+   the first row met one 2K/N of the time at K = 10,000). Each sample
+   has a full GC before it; within a run the Ks take turns; a sample's
+   writes are fixed once per K, at about 100 ms of writes (at least
+   1,000, at most 100,000, a whole number of reader spacings). **The
+   bar, E-55's, fixed now: K = 10,000 over K = 0 at most 1.3**, judged by
+   E-55's one verdict rule, the median of every run's ratio against the
+   bar with the lowest and the highest run given, over 9 runs in one
+   process (a run is one sample of each K). Gated too, by count: each
+   write to a row with a reader tells that reader once, and no write
+   tells another. The other Ks are recorded, not judged. If the bar is
+   missed after real speed work, it is not moved: the readings are
+   written down, and a looser bar is the owner's.
+10. **m3 at a million keys.** m3 gains a fifth lane: frame-16 over a
+    source of 10^6 rows, the same 60/20/20 mix with its updates spread
+    over all 10^6 keys (a stride), its rows checked against a model kept
+    outside the timed part. Its gate is its best round against a
+    ceiling of 2 times the worst of three best rounds of the old code
+    (m5's form), set before the new code exists.
+11. **Readings.** Base (data-5's tip, the old walk) and tip, measured
+    the same way on the same box, under its perf lock: m6 with the old
+    code's numbers (fewer writes a sample where a write costs
+    milliseconds; E-55 read about 120 times at K = 10,000), m3's new
+    lane, and the other gates. The plain paths must not slow: m1 to m5
+    within their noise, base against tip.
+12. **What D1 is judged by**, written before the runs: `npm test` (the new
+    tests among them), `npm run typecheck`, `npm run perf` (six gates, no
+    ceiling moved, m6's bar), `npm run build` and `npm run pack:check`,
+    and fero's TypeScript suites against this build.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
