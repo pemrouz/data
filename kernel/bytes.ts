@@ -24,12 +24,16 @@
 // an array literal its items) and is then overcounted; a text V8 keeps as a
 // chain of pieces (`s += c` past 12 characters) is bigger than counted.
 //
-// The rows are not all walked: past SAMPLE live rows, SAMPLE are drawn, one
-// in each of SAMPLE equal runs of the slots by a fixed-seed xorshift32, so
+// The rows are not all walked: past WHOLE live rows, DRAWS are drawn, one
+// in each of DRAWS equal runs of the slots by a fixed-seed xorshift32, so
 // every part of the store is drawn from and two calls on the same rows read
 // the same rows; a draw on a removed row's slot is skipped. What a sample of
-// a fixed size cannot see: rows in a run of slots no draw meets (the same
-// slots at every call). A call walks PARTS parts at most (a value walked or
+// a fixed size cannot see: rows in a run of slots no draw meets (the widest
+// about 0.76 % of the slots, 759 at 100,000, the same slots at every call);
+// a number V8 boxes in a field of too few rows to be drawn, which boxes the
+// field's integers in every row of its hidden class (numberField); and
+// hidden classes the whole process shares, a field boxed by other rows of
+// the same shape. A call walks PARTS parts at most (a value walked or
 // a key listed), each row read an equal share: a long array is walked in
 // part and scaled, the rows past the parts are not walked, and the rows are
 // walked in an order that spreads every prefix over the store (walk()).
@@ -41,7 +45,8 @@
 import type { RowKey } from '../contract/delta.ts'
 import type { SourceNode } from './node.ts'
 
-export const SAMPLE = 1024 // rows walked at most
+export const WHOLE = 1024 // a store of this many live rows or fewer is walked whole
+export const DRAWS = 256 // past them, the rows drawn
 export const PARTS = 131_072 // parts a call walks at most (2^17): values walked and keys listed
 const DEEP = 64 // parts deeper than this are not counted (sameContent stops there too)
 export const SEED = 0x2545f491 // the draws' generator, the same at every call
@@ -61,14 +66,14 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
     // array-born, its array the slots: key i is slot i, no key kept
     const slots = st.slots
     const len = slots.length
-    if (len <= SAMPLE) for (let s = 0; s < len; s++) ROWS[read++] = slots[s]
+    if (len <= WHOLE) for (let s = 0; s < len; s++) ROWS[read++] = slots[s]
     else {
       let x = SEED
-      for (let j = 0; j < SAMPLE; j++) {
+      for (let j = 0; j < DRAWS; j++) {
         x ^= x << 13
         x ^= x >>> 17
         x ^= x << 5
-        ROWS[read++] = slots[Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)]
+        ROWS[read++] = slots[Math.floor(((j + (x >>> 0) / 4294967296) * len) / DRAWS)]
       }
     }
     tables = arrayBytes(len)
@@ -77,18 +82,18 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
     const obj = st.obj
     const okeys = st.okeysOf()
     const len = okeys.length
-    if (len <= SAMPLE)
+    if (len <= WHOLE)
       for (let i = 0; i < len; i++) {
         ROWS[read++] = obj[okeys[i]]
         keys += textBytes(okeys[i])
       }
     else {
       let x = SEED
-      for (let j = 0; j < SAMPLE; j++) {
+      for (let j = 0; j < DRAWS; j++) {
         x ^= x << 13
         x ^= x >>> 17
         x ^= x << 5
-        const k = okeys[Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)]
+        const k = okeys[Math.floor(((j + (x >>> 0) / 4294967296) * len) / DRAWS)]
         ROWS[read++] = obj[k]
         keys += textBytes(k)
       }
@@ -101,18 +106,18 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
     const slotKey = st.slotKey
     const keySlot = st.keySlot
     const len = slots.length
-    if (live <= SAMPLE)
+    if (live <= WHOLE)
       keySlot.forEach((s, k) => {
         ROWS[read++] = slots[s]
         keys += keyBytes(k)
       })
     else {
       let x = SEED
-      for (let j = 0; j < SAMPLE; j++) {
+      for (let j = 0; j < DRAWS; j++) {
         x ^= x << 13
         x ^= x >>> 17
         x ^= x << 5
-        const s = Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)
+        const s = Math.floor(((j + (x >>> 0) / 4294967296) * len) / DRAWS)
         const row = slots[s]
         // A draw on a removed row's slot is skipped: the mean is over the
         // live draws (passing it to the next live slot gave the first row
@@ -126,12 +131,12 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
       }
       // No draw live (the store compacts once half its slots are removed,
       // so only removes that fall on the draws themselves do this): the
-      // first live rows of the key Map, as many as the sample.
+      // first live rows of the key Map, as many as the draws.
       if (read === 0)
         for (const [k, s] of keySlot) {
           ROWS[read++] = slots[s]
           keys += keyBytes(k)
-          if (read === SAMPLE) break
+          if (read === DRAWS) break
         }
     }
     held = len // every slot keeps its key until the slots are compacted

@@ -1,8 +1,8 @@
 // The bytes bench (data 5, fero's data-store.9; STATUS.md, "fero's slice 4,
-// part 2: a store's bytes a row", item 6). Two readings, each with its line,
-// fixed in the frame before any run. Not one of `npm run perf`'s gates: run
-// it under the box's perf lock, and record its numbers in STATUS.md with the
-// box and the commit.
+// part 2: a store's bytes a row", item 6, and the review's fixes, item 8).
+// Two readings, each with its lines, fixed in the frames before any run.
+// Not one of `npm run perf`'s gates: run it under the box's perf lock, and
+// record its numbers in STATUS.md with the box and the commit.
 //
 // 1. The cost line (`npm run bench:bytes`): the time of one bytesPerRow()
 //    call at 10^3, 10^5 and 10^6 rows, for each of the six shapes of
@@ -10,11 +10,14 @@
 //    version a record. Each size and shape in a fresh Node process (the
 //    10^6 sources of the larger shapes hold over a gigabyte). Five calls
 //    first, then 21 timed one at a time; the first call's time is given
-//    too (its draws miss the cache). The line, on the small row: the
-//    median at most 2 ms at each size, and at 10^6 at most 10 times its
-//    time at 10^3. A call reads at most 1,024 rows, so past them it should
-//    not grow with the rows; a walk of every row would be about 1,000
-//    times at 10^6.
+//    too (its draws miss the cache; no line). The line, on the small row:
+//    the median at most 2 ms at each size, and at 10^6 at most 10 times
+//    its time at 10^3. A store of 1,024 rows or fewer is walked whole, and
+//    past them a call draws 256, so past them it should not grow with the
+//    rows; a walk of every row would be about 1,000 times at 10^6. The
+//    count line, on every shape, from the call's own counts (kernel/
+//    bytes.ts's `last`): rows walked at most 1,024 at 10^3 and at most 256
+//    at 10^5 and 10^6, and parts at most PARTS.
 //
 // 2. The write line (`npm run bench:bytes -- --base <dir>`, where <dir> is
 //    a checkout of the commit before this step, 8e86153): the writes the
@@ -25,7 +28,9 @@
 //    A full collection before each run; the source of each run is new. The
 //    line: the median of tip over base at most 1.05, for the inserts and
 //    for the removes. An update of a row already there runs none of the
-//    new code, so it is not read.
+//    new code, so it is not read. Beside them, recorded with no line:
+//    100,000 removes of one field a row (the review's fix of a field
+//    remove, kernel/node.ts's pathDelete), the same way.
 //
 // Each line is printed as met or not; the bench exits 1 when one is not, so
 // a reading cannot be recorded as met by mistake.
@@ -43,6 +48,7 @@ const RUNS = 21
 const PAIRS = 21
 const COST_MS = 2
 const COST_GROWTH = 10
+const COUNT_ROWS = (n: number): number => (n <= 1024 ? 1024 : 256)
 const WRITE_RATIO = 1.05
 
 const gc = (globalThis as { gc?: () => void }).gc
@@ -63,6 +69,7 @@ const at = (flag: string): string | undefined => {
 
 async function costChild(n: number, shapeName: string): Promise<void> {
   const { bytesPerRow } = await import('../api/index.ts')
+  const { last } = await import('../kernel/bytes.ts')
   const { SHAPES, laneSource } = await import('../conformance/bytes-kit.ts')
   const shape = SHAPES.find(([name]) => name === shapeName)
   if (shape === undefined) throw new Error(`bytes.bench: no shape ${shapeName}`)
@@ -71,6 +78,8 @@ async function costChild(n: number, shapeName: string): Promise<void> {
   let t = performance.now()
   const report = bytesPerRow(d)
   const first = performance.now() - t
+  const rows = last.rows
+  const parts = last.parts
   for (let i = 1; i < WARM; i++) if (bytesPerRow(d) !== report) throw new Error('bytes.bench: two calls on the same rows differ')
   const times: number[] = []
   for (let i = 0; i < RUNS; i++) {
@@ -79,24 +88,27 @@ async function costChild(n: number, shapeName: string): Promise<void> {
     times.push(performance.now() - t)
     if (r !== report) throw new Error('bytes.bench: two calls on the same rows differ')
   }
-  process.stdout.write(JSON.stringify({ n, shape: shapeName, report, first, median: median(times), min: Math.min(...times), max: Math.max(...times) }) + '\n')
+  process.stdout.write(JSON.stringify({ n, shape: shapeName, report, rows, parts, first, median: median(times), min: Math.min(...times), max: Math.max(...times) }) + '\n')
 }
 
 interface Cost {
   n: number
   shape: string
   report: number
+  rows: number
+  parts: number
   first: number
   median: number
   min: number
   max: number
 }
 
-function costParent(): boolean {
+async function costParent(): Promise<boolean> {
+  const { PARTS } = await import('../kernel/bytes.ts')
   const shapes = ['small flat rows', 'long texts', 'nested rows', 'bytes', 'mixed sizes', 'small first']
   const got: Cost[] = []
   console.log(`bytes.bench: one bytesPerRow() call, ${WARM} calls then the median of ${RUNS} (ms)`)
-  console.log('  shape             rows        B a row   first     median    min       max')
+  console.log('  shape             rows        B a row   walked   parts    first     median    min       max')
   for (const shape of shapes)
     for (const n of SIZES) {
       const out = spawnSync(
@@ -108,7 +120,7 @@ function costParent(): boolean {
       const c = JSON.parse(out.stdout.trim().split('\n').pop() as string) as Cost
       got.push(c)
       console.log(
-        `  ${shape.padEnd(17)} ${String(n).padStart(9)}   ${String(c.report).padStart(7)}   ${c.first.toFixed(3).padStart(7)}   ${c.median.toFixed(3).padStart(7)}   ${c.min.toFixed(3).padStart(7)}   ${c.max.toFixed(3).padStart(7)}`,
+        `  ${shape.padEnd(17)} ${String(n).padStart(9)}   ${String(c.report).padStart(7)}   ${String(c.rows).padStart(6)}   ${String(c.parts).padStart(6)}   ${c.first.toFixed(3).padStart(7)}   ${c.median.toFixed(3).padStart(7)}   ${c.min.toFixed(3).padStart(7)}   ${c.max.toFixed(3).padStart(7)}`,
       )
     }
   const small = SIZES.map((n) => got.find((c) => c.shape === 'small flat rows' && c.n === n) as Cost)
@@ -119,7 +131,13 @@ function costParent(): boolean {
     `bytes.bench: the cost line (small rows: median ≤ ${COST_MS} ms at each size, 10^6 ≤ ${COST_GROWTH}× 10^3): ` +
       `${small.map((c) => c.median.toFixed(3)).join(', ')} ms, 10^6 / 10^3 = ${growth.toFixed(2)}: ${met ? 'met' : 'NOT MET'}`,
   )
-  return met
+  const over = got.filter((c) => c.rows > COUNT_ROWS(c.n) || c.parts > PARTS)
+  const most = Math.max(...got.map((c) => c.parts))
+  console.log(
+    `bytes.bench: the count line (every shape: rows walked ≤ 1,024 at 10^3 and ≤ 256 past it, parts ≤ ${PARTS}): ` +
+      `the most parts ${most}${over.length === 0 ? '' : `; over: ${over.map((c) => `${c.shape} at ${c.n} (${c.rows} rows, ${c.parts} parts)`).join(', ')}`}: ${over.length === 0 ? 'met' : 'NOT MET'}`,
+  )
+  return met && over.length === 0
 }
 
 // ── 2. writes, base against tip ──────────────────────────────────────────────
@@ -180,6 +198,22 @@ async function writeLine(base: string): Promise<boolean> {
     }
     return out
   }
+  const fieldRemoves = (api: Api): (() => void)[] => {
+    const { calls, d } = inserts(api)
+    for (const c of calls) c()
+    const l = api.lane(d)
+    const out: (() => void)[] = []
+    for (let s = 0; s < N; s += 1000) {
+      const recs = []
+      const vers = []
+      for (let i = s; i < s + 1000; i++) {
+        recs.push({ type: api.HOT.remove, key: [keys[order[i]], 'name'] })
+        vers.push(N + i + 1)
+      }
+      out.push(() => void l(recs, vers))
+    }
+    return out
+  }
   const time = (calls: (() => void)[]): number => {
     gc!()
     const t = performance.now()
@@ -188,9 +222,10 @@ async function writeLine(base: string): Promise<boolean> {
   }
   let met = true
   console.log(`bytes.bench: writes through lane(), base ${base} against this tree, ${PAIRS} pairs taking turns (ms)`)
-  for (const [what, make] of [
-    ['100,000 inserts of new keys', (api: Api) => inserts(api).calls],
-    ['100,000 removes', removes],
+  for (const [what, make, line] of [
+    ['100,000 inserts of new keys', (api: Api) => inserts(api).calls, true],
+    ['100,000 removes', removes, true],
+    ['100,000 removes of one field a row', fieldRemoves, false],
   ] as const) {
     // two runs of each first, not counted
     for (let i = 0; i < 2; i++) {
@@ -216,11 +251,12 @@ async function writeLine(base: string): Promise<boolean> {
     }
     const r = median(ratio)
     const ok = r <= WRITE_RATIO
-    met &&= ok
+    if (line) met &&= ok
     const s = [...ratio].sort((p, q) => p - q)
     console.log(
       `  ${what}: base median ${median(b).toFixed(2)}, tip median ${median(t).toFixed(2)}, ` +
-        `tip / base median ${r.toFixed(3)} (pairs ${s[0].toFixed(3)} to ${s[s.length - 1].toFixed(3)}), line ≤ ${WRITE_RATIO}: ${ok ? 'met' : 'NOT MET'}`,
+        `tip / base median ${r.toFixed(3)} (pairs ${s[0].toFixed(3)} to ${s[s.length - 1].toFixed(3)}), ` +
+        (line ? `line ≤ ${WRITE_RATIO}: ${ok ? 'met' : 'NOT MET'}` : 'recorded, no line'),
     )
   }
   return met
@@ -231,6 +267,6 @@ async function writeLine(base: string): Promise<boolean> {
 if (argv[0] === '--cost') await costChild(Number(argv[1]), argv[2])
 else {
   const base = at('--base')
-  const met = base === undefined ? costParent() : await writeLine(base)
+  const met = base === undefined ? await costParent() : await writeLine(base)
   if (!met) process.exitCode = 1
 }

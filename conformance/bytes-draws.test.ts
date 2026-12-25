@@ -13,7 +13,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert'
 import { lane, HOT, node } from '../api/index.ts'
-import { SAMPLE, SEED } from '../kernel/bytes.ts'
+import { WHOLE, DRAWS, SEED } from '../kernel/bytes.ts'
 import { key, laneSource, mixed, small } from './bytes-kit.ts'
 import { measure, judge } from './bytes-heap.ts'
 
@@ -44,24 +44,24 @@ test('bytesPerRow: the oldest 49,000 of 100,000 mixed rows removed, twelve seeds
 // compact). The call reads the first live rows of the key Map instead.
 test('bytesPerRow: when every draw falls on a removed slot, the first live rows are read, within 25 %', async (t) => {
   const j = judge(t)
-  const N = 3 * SAMPLE
+  const N = 100 * WHOLE // past WHOLE, so the rows are drawn; 10^5 rows or so, so the heap reads steady
   j.within(
-    `${N} small rows, the ${SAMPLE} the draws fall on removed`,
+    `${N} small rows, the ${DRAWS} the draws fall on removed`,
     await measure(() => {
       const d = laneSource(N, small, 610)
       const len = (d[node] as any).store.slots.length
       let x = SEED
       const recs: { type: number; key: string[] }[] = []
-      for (let i = 0; i < SAMPLE; i++) {
+      for (let i = 0; i < DRAWS; i++) {
         x ^= x << 13
         x ^= x >>> 17
         x ^= x << 5
-        recs.push({ type: HOT.remove, key: [key(Math.floor(((i + (x >>> 0) / 4294967296) * len) / SAMPLE))] })
+        recs.push({ type: HOT.remove, key: [key(Math.floor(((i + (x >>> 0) / 4294967296) * len) / DRAWS))] })
       }
       lane(d)(recs)
       const st = (d[node] as any).store
-      assert.equal(st.holes, SAMPLE, 'not compacted')
-      assert.equal(st.size, N - SAMPLE)
+      assert.equal(st.holes, DRAWS, 'not compacted')
+      assert.equal(st.size, N - DRAWS)
       return d
     }),
   )
