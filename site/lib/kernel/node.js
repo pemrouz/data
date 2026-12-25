@@ -1301,18 +1301,34 @@ export function pathDelete   (row   , path      )           {
   // drop applies to writes), and emitting the delete would be a phantom
   // update under clause 8 (leaf unchanged: undefined → undefined).
   if (probe[last] === undefined) return null
+  if (path.length === 1) return copyWithout(row, last)     
   const root = shallowCopy(row)
   let src      = row
   let dst      = root
   for (let i = 0; i < path.length - 1; i++) {
     const p = path[i]
-    const next = shallowCopy(src[p])
+    const next = i === path.length - 2 ? copyWithout(src[p], last) : shallowCopy(src[p])
     setOwn(dst, p, next) // a field named __proto__ is a field
     src = src[p]
     dst = next
   }
-  delete dst[last]
   return root
+}
+
+// { ...o } without o's own field k, made without `delete`: deleting a field
+// that is not the last one added turns V8's object into a dictionary for
+// its life, which holds a small row in about twice the bytes and reads its
+// fields several times slower (data-store.9's review: a row of seven fields
+// with one removed held 817 B against 442). So the copy is made from o's
+// other fields, in their order, symbols last, as a spread copies them.
+function copyWithout(o     , k                 )      {
+  const c      = {}
+  const name = String(k)
+  const ks = Object.keys(o)
+  for (let i = 0; i < ks.length; i++) if (ks[i] !== name) setOwn(c, ks[i], o[ks[i]])
+  const ss = Object.getOwnPropertySymbols(o)
+  for (let i = 0; i < ss.length; i++) if (Object.prototype.propertyIsEnumerable.call(o, ss[i])) c[ss[i]] = o[ss[i]]
+  return c
 }
 
 // Copy-on-write along the written path. Returns the new root; prev is the
