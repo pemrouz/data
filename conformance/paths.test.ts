@@ -1,0 +1,632 @@
+// conformance/paths.test.ts — path subscriptions found by key (data 5,
+// fero's data-paths.1, D1; STATUS.md, "fero's slice 4, part 2: decided
+// before the code").
+//
+// A path subscription (connect on a child of a source, at any depth below
+// the row) must tell exactly what it told when each one was its own effect
+// on the source and walked every row of every batch for its key: the same
+// records, in the same order among the source's other subscribers, at the
+// same moment of the commit. Two worlds run the same seeded steps: the
+// world under test makes its path readers through the public connect (and,
+// from D1, the kernel's own entry), the model world through a copy of the
+// old walk, kept below as `oldConnectPath`. Each world writes one log of
+// every delivery and every other subscriber's call, in order, and of every
+// error a step threw; after every step the two logs must be equal, entry
+// for entry.
+//
+// The steps: writes, batches, writes with an origin, the lane with
+// versions, takes of a backed source over the reference backing (places
+// given again, so a key comes back at another number), removes, readers on
+// keys with no row, readers added inside a batch, inside a take and inside
+// a delivery, readers disposed inside a delivery (themselves, one told
+// before, one told after), readers that throw, mirrors moved, a source
+// disposed, a backed source broken.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { $, backed, node, value, lane, HOT, Runtime } from '../api/index.ts'
+import { attachSettled, leafAt } from '../kernel/node.ts'
+import type { SubscriptionHandle } from '../kernel/node.ts'
+import { outward } from '../kernel/textkeys.ts'
+import type { ChangeRecordV2 } from '../contract/index.ts'
+import type { Path, RowKey } from '../contract/delta.ts'
+import { RefBacking } from './backing-ref.ts'
+import type { RowBacking, Teller } from '../seam/backing.ts'
+import { Rand, sameValue } from './value-kit.ts'
+
+// ── the old walk, kept as the model ──────────────────────────────────────────
+//
+// api/index.ts's connectPath as it was before D1 (data-5 at 089fbe0), word
+// for word but for its inputs: the source node, the path, and a read of the
+// path's value (the handle's [value], which is readAt).
+
+interface SinkOpts {
+  readonly origin?: symbol | null
+  readonly clone?: boolean
+  readonly initial?: boolean
+}
+
+function oldConnectPath(
+  src: any,
+  path: Path,
+  read: () => unknown,
+  out: (r: ChangeRecordV2) => void,
+  opts: SinkOpts,
+): SubscriptionHandle {
+  src.assertUsable() // a broken backed source throws now, not at a deferred attach
+  const key = path[0] as RowKey
+  const rest = path.slice(1)
+  const clone = opts.clone === false ? <V>(v: V) => v : <V>(v: V) => (v === undefined ? v : (structuredClone(v) as V))
+  return attachSettled(src.runtime, () => {
+    if (opts.initial !== false) out({ type: 'update', key: [], value: clone(read()) })
+    return outward(src).connect({
+      wantsOrder: false,
+      origin: opts.origin ?? null,
+      apply(batch: any) {
+        for (const d of batch.rows) {
+          if (d.key !== key) continue
+          if (d.op === 'remove') {
+            const prevLeaf = leafAt(d.prev, rest)
+            if (rest.length === 0 || prevLeaf !== undefined) out({ type: 'remove', key: [], value: clone(prevLeaf) })
+            continue
+          }
+          if (d.op === 'add') {
+            const leaf = leafAt(d.row, rest)
+            out({ type: 'update', key: [], value: clone(leaf) })
+            continue
+          }
+          const p = d.path
+          let i = 0
+          while (i < p.length && i < rest.length && String(p[i]) === String(rest[i])) i++
+          if (i === rest.length) {
+            const rel = p.slice(rest.length).map(String)
+            if (d.deleted === true) out({ type: 'remove', key: rel, value: clone(leafAt(d.prev, p)) })
+            else out({ type: 'update', key: rel, value: clone(leafAt(d.row, p)) })
+          } else if (i === p.length) {
+            const oldLeaf = leafAt(d.prev, rest)
+            const newLeaf = leafAt(d.row, rest)
+            if (Object.is(oldLeaf, newLeaf)) continue
+            if (newLeaf === undefined) out({ type: 'remove', key: [], value: clone(oldLeaf) })
+            else out({ type: 'update', key: [], value: clone(newLeaf) })
+          }
+        }
+      },
+    })
+  })
+}
+
+// The api's connect forms on a child handle, as they were: records into an
+// array, records to a function, and connect(obj, prop).
+function oldConnect(src: any, path: Path, h: any, a: unknown, b?: unknown, c?: unknown): SubscriptionHandle {
+  const read = () => h[value]
+  if (Array.isArray(a)) return oldConnectPath(src, path, read, (r) => (a as ChangeRecordV2[]).push(r), (b as SinkOpts) ?? {})
+  if (typeof b === 'function') return oldConnectPath(src, path, read, b as (r: ChangeRecordV2) => void, (c as SinkOpts) ?? {})
+  const obj = a as Record<string, unknown>
+  obj[b as string] = read()
+  return oldConnectPath(src, path, read, () => {
+    obj[b as string] = read()
+  }, { clone: false, initial: false })
+}
+
+// ── the steps, made once a seed and run in both worlds ──────────────────────
+
+type Src = 'P' | 'Q' | 'A' | 'B' // P, Q: plain, keyed; A: plain, array-born; B: backed
+type Form = 'array' | 'fn' | 'prop'
+type Act =
+  | { readonly kind: 'dispose'; readonly target: number } // a reader, by id
+  | { readonly kind: 'add'; readonly reader: ReaderDesc }
+  | { readonly kind: 'throw' }
+interface ReaderDesc {
+  readonly id: number
+  readonly src: Src
+  readonly path: readonly (string | number)[]
+  readonly form: Form
+  readonly origin: boolean
+  readonly clone: boolean
+  readonly initial: boolean
+  // what its function does on its n-th call (1-based): fn readers only
+  readonly at: number
+  readonly act: Act | null
+}
+
+type Step =
+  | { readonly k: 'writeP'; readonly src: 'P' | 'Q'; readonly ws: readonly PW[]; readonly batch: boolean; readonly origin: boolean; readonly add: ReaderDesc | null }
+  | { readonly k: 'lane'; readonly ws: readonly { key: string; field: boolean; v: number; ver: number; remove: boolean }[]; readonly origin: boolean }
+  | { readonly k: 'writeA'; readonly ws: readonly AW[] }
+  | { readonly k: 'take'; readonly ws: readonly BW[]; readonly add: ReaderDesc | null }
+  | { readonly k: 'reader'; readonly r: ReaderDesc }
+  | { readonly k: 'dispose'; readonly id: number }
+  | { readonly k: 'sink'; readonly on: 'P' | 'Pf' | 'B' | 'Bf' | 'M' | 'Pfn' }
+  | { readonly k: 'unsink' }
+  | { readonly k: 'move'; readonly to: 'P' | 'Pf' | 'Q' }
+  | { readonly k: 'disposeQ' }
+  | { readonly k: 'breakB' }
+
+type PW =
+  | { readonly op: 'set'; readonly key: string; readonly row: unknown }
+  | { readonly op: 'field'; readonly key: string; readonly path: readonly string[]; readonly v: unknown }
+  | { readonly op: 'unfield'; readonly key: string; readonly path: readonly string[] }
+  | { readonly op: 'remove'; readonly key: string }
+type AW = { readonly op: 'insert'; readonly row: unknown } | { readonly op: 'field'; readonly i: number; readonly v: number } | { readonly op: 'remove'; readonly i: number }
+type BW = PW
+
+const KEYS = ['a', 'b', 'c', 'd', 'e', 'é', 'k1', 'k10', 'nope']
+const PATHS: readonly (readonly string[])[] = [[], [], ['n'], ['deep'], ['deep', 'x'], ['deep', 'y'], ['s']]
+
+function rowOf(r: Rand): unknown {
+  const x = r.next()
+  if (x < 0.8) {
+    const row: Record<string, unknown> = { n: r.int(5), deep: { x: r.int(4), y: r.int(3) } }
+    if (r.chance(0.5)) row.s = r.pick(['p', 'q', ''])
+    return row
+  }
+  if (x < 0.9) return r.pick(['', 'text', 'é'])
+  return r.int(10)
+}
+
+function makeScript(seed: number, steps: number): Step[] {
+  const r = new Rand(seed)
+  const out: Step[] = []
+  let nextId = 1
+  const readers: { id: number; src: Src; key: string | number }[] = []
+  const bLive = new Set<string>(['a', 'd']) // the backed rows, as the reference backing will hold them
+  // the plain sources' rows as the steps leave them (near enough: a field
+  // write to a key with no row is made a whole-row write)
+  const live = { P: new Set<string>(['a', 'b', 'k1']), Q: new Set<string>(['a', 'c']) }
+  let aRows = 2 // the array-born source's minted keys so far
+  // most keys come from a few, so readers share keys and writes meet them
+  const hotKey = (): string => (r.chance(0.6) ? r.pick(['a', 'b', 'é', 'd']) : r.pick(KEYS))
+  const desc = (src?: Src): ReaderDesc => {
+    const s: Src = src ?? r.pick(['P', 'P', 'Q', 'A', 'B', 'B'] as const)
+    const id = nextId++
+    const key = s === 'A' ? r.int(aRows + 1) : hotKey()
+    const path = [key, ...r.pick(PATHS)]
+    const form: Form = r.pick(['array', 'fn', 'fn', 'prop'] as const)
+    let act: Act | null = null
+    if (form === 'fn' && r.chance(0.35)) {
+      const x = r.next()
+      if (x < 0.5 && readers.length > 0) {
+        // most often one on the same key, told before or after this one
+        const same = readers.filter((o) => o.src === s && o.key === key)
+        const t = same.length > 0 && r.chance(0.7) ? r.pick(same) : r.pick(readers)
+        act = { kind: 'dispose', target: r.chance(0.15) ? id : t.id }
+      } else if (x < 0.8) act = { kind: 'throw' }
+      else act = { kind: 'add', reader: desc(s) }
+    }
+    readers.push({ id, src: s, key })
+    return { id, src: s, path, form, origin: r.chance(0.3), clone: r.chance(0.5), initial: r.chance(0.7), at: 1 + r.int(3), act }
+  }
+  const pw = (src: 'P' | 'Q'): PW => {
+    const key = hotKey()
+    const x = r.next()
+    if (!live[src].has(key) || x < 0.3) {
+      live[src].add(key)
+      return { op: 'set', key, row: rowOf(r) }
+    }
+    if (x < 0.65) return { op: 'field', key, path: r.pick([['n'], ['deep', 'x'], ['s'], ['deep']]), v: r.chance(0.8) ? r.int(6) : { x: r.int(3) } }
+    if (x < 0.8) return { op: 'unfield', key, path: r.pick([['deep', 'y'], ['s'], ['n']]) }
+    live[src].delete(key)
+    return { op: 'remove', key }
+  }
+  const bw = (): BW => {
+    const key = hotKey()
+    const x = r.next()
+    if (!bLive.has(key) || x < 0.3) {
+      bLive.add(key)
+      return { op: 'set', key, row: rowOf(r) }
+    }
+    if (x < 0.65) return { op: 'field', key, path: r.pick([['n'], ['deep', 'x'], ['s']]), v: r.int(6) }
+    if (x < 0.8) return { op: 'unfield', key, path: r.pick([['deep', 'y'], ['s']]) }
+    bLive.delete(key)
+    return { op: 'remove', key }
+  }
+  // readers first, so the writes meet some
+  for (let i = 0; i < 10; i++) out.push({ k: 'reader', r: desc() })
+  for (let i = 0; i < steps; i++) {
+    const x = r.next()
+    if (x < 0.22) {
+      const n = 1 + r.int(3)
+      const src = r.chance(0.8) ? 'P' : 'Q'
+      out.push({ k: 'writeP', src, ws: Array.from({ length: n }, () => pw(src)), batch: n > 1 || r.chance(0.3), origin: r.chance(0.2), add: r.chance(0.15) ? desc(r.pick(['P', 'Q'] as const)) : null })
+    } else if (x < 0.3) {
+      const n = 1 + r.int(3)
+      const ws = Array.from({ length: n }, () => {
+        const key = hotKey()
+        const remove = live.P.has(key) && r.chance(0.2)
+        const field = !remove && live.P.has(key) && r.chance(0.6)
+        if (remove) live.P.delete(key)
+        else live.P.add(key)
+        return { key, field, v: r.int(9), ver: 100 + r.int(900), remove }
+      })
+      out.push({ k: 'lane', ws, origin: r.chance(0.3) })
+    } else if (x < 0.36) {
+      const n = 1 + r.int(2)
+      const ws: AW[] = []
+      for (let j = 0; j < n; j++) {
+        const y = r.next()
+        if (y < 0.4) {
+          ws.push({ op: 'insert', row: rowOf(r) })
+          aRows++
+        } else if (y < 0.8) ws.push({ op: 'field', i: r.int(aRows), v: r.int(7) })
+        else ws.push({ op: 'remove', i: r.int(aRows) })
+      }
+      out.push({ k: 'writeA', ws })
+    } else if (x < 0.54) {
+      const n = r.int(4)
+      out.push({ k: 'take', ws: Array.from({ length: n }, bw), add: r.chance(0.12) ? desc('B') : null })
+    } else if (x < 0.74) out.push({ k: 'reader', r: desc() })
+    else if (x < 0.82) {
+      if (readers.length > 0) out.push({ k: 'dispose', id: r.pick(readers).id })
+    } else if (x < 0.88) out.push({ k: 'sink', on: r.pick(['P', 'Pf', 'B', 'Bf', 'M', 'Pfn'] as const) })
+    else if (x < 0.92) out.push({ k: 'unsink' })
+    else if (x < 0.97) out.push({ k: 'move', to: r.pick(['P', 'Pf', 'Q'] as const) })
+    else if (x < 0.985) out.push({ k: 'disposeQ' })
+    // the backed source breaks late in a run, if at all, so most takes meet a live one
+    else if (i > steps * 0.8) out.push({ k: 'breakB' })
+  }
+  return out
+}
+
+// ── a world ──────────────────────────────────────────────────────────────────
+
+// A reference backing whose takes run `inside` after their first notice or
+// read-again item (a reader added from inside a take), with the Teller data
+// gave at bind kept (a test breaks the source with it).
+function wrapped(ref: RefBacking): { backing: RowBacking; inside: { fn: (() => void) | null }; teller: () => Teller } {
+  const inside: { fn: (() => void) | null } = { fn: null }
+  let teller: Teller | null = null
+  const once = (): void => {
+    const f = inside.fn
+    inside.fn = null
+    f?.()
+  }
+  const backing: RowBacking = {
+    bind: (t: Teller) => {
+      teller = t
+      ref.bind({
+        begin: (bytes) => t.begin(bytes),
+        notice: (...a) => {
+          t.notice(...a)
+          once()
+        },
+        again: (...a) => {
+          t.again(...a)
+          once()
+        },
+        end: () => t.end(),
+        abort: (why) => t.abort(why),
+      })
+    },
+    size: () => ref.size(),
+    find: (k, o) => ref.find(k, o),
+    read: (n, o) => ref.read(n, o),
+    numOf: (k) => ref.numOf(k),
+    keyOf: (n) => ref.keyOf(n),
+    pass: (o, v) => ref.pass(o, v),
+    listen: (on, f) => ref.listen(on, f),
+  }
+  return { backing, inside, teller: () => teller as Teller }
+}
+
+const J = (v: unknown): string => {
+  try {
+    return JSON.stringify(v) ?? String(v)
+  } catch {
+    return String(v)
+  }
+}
+
+function describe(e: unknown): string {
+  if (e instanceof AggregateError) return `AggregateError(${e.message}: ${e.errors.map(describe).join(' | ')})`
+  if (e instanceof Error) return e.message + (e.cause !== undefined ? ` [cause: ${describe(e.cause)}]` : '')
+  return String(e)
+}
+
+class World {
+  readonly rt = new Runtime()
+  readonly log: unknown[] = []
+  readonly mine = Symbol('mine')
+  readonly P: any
+  readonly Q: any
+  readonly A: any
+  readonly B: any
+  readonly Pf: any
+  readonly Bf: any
+  readonly M: any
+  readonly ref: RefBacking
+  readonly tap: ReturnType<typeof wrapped>
+  readonly lanes: { plain: any; mine: any }
+  readonly subs = new Map<number, SubscriptionHandle>()
+  readonly calls = new Map<number, number>()
+  readonly keyOf = new Map<number, string>() // a reader's source and key, for the tallies
+  readonly lastNum = new Map<string, number>() // the backed rows' numbers, for the tallies
+  renumbered = 0 // a key with a reader back at another number
+  readonly sinks: SubscriptionHandle[] = []
+  unsunk = 0
+  readonly model: boolean
+  constructor(model: boolean, seed: number) {
+    this.model = model
+    const rt = this.rt
+    this.P = $({ a: { n: 1, deep: { x: 1, y: 1 } }, b: { n: 2, deep: { x: 2, y: 2 }, s: 'q' }, k1: 5 }, { runtime: rt, name: 'P' })
+    this.Q = $({ a: { n: 9, deep: { x: 9, y: 9 } }, c: 'text' }, { runtime: rt, name: 'Q' })
+    this.A = $([{ n: 0, deep: { x: 0, y: 0 } }, { n: 1, deep: { x: 1, y: 1 } }], { runtime: rt, name: 'A' })
+    this.ref = new RefBacking({ reuse: true, numbering: { seed }, rows: { a: { n: 3, deep: { x: 3, y: 3 } }, d: { n: 4, deep: { x: 4, y: 4 } } } })
+    this.tap = wrapped(this.ref)
+    this.B = backed(this.tap.backing, { runtime: rt, name: 'B' })
+    this.Pf = this.P.filter((row: any) => typeof row !== 'object' || row === null || (row.n ?? 0) % 2 === 0)
+    this.Bf = this.B.filter((row: any) => typeof row !== 'object' || row === null || (row.n ?? 0) % 2 === 1)
+    this.M = this.P.mirror()
+    this.lanes = { plain: lane(this.P), mine: lane(this.P, { origin: this.mine }) }
+    // the other subscribers' first: one sink on the source, attached before any reader
+    this.sinkOn('P')
+  }
+
+  handle(src: Src): any {
+    return src === 'P' ? this.P : src === 'Q' ? this.Q : src === 'A' ? this.A : this.B
+  }
+
+  // a summary of a delta, for the log (keys as they left data: text on B)
+  static rows(b: any): unknown {
+    return b.rows.map((d: any) => [d.op, d.key, d.op === 'remove' ? d.prev : d.row, d.path ?? null])
+  }
+
+  sinkOn(on: 'P' | 'Pf' | 'B' | 'Bf' | 'M' | 'Pfn'): void {
+    const id = this.sinks.length
+    if (on === 'Pfn') {
+      this.sinks.push(this.P.sink((_v: unknown, c: any) => this.log.push(['fsink', id, c.first, c.diff.map((e: any) => [e.op, e.key, e.version])])))
+      return
+    }
+    const h = on === 'P' ? this.P : on === 'Pf' ? this.Pf : on === 'B' ? this.B : on === 'Bf' ? this.Bf : this.M
+    this.sinks.push(h.sink({ apply: (b: any) => this.log.push(['sink', id, on, World.rows(b)]) }))
+  }
+
+  // the version a reader reads as it is told: the source's, after the commit
+  version(src: Src, key: string | number): unknown {
+    const n = this.handle(src)[node]
+    if (src === 'B') {
+      const num = n.numOfText(String(key))
+      return num === -1 ? undefined : n.versionAt(num)
+    }
+    return n.versionAt(src === 'A' ? Number(key) : key)
+  }
+
+  addReader(d: ReaderDesc): void {
+    const h0 = this.handle(d.src)
+    let h = h0.get(d.path[0])
+    for (let i = 1; i < d.path.length; i++) h = h.get(d.path[i])
+    const opts = { origin: d.origin ? this.mine : null, clone: d.clone, initial: d.initial }
+    const src = h0[node]
+    const path: Path = [h0[node].currentOrder() !== null ? Number(d.path[0]) : d.path[0], ...d.path.slice(1)]
+    this.keyOf.set(d.id, d.src + ':' + String(d.path[0]))
+    const say = (what: unknown) => this.log.push(['told', d.id, what, J(this.version(d.src, d.path[0]))])
+    const connect = (a: unknown, b?: unknown, c?: unknown): SubscriptionHandle => (this.model ? oldConnect(src, path, h, a, b, c) : h.connect(a, b, c))
+    let sub: SubscriptionHandle
+    if (d.form === 'array') {
+      const arr: any = []
+      arr.push = (rec: unknown) => say(rec)
+      sub = connect(arr, opts)
+    } else if (d.form === 'prop') {
+      const obj = {}
+      Object.defineProperty(obj, 'v', { set: (x: unknown) => say(['v', x]), get: () => undefined })
+      sub = connect(obj, 'v')
+    } else {
+      sub = connect(
+        {},
+        (rec: unknown) => {
+          const n = (this.calls.get(d.id) ?? 0) + 1
+          this.calls.set(d.id, n)
+          say(rec)
+          if (d.act !== null && n === d.at) this.act(d.act)
+        },
+        opts,
+      )
+    }
+    this.subs.set(d.id, sub)
+  }
+
+  act(a: Act): void {
+    if (a.kind === 'dispose') {
+      this.log.push(['disposes', a.target])
+      this.subs.get(a.target)?.dispose()
+    } else if (a.kind === 'add') this.tryAdd(a.reader)
+    else throw new Error('a reader threw')
+  }
+
+  tryAdd(d: ReaderDesc): void {
+    try {
+      this.addReader(d)
+    } catch (e) {
+      this.log.push(['add threw', d.id, describe(e)])
+    }
+  }
+
+  writeP(src: any, w: PW): void {
+    if (w.op === 'set') src.set(w.key, w.row)
+    else if (w.op === 'field') {
+      let h = src.get(w.key)
+      for (let i = 0; i < w.path.length - 1; i++) h = h.get(w.path[i])
+      h.set(w.path[w.path.length - 1], w.v)
+    } else if (w.op === 'unfield') {
+      let h = src.get(w.key)
+      for (const p of w.path) h = h.get(p)
+      h.remove()
+    } else src.get(w.key).remove()
+  }
+
+  // a key a reader holds that came back at another number than it had
+  countNumbers(): void {
+    const held = new Set<string>()
+    for (const [id, k] of this.keyOf) if (k.startsWith('B:') && this.subs.has(id)) held.add(k.slice(2))
+    for (const key of KEYS) {
+      const num = this.ref.numOf(key) as number
+      if (num === -1) continue
+      const was = this.lastNum.get(key)
+      if (was !== undefined && was !== num && held.has(key)) this.renumbered++
+      this.lastNum.set(key, num)
+    }
+  }
+
+  writeB(w: BW): void {
+    const ref = this.ref
+    if (w.op === 'set') ref.set(w.key, w.row)
+    else if (w.op === 'field') ref.write(w.key, w.path, w.v)
+    else if (w.op === 'unfield') ref.remove(w.key, w.path)
+    else ref.remove(w.key)
+  }
+
+  run(s: Step): void {
+    try {
+      this.step(s)
+    } catch (e) {
+      this.log.push(['threw', describe(e)])
+    }
+  }
+
+  step(s: Step): void {
+    const rt = this.rt
+    switch (s.k) {
+      case 'writeP': {
+        const src = s.src === 'P' ? this.P : this.Q
+        const go = () => {
+          for (let i = 0; i < s.ws.length; i++) {
+            this.writeP(src, s.ws[i])
+            if (i === 0 && s.add !== null) this.tryAdd(s.add) // a reader added inside the batch
+          }
+        }
+        if (s.batch || s.origin) rt.batch(go, s.origin ? this.mine : undefined)
+        else go()
+        return
+      }
+      case 'lane': {
+        const recs = s.ws.map((w) =>
+          w.remove ? { type: HOT.remove, key: [w.key] } : w.field ? { type: HOT.update, key: [w.key, 'n'], value: w.v } : { type: HOT.insert, key: [w.key], value: { n: w.v, deep: { x: w.v, y: 0 } } },
+        )
+        const rep = (s.origin ? this.lanes.mine : this.lanes.plain)(recs, s.ws.map((w) => w.ver))
+        this.log.push(['lane', rep.applied, rep.rejected])
+        return
+      }
+      case 'writeA': {
+        rt.batch(() => {
+          for (const w of s.ws) {
+            if (w.op === 'insert') this.A.insert(w.row)
+            else if (w.op === 'field') this.A.get(w.i).set('n', w.v)
+            else this.A.get(w.i).remove()
+          }
+        })
+        return
+      }
+      case 'take': {
+        for (const w of s.ws) this.writeB(w)
+        if (s.add !== null) {
+          const d = s.add
+          this.tap.inside.fn = () => this.tryAdd(d) // from inside the take: waits for its commit
+        }
+        try {
+          const rep = this.ref.take()
+          this.log.push(['take', rep.kind])
+          if (!this.model) this.countNumbers()
+        } finally {
+          if (this.tap.inside.fn !== null) {
+            // the take told no item: the reader comes after it
+            this.tap.inside.fn = null
+            if (s.add !== null) this.tryAdd(s.add)
+          }
+        }
+        return
+      }
+      case 'reader':
+        this.tryAdd(s.r)
+        return
+      case 'dispose':
+        this.subs.get(s.id)?.dispose()
+        return
+      case 'sink':
+        this.sinkOn(s.on)
+        return
+      case 'unsink': {
+        // the oldest sink still attached goes
+        if (this.unsunk < this.sinks.length) this.sinks[this.unsunk++].dispose()
+        return
+      }
+      case 'move':
+        this.M.set(s.to === 'P' ? this.P : s.to === 'Pf' ? this.Pf : this.Q)
+        return
+      case 'disposeQ':
+        this.Q.dispose()
+        return
+      case 'breakB': {
+        const t = this.tap.teller()
+        t.begin(new Uint8Array(8))
+        t.abort('the test breaks the source')
+        return
+      }
+    }
+  }
+}
+
+function firstDiff(a: unknown[], b: unknown[]): number {
+  const n = Math.max(a.length, b.length)
+  for (let i = 0; i < n; i++) if (i >= a.length || i >= b.length || !sameValue(a[i], b[i])) return i
+  return -1
+}
+
+const SEEDS = 50
+const STEPS = 100
+
+test('paths: every path reader is told what the old walk told, in the same order, at the same moment (seeded, plain and backed)', () => {
+  const tally = { renumbered: 0, told: 0, toldB: 0, shared: 0, sharedB: 0, disposedInDelivery: 0, addedInDelivery: 0, threw: 0, takes: 0, origin: 0 }
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const script = makeScript(seed, STEPS)
+    const R = new World(false, seed)
+    const Mw = new World(true, seed)
+    for (let i = 0; i < script.length; i++) {
+      const from = R.log.length
+      R.run(script[i])
+      Mw.run(script[i])
+      const at = firstDiff(R.log, Mw.log)
+      if (at !== -1)
+        assert.fail(
+          `seed ${seed}, step ${i} (${J(script[i])}): the logs part at entry ${at}:\n  under test: ${J(R.log[at])}\n  the old walk: ${J(Mw.log[at])}`,
+        )
+      // a step in which two readers on one key were told
+      const ids = new Map<string, Set<number>>()
+      for (let j = from; j < R.log.length; j++) {
+        const e = R.log[j] as any[]
+        if (e[0] !== 'told') continue
+        const k = R.keyOf.get(e[1]) as string
+        let set = ids.get(k)
+        if (set === undefined) ids.set(k, (set = new Set()))
+        set.add(e[1])
+      }
+      for (const [k, set] of ids) {
+        if (set.size < 2) continue
+        tally.shared++
+        if (k.startsWith('B:')) tally.sharedB++
+      }
+    }
+    tally.renumbered += R.renumbered
+    for (const e of R.log as any[]) {
+      if (e[0] === 'told') tally.told++
+      if (e[0] === 'told' && (R.keyOf.get(e[1]) as string).startsWith('B:')) tally.toldB++
+      if (e[0] === 'disposes') tally.disposedInDelivery++
+      if (e[0] === 'threw' && String(e[1]).includes('a reader threw')) tally.threw++
+      if (e[0] === 'take') tally.takes++
+    }
+    for (const s of script) {
+      if (s.k === 'reader' && s.r.act?.kind === 'add') tally.addedInDelivery++
+      if ((s.k === 'writeP' && s.origin) || (s.k === 'lane' && s.origin)) tally.origin++
+    }
+  }
+  if (process.env.PATHS_TALLY) console.log(J(tally))
+  // the runs met each case they are for (floors about half of what they give)
+  assert.ok(tally.told > 2000, `told ${tally.told}`)
+  assert.ok(tally.toldB > 650, `told on the backed source ${tally.toldB}`)
+  assert.ok(tally.shared > 320, `steps with two readers on one key told ${tally.shared}`)
+  assert.ok(tally.sharedB > 120, `the same on the backed source ${tally.sharedB}`)
+  assert.ok(tally.renumbered > 12, `a key with a reader back at another number ${tally.renumbered}`)
+  assert.ok(tally.disposedInDelivery > 38, `disposed in a delivery ${tally.disposedInDelivery}`)
+  assert.ok(tally.addedInDelivery > 17, `added in a delivery ${tally.addedInDelivery}`)
+  assert.ok(tally.threw > 20, `threw ${tally.threw}`)
+  assert.ok(tally.takes > 450, `takes ${tally.takes}`)
+  assert.ok(tally.origin > 160, `origin ${tally.origin}`)
+})
