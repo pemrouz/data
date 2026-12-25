@@ -4179,6 +4179,242 @@ collections, 50,000 to 100,000 values each) *(measured)*.
    build` and `npm run pack:check`, the cost line and the write line
    above.
 
+### fero's slice 4, part 2: a store's bytes a row, as built
+
+Built on 8e86153 after the frame (7c057d1), in 050488e (the call, the
+store's two counters, the test and the types), aba90dc (the bench),
+09bf77e (the site's engine) and the docs commit after it. Every reading
+below is from this box: 4 cores, 16 GB, Node 22.23 (V8 12.4), the timed
+ones under the box's perf lock *(measured)*.
+
+**As framed.** Items 1 to 5 and 7 are built as the frame says:
+kernel/bytes.ts (`bytesPerRow(src)`, the model of item 2, the sample of
+item 3), the store's `room` and `gone` (kernel/store.ts, moved only by a
+write that adds a key and by a remove), `bytesPerRow(target)` on the main
+entry (api/index.ts) with its refusals, and the types (public.d.ts, its
+twin `typedBytesPerRow` in surface.ts, check.public.ts with four positives
+and eight negatives, check.ts and check.negative.ts beside them; the gate
+stays four programs, and a loose type (`object` in, `any` out) leaves six
+of check.public.ts's negatives unused, so they bite). No SCHEDULE clause
+changed (`SCHEDULE_VERSION` 6); `BUILD_ID` moved. Where the build went past
+the frame, each a `Decided:` line in its commit:
+
+- **A draw looks a slot up in the key Map only when the slot holds
+  undefined.** A removed row always leaves undefined in its slot, and a
+  live row may hold undefined too, so the answer is the same with one Map
+  lookup less a draw. Once V8 has optimized the call it reads 1,024 rows
+  of 10^6 in 0.29 to 1.60 ms this way (the median of nine processes
+  0.52), against 0.71 to 1.44 ms (the median of six 1.09) with a lookup a
+  draw (scratch, the median of the 27th to the 60th call in each
+  process). A case of undefined rows among removes checks it.
+- A function in a row counts 56 bytes and a BigInt 24 (the frame named
+  neither).
+- `Store.okeysOf()` is no longer private, so the count makes an adopted
+  object's key list once, as the first `each()` does.
+- The types refuse a child handle too (`bytesPerRow(d.a)`), with a
+  negative.
+- The shapes and the lane-written source live in conformance/bytes-kit.ts,
+  so the bench reads the same rows as the test.
+
+**The check (item 6): every case within 3 %, against a line of 25 %.**
+conformance/bytes.test.ts, 8 tests, about 13 s; the report over the heap
+measured, bytes a row:
+
+| case | 10^4 rows | 10^5 rows |
+|---|---|---|
+| (a) small flat rows | 474 / 474.5 (0.999) | 466 / 465.4 (1.001) |
+| (b) long texts | 1,497 / 1,484.4 (1.008) | 1,484 / 1,477.0 (1.005) |
+| (c) nested rows | 1,006 / 1,000.0 (1.006) | 992 / 989.0 (1.003) |
+| (d) bytes | 849 / 861.9 (0.985) | 844 / 849.8 (0.993) |
+| (e) mixed sizes | 889 / 905.1 (0.982) | 913 / 887.1 (1.029) |
+| (f) small first | 1,516 / 1,515.9 (1.000) | 1,506 / 1,505.9 (1.000) |
+
+| case (small rows, 10^5 unless named) | report / measured (ratio) |
+|---|---|
+| object-born, the lane with no versions | 455 / 454.9 (1.000) |
+| array-born (`$(array)`) | 385 / 385.1 (1.000) |
+| an adopted object (`$(obj)`) | 471 / 470.8 (1.000) |
+| array-born after one remove (its keys in a Map) | 441 / 438.9 (1.005) |
+| a field of every row written | 482 / 481.4 (1.001) |
+| half the rows removed (not compacted) | 555 / 555.0 (1.000) |
+| 90 % removed (compacted) | 627 / 627.6 (0.999) |
+| every other row undefined, a third removed | 325 / 322.3 (1.008) |
+| grows and shrinks, small rows: 100,000 in; half removed; 50,000 new; ten rounds of churn; 90 % removed | 466 / 465.5; 555 / 555.4; 534 / 534.1; 536 / 535.8; 761 / 768.3 (0.991 to 1.001) |
+| grows and shrinks, one number a row: the same stages | 90 / 89.5; 180 / 179.1; 158 / 158.0; 160 / 159.5; 385 / 389.6 (0.988 to 1.005) |
+| one number a row, 100,000 in, removed down to 32,768 (a quarter of the Map) | 206 / 205.7 (1.001) |
+
+Beside them: an empty source, and one made empty by removes, give
+`undefined`; the answer is a whole number, the same for two calls, the
+same from a raw node as from its handle; a view's handle and node, a
+scalar, a child handle, a `backed()` handle and node, a number, `null`,
+a plain object and an array are refused, each naming what to pass; a
+disposed source still counts; inside a batch the count is of the rows
+written so far.
+
+**The harness, fixed before the plants.** The first full run read 1.253
+at the last stage of the second grow-and-shrink run (385 against 307.3):
+both runs sat in one function, so the first run's list of live rows
+(800 KB) was still alive when the second took its base. Each run now
+sits in a function of its own; the line and the stages are the same, and
+every stage reads within 1.5 %. Each test also reads all its cases now
+and fails at its end, naming each case off the line, so a plant's run
+shows every reading.
+
+**The plants (item 6), each in a scratch copy of kernel/bytes.ts, put
+back after; all five turn the test red:**
+
+- (a) texts counted one byte a character: the long texts 0.618 and 0.614.
+  As framed.
+- (b) nested parts not walked: the nested rows 0.156 and 0.148, the bytes
+  0.181 and 0.172, and every shape with a part in it (the small rows'
+  `tags` array: 0.52 to 0.72 across the kinds, the writes and the
+  grow-and-shrink stages; the mixed sizes 0.60 and 0.64). As framed, and
+  wider.
+- (c) the key index left out (no key texts, no Map, no slot arrays): red
+  on the removes (half removed 0.715, the undefined rows 0.639, the small
+  rows' grow-and-shrink stages 0.715 to 0.743), on every stage of one
+  number a row (0.117 to 0.538), on the quarter case (0.156), and on the
+  empty-source test (three rows of one number then count 0). **Not** on
+  the fresh small rows the frame named: 0.821 at 10^4 and 0.831 at 10^5,
+  inside the line.
+- (d) the sample drawn from the first rows only: the small-first rows
+  0.129 and 0.113. As framed.
+- (e) the key Map's room worked out from its live count, no counters:
+  **on the frame's stages it stays inside the line**, at worst 0.771 (one
+  number a row after 50,000 new keys; 0.800, 0.772, 0.771 and 0.870 on
+  the stages after removes). The frame's item 3 said such a count is off
+  by a quarter or more on one number a row; that was wrong: the Map's
+  part is off by half, the row by 20 to 23 %, since the key's text, the
+  slot arrays and the version column are counted right. So one case was
+  added, stricter (the plant is as framed): one number a row, 100,000 in
+  and a seeded 67,232 removed, leaving 32,768 rows in a Map whose room is
+  still 131,072 (V8 halves only below a quarter), the most room a key
+  can hold, the 112 bytes the frame names. There the plant reads 0.593,
+  red; the build reads 1.001.
+
+**The cost line (item 6): met in three of five runs on the final code,
+missed in two.** `npm run bench:bytes`, one call on the small row, five
+calls and then the median of 21, ms:
+
+| run | 10^3 | 10^5 | 10^6 | 10^6 over 10^3 | the line |
+|---|---|---|---|---|---|
+| before the change above (a lookup a draw) | 0.135 | 0.284 | 1.479 | 10.93 | missed (over 10) |
+| 1 | 0.245 | 0.269 | 2.204 | 9.00 | missed (over 2 ms) |
+| 2 | 0.204 | 0.239 | 1.251 | 6.13 | met |
+| 3 | 0.200 | 0.722 | 1.463 | 7.32 | met |
+| 4 | 0.203 | 0.235 | 1.589 | 7.84 | met |
+| 5 | 0.138 | 0.276 | 1.577 | 11.44 | missed (over 10) |
+
+Every shape across the five runs on the final code: bytes a row, then
+the median's range and, after the semicolon, the first call's, ms:
+
+| shape | 10^3 | 10^5 | 10^6 |
+|---|---|---|---|
+| small flat rows | 442: 0.138 to 0.245; 1.38 to 1.73 | 466: 0.235 to 0.722; 2.27 to 4.53 | 459: 1.251 to 2.204; 3.52 to 5.04 |
+| long texts | 1,464: 0.083 to 0.149; 1.26 to 2.24 | 1,477: 0.221 to 0.536; 2.64 to 6.94 | 1,457: 0.758 to 1.106; 2.57 to 9.68 |
+| nested rows | 971: 0.386 to 0.429; 3.00 to 3.64 | 983: 0.889 to 1.608; 5.32 to 9.06 | 985: 1.297 to 3.414; 5.58 to 16.03 |
+| bytes | 840: 0.096 to 0.133; 1.05 to 1.32 | 853: 0.143 to 0.529; 2.89 to 3.96 | 855: 0.416 to 1.399; 2.51 to 5.21 |
+| mixed sizes | 850: 0.187 to 0.267; 1.66 to 2.34 | 881: 0.349 to 0.857; 2.94 to 9.04 | 864: 1.303 to 1.991; 3.24 to 13.05 |
+| small first | 1,496: 0.082 to 0.165; 0.72 to 1.08 | 1,506: 0.160 to 0.350; 3.20 to 6.08 | 1,499: 0.434 to 1.035; 2.22 to 5.03 |
+
+The line is on the small row only; the nested rows, with the most parts
+a row, read up to 3.4 ms at 10^6. Why the line is thin here *(measured in scratch; the cause reasoned)*: at 10^6 rows a draw
+misses the cache several times (the slot, the row, its parts, its key),
+and V8 optimizes `bytesPerRow` itself only at about its 20th call (its
+helpers by the 4th, in one traced process), so the 21 calls the line
+times run mostly before it: their median 1.2 to 2.5 ms, then 0.29 to
+1.60 after (nine processes). Moving the draw into a helper of its own,
+or each kind of store into a function of its own, did not move the early
+calls (scratch, three processes each), and the second slowed 10^3;
+neither was kept. At 10^3 the call walks every row from the cache, so
+the ratio moves with the 10^3 reading too (0.135 to 0.245 ms across the
+runs). The line is not moved; the owner's, below.
+
+**The write line (item 6): met in six of eight runs, missed in two.**
+`npm run bench:bytes -- --base <a checkout of 8e86153>`, 21 pairs,
+median of tip over base:
+
+| run | 100,000 inserts of new keys | 100,000 removes |
+|---|---|---|
+| 1 | 1.048 | 1.076 (missed) |
+| 2 | 0.961 | 1.019 |
+| 3 | 1.015 | 1.034 |
+| 4 | 0.939 | 1.022 |
+| 5 | 1.052 (missed) | 0.960 |
+| 6 | 1.026 | 0.955 |
+| 7 | 1.034 | 1.004 |
+| 8 | 0.973 | 1.014 |
+
+The median of the eight runs is 1.02 for each. Single pairs range from 0.58 to 2.07, so one run's median of 21
+moves by about 5 % between runs; the base's own median moves from 34.3
+to 38.3 ms (inserts) and 59.8 to 66.3 ms (removes). The counters add a
+compare and an add or two a write against about 350 ns (inserts) and
+600 ns (removes) a record here *(reasoned)*. Runs 1 to 6 were read before
+the change to the draw, which does not touch a write; 7 and 8 at the
+tip.
+
+**`npm run perf`, base 8e86153 against the tip, two runs each, taking
+turns:** m1 chain/bare 1.811 and 1.694 against 1.686 and 1.574 (bare
+0.663 to 0.695 µs against 0.697 to 0.805); m2 brush 0.177 to 0.180 ms
+against 0.175 to 0.179, batch 0.031 to 0.038 against 0.033 to 0.037; m3
+frame-16 best 0.366 to 0.376 µs against 0.323 to 0.448, with versions
+0.497 to 0.512 against 0.444 to 0.540, at 10^6 keys 1.571 to 1.654
+against 1.449 to 1.669; m4 B1 133.1 / 128.8 B against 133.2 to 133.3 /
+128.3 to 128.5, B2 to B5 within their gates in every run; m5 D1 136.9
+to 162.0 ms against 138.9 to 151.1, D2 85.7 to 90.4 against 88.2 to
+92.7, D3 135.1 to 136.9 against 133.2 to 145.8, D4 31.7 to 31.9 against
+31.3 to 35.1, every copy count exact. m1 to m5 pass in every run. m6's
+timed line failed in both trees: in those runs base 0.918 (pass) and
+1.464 (fail), tip 1.335 and 1.640 (fail); m6 alone three more times
+each, base 1.144, 0.791, 0.818 and tip 1.149, 0.951, 1.090 (all pass).
+A third full run at the tip, after the docs, passed all six gates (m6
+0.768). Base 1 fail in 5, tip 2 in 6; m6 writes to rows already there,
+which run none of the new code, and its count line read 0.0248 in every
+run. D1's notes above say m6 may fail now and then on this box. No
+ceiling moved.
+
+**The gates (item 8).** `npm test` 800/800 (about 27 s, the new test
+among them); `npm run typecheck` clean (four programs); `node
+contract/build-id.mjs --check` ok; `npm run build` 41 modules and its
+smoke ok; `npm run pack:check` 48 files, 41 of them `dist` modules,
+`dist/kernel/bytes.js` among them. fero's TypeScript suites, in a copy of fero's tree at dae45160 with `data` linked to this tree: client 515/515, world 233/233, server 279/279, the same as with `data` linked to the base. The site's engine is
+made again (`site/lib`, `site/gen`; the page preloads kernel/bytes.js);
+its honesty audit was not run (no Playwright here).
+
+**Open for the owner** (each kept as built until the owner decides):
+
+- **The name and the shape of the call:** `bytesPerRow(source)`, a free
+  function; `undefined` for a source with no live row; a view, a scalar,
+  a child handle and a `backed()` source refused (the frame's item 4).
+  The words of its errors are the builder's.
+- **The cost line**, missed in two runs of five on this box (2.204 ms at
+  10^6 once, 10^6 over 10^3 at 11.44 once), by the frame's method of 21
+  calls after five. A looser line, or a method that times the call once
+  V8 has optimized it (0.29 to 1.60 ms at 10^6 here, the median 0.52),
+  is yours. A guard calls it at a hold's open, so most of its calls are
+  the early ones: the first call read 3.5 to 5.0 ms at 10^6 small rows.
+- **The write line**, missed in two runs of eight (1.076 on the removes
+  once, 1.052 on the inserts once); the median of the eight runs is 1.02
+  for each. The method cannot tell 5 % apart on this box; a finer one,
+  or the eight runs as they are, is yours.
+- **Texts that V8 keeps as a chain of pieces** are counted low (frame
+  item 2): fero's client codec builds its ASCII texts of 13 to 32 bytes
+  by `+=` (`utf8()` in its client/src/codec/text.ts), 297 bytes for a
+  20-character text against the 40 counted, and a Map key keeps the
+  chain. A row of a few such texts is then undercounted by far more than
+  25 %, the unsafe side for a guard. For fero and the owner: build those
+  texts flat in the codec, or the guard adds a margin.
+- **The model is V8's on 64-bit Node** (frame item 2): high under
+  Chrome's pointer compression, unknown on another engine.
+- **The frame's two misreadings**, shown by the plants: plant (c) does
+  not turn the fresh small rows red (0.82), and plant (e) needed the case
+  added above. Neither changes a pick or the line.
+
+**Decided by the builder**, beside the lines in each commit: this
+section sits after its frame and before the wishlist ledger, and the log
+at the file's end gets no line for this piece, so it merges cleanly
+beside part 2's other pieces, framed in STATUS.md too.
+
 ## Wishlist ledger
 
 | # | P | Item | State |

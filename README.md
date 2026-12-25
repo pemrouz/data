@@ -161,6 +161,33 @@ grows without bound. It takes a source's handle, any collection view's, or
 a raw node, and a key as `get()` takes it (on a `$({})` source, text: a
 delta's key may need `String(key)`, as for `get()`).
 
+**A store's bytes a row.** `bytesPerRow(source)` says how many bytes a
+plain source keeps a row, so an app can judge how much memory more rows
+will take before it asks for them: each live row as it is held (its
+texts, numbers, objects, arrays and bytes, the parts nested in them), its
+key and the store's own tables, divided by the live rows. Past 1,024 rows
+it reads 1,024 of them, drawn evenly through the store, so a call stays
+small: a few tenths of a millisecond at a thousand rows, and 0.4 to 3.5
+ms at a million by the shape of the rows, the first call more (measured
+on one box; STATUS.md has the readings). It gives `undefined` for a
+source with no row. The sizes are V8's on 64-bit Node, for values made
+as data's own decoder makes them; under Chrome's pointer compression
+the count is high, and a text built by `s += c` is bigger than counted.
+A view, a `backed()` source and a child handle are refused: a view
+keeps no rows of its own, and a backed source's rows live in its
+backing.
+
+```js
+import { $, lane, HOT, bytesPerRow } from 'data'
+
+const rows = $({})
+const apply = lane(rows)
+apply(Array.from({ length: 1000 }, (_, i) =>
+  ({ type: HOT.insert, key: ['u' + i], value: { name: 'user-' + i, n: i } })))
+bytesPerRow(rows)                           // 154: bytes a row, rounded up
+bytesPerRow($({}))                          // undefined: no row
+```
+
 **A backed source** keeps its rows outside JavaScript, in a *backing*: on a
 fero server, the kernel's row store. `backed(backing, { runtime, name })`
 makes one and gives back a handle that reads and builds views like any
