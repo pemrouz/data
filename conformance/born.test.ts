@@ -64,7 +64,7 @@ import { $, node, value, Runtime } from '../api/index.ts'
 import { conform, conformScalar } from './harness.ts'
 import { Rand } from './value-kit.ts'
 
-const SEEDS = 30
+const SEEDS = 40
 const STEPS = 30
 
 type Row = { id: string; n: number; m: number }

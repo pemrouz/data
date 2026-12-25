@@ -281,17 +281,21 @@ test('avgR: reactive column, including a column with no comparable values (→ u
 
 // ── subscription lifetime ────────────────────────────────────────────────────
 
+// The subscriptions on a node: its effects and its path readers (a child
+// handle given as a reactive argument is one, data 5, D1's review).
+const subsOn = (n: DataNode<any>): number => n.effects.length + (n.paths?.readers ?? 0)
+
 test('lifetime: disposing the operator detaches the param subscription — no further recomputes', () => {
   const src = new SourceNode<Row>(runtime(), { a: { val: 10 }, b: { val: 50 } })
   const th = $({ v: 5 })
   const argNode = th[N] as DataNode<any>
-  const before = argNode.effects.length
+  const before = subsOn(argNode)
   const gtN = compareR<Row>(src, 'gt', 'val', th.get('v'))
-  same(argNode.effects.length, before + 1)
+  same(subsOn(argNode), before + 1)
   same([...gtN.snapshot().keys()].sort(), ['a', 'b'])
 
   gtN.dispose()
-  same(argNode.effects.length, before) // subscription detached with the owner
+  same(subsOn(argNode), before) // subscription detached with the owner
   ok(gtN.paramSrc.disposed) // the hidden param source is torn down too
   th.set('v', 40) // no error, no recompute — the view is frozen post-dispose
   same(gtN.view.has('a'), true)
@@ -301,16 +305,16 @@ test('lifetime: scope disposal tears down the operator AND its param subscriptio
   const src = new SourceNode<Row>(runtime(), { a: { val: 10 }, b: { val: 50 } })
   const nCfg = $({ n: 1 })
   const argNode = nCfg[N] as DataNode<any>
-  const before = argNode.effects.length
+  const before = subsOn(argNode)
   const s = scope(null)
   let win: OrderedRNode<Row>
   runInScope(s, () => {
     win = orderedR<Row>(src, 'val', nCfg.get('n'), 'za')
   })
-  same(argNode.effects.length, before + 1)
+  same(subsOn(argNode), before + 1)
   same([...win!.currentOrder()], ['b'])
   s.dispose()
-  same(argNode.effects.length, before)
+  same(subsOn(argNode), before)
   ok(win!.disposed)
   ok(win!.paramSrc.disposed)
   nCfg.set('n', 2) // arg keeps working; nothing downstream recomputes
@@ -449,7 +453,7 @@ test('bindParam: plain arg returns as-is with no subscription; reactive returns 
   owner.dispose()
   th.set('v', 9)
   same(seen, [8]) // detached with the owner
-  same(argNode.effects.length, 0)
+  same(subsOn(argNode), 0)
   void src
 })
 
@@ -745,4 +749,170 @@ test('reactiveArg: a raw collection node\'s value holds a row keyed __proto__ as
   assert.ok(Object.hasOwn(v, '__proto__'))
   assert.strictEqual(Object.getPrototypeOf(v), Object.prototype)
   assert.deepStrictEqual(Object.keys(v), ['a', '__proto__'])
+})
+
+// ── reactive arguments given as child handles (data 5, D1's review) ─────────
+//
+// A child handle of a source given as a reactive argument is filed in the
+// source's path index by its row key (kernel/paths.ts), so only the commits
+// that touch its row reach the view it parameterizes, and a value that did
+// not move is not handed on. Before, each was an effect on the whole source,
+// and every commit of the source queued one param write for each such view,
+// moved or not; the cascade cap counts queued writes, so 1,000 such views
+// made every write to the source throw the cap's error, with no cycle.
+
+const keysOf = (h: any): string[] => Object.keys(h[V]).sort()
+
+test('reactive child-handle arguments: 1,000 views over one source, a write to a row none reads, or to a read row that leaves the value, throws nothing', () => {
+  const rt = new Runtime()
+  const rows: Record<string, { n: number; m: number }> = {}
+  for (let i = 0; i < 2000; i++) rows['k' + i] = { n: i, m: 0 }
+  const s = $(rows, { runtime: rt })
+  const tRows: Record<string, { n: number }> = {}
+  for (let j = 0; j < 50; j++) tRows['t' + j] = { n: j * 40 }
+  const t = $(tRows, { runtime: rt })
+  const K = 1000
+  const views: any[] = []
+  for (let i = 0; i < K; i++) views.push(t.gt('n', s.get('k' + i).get('n')))
+  const check = (what: string): void => {
+    for (let i = 0; i < K; i++) {
+      const th = (s.get('k' + i)[V] as any).n
+      const want = Object.keys(tRows).filter((k) => tRows[k].n > th).sort()
+      same(keysOf(views[i]), want, `${what}: view ${i}`)
+    }
+  }
+  check('made')
+  // each argument a reader of its row in the source's path index, none an effect
+  same([(s[N] as DataNode<any>).effects.length, (s[N] as DataNode<any>).paths?.readers], [0, K])
+  same((s[N] as DataNode<any>).paths?.slots, K)
+  s.get('k1500').set('n', 7) // a row no argument reads
+  check('a write to a row none reads')
+  s.get('k3').set('m', 1) // an argument's row, its value as it was
+  check('a write to a read row that leaves the value')
+  batch(() => {
+    s.get('k1999').set('m', 2)
+    s.get('k5').set('m', 2)
+  })
+  check('a batch of both')
+  rt.batch(() => {
+    s.get('k1999').set('m', 3)
+    s.get('k5').set('m', 3)
+  })
+  check('a batch of both on its runtime')
+  s.get('k3').set('n', 1000) // the value moves: its view follows
+  check('a moved value')
+  same(keysOf(views[3]), ['t26', 't27', 't28', 't29', 't30', 't31', 't32', 't33', 't34', 't35', 't36', 't37', 't38', 't39', 't40', 't41', 't42', 't43', 't44', 't45', 't46', 't47', 't48', 't49'])
+})
+
+test('reactive child-handle arguments: 1,000 views on 1,000 fields of one row, a write to another field of it throws nothing', () => {
+  const rt = new Runtime()
+  const K = 1000
+  const row: Record<string, number> = { x: 0 }
+  for (let i = 0; i < K; i++) row['f' + i] = i
+  const s = $({ r: row, other: { x: 0 } }, { runtime: rt })
+  const tRows: Record<string, { n: number }> = {}
+  for (let j = 0; j < 20; j++) tRows['t' + j] = { n: j * 50 }
+  const t = $(tRows, { runtime: rt })
+  const views: any[] = []
+  for (let i = 0; i < K; i++) views.push(t.gt('n', s.get('r').get('f' + i)))
+  const check = (what: string): void => {
+    const r = s.get('r')[V] as any
+    for (let i = 0; i < K; i++) {
+      const want = Object.keys(tRows).filter((k) => tRows[k].n > r['f' + i]).sort()
+      same(keysOf(views[i]), want, `${what}: view ${i}`)
+    }
+  }
+  check('made')
+  s.get('r').set('x', 1) // the row every argument reads, none of their values
+  check('a write to another field of the row')
+  s.get('other').set('x', 1)
+  check('a write to another row')
+  s.get('r').set('f5', 500)
+  check('one value moved')
+})
+
+test('reactive child-handle arguments: the param write is queued at the argument\'s place among its source\'s effects, as before', () => {
+  const rt = new Runtime()
+  const s = $({ a: { n: 1 }, b: { n: 1 } }, { runtime: rt })
+  const t = $({ x: { n: 0 }, y: { n: 5 } }, { runtime: rt })
+  const u = $({ c: 0 }, { runtime: rt })
+  const log: string[] = []
+  u.sink({ apply: (b: any) => log.push('u ' + b.rows.map((d: any) => d.row).join()) })
+  let n = 0
+  // before the view's argument: queues a write to u
+  s.sink({ apply: () => u.set('c', 'A' + ++n) })
+  const v = t.gt('n', s.get('a').get('n'))
+  v.sink({ apply: (b: any) => log.push('view ' + b.rows.map((d: any) => d.op + ':' + d.key).join()) })
+  // after it: another
+  s.sink({ apply: () => u.set('c', 'B' + n) })
+  s.get('a').set('n', 9) // the argument moves: the view loses y
+  same(log, ['u A1', 'view remove:y', 'u B1'])
+  log.length = 0
+  s.get('b').set('n', 2) // a row the argument does not read: no param write
+  same(log, ['u A2', 'u B2'])
+  log.length = 0
+  s.get('a').set('n', 0) // back: the view gains y
+  same(log, ['u A3', 'view add:y', 'u B3'])
+})
+
+test('reactive child-handle arguments over a backed source: only a take that touches the argument\'s row reads it, and its view follows', async () => {
+  const { backed } = await import('../api/index.ts')
+  const { RefBacking } = await import('../conformance/backing-ref.ts')
+  const rt = new Runtime()
+  const ref = new RefBacking({ rows: { a: { n: 3, m: 0 }, d: { n: 1, m: 0 } } })
+  let reads = 0
+  const find = ref.find.bind(ref)
+  ref.find = (k: string, o: any) => {
+    if (k === 'a') reads++
+    return find(k, o)
+  }
+  const b = backed(ref, { runtime: rt })
+  const t = $({ x: { n: 0 }, y: { n: 5 } }, { runtime: rt })
+  const v = t.gt('n', b.get('a').get('n'))
+  same(keysOf(v), ['y'])
+  const r0 = reads
+  ref.write('d', ['m'], 1)
+  ref.take() // a row the argument does not read
+  same(reads, r0, 'a take that does not touch the argument\'s row does not read it')
+  ref.write('a', ['m'], 1)
+  ref.take() // its row, its value as it was
+  same(keysOf(v), ['y'])
+  ref.write('a', ['n'], 9)
+  ref.take() // its value moves
+  same(keysOf(v), [])
+  ref.write('a', ['n'], -1)
+  ref.take()
+  same(keysOf(v), ['x', 'y'])
+})
+
+// The one trace the move leaves (STATUS.md, "The review of D1, fixed:
+// decided before the code", item 3): a between's bounds given as a child
+// handle, its row written again while its first bounds write waits in the
+// queue. Before, that commit asked between for the same bounds again, and
+// since the stored ones were not yet the new ones it wrote them once more:
+// one more commit, which told no sink (the bounds did not move). Now the
+// argument's value did not move, so nothing is written. Every view and
+// sink is told the same; only the runtime's commit count is one less.
+test('reactive child-handle arguments: a between\'s bounds asked again with the same value while its write waits make no second commit', () => {
+  const rt = new Runtime()
+  const f = $({ r: { range: [2, 5], other: 0 } }, { runtime: rt })
+  const d = $({ a: { v: 1 }, b: { v: 3 }, c: { v: 7 } }, { runtime: rt })
+  let commits = 0
+  rt.onCommit(() => commits++)
+  let once = true
+  // before the between's argument: writes the argument's row again, queued
+  // ahead of the bounds write
+  f.sink({ apply: () => {
+    if (once) {
+      once = false
+      f.get('r').set('other', 1)
+    }
+  } })
+  const bt = d.between('v', f.get('r').get('range'))
+  const log: string[] = []
+  bt.sink({ apply: (x: any) => log.push(x.rows.map((e: any) => e.op + ':' + e.key).join()) })
+  f.get('r').set('range', [2, 8])
+  same(log, ['add:c'])
+  same(keysOf(bt), ['b', 'c'])
+  same(commits, 3, 'the range, the other field, the bounds: no fourth commit of the same bounds')
 })

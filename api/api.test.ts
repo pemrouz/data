@@ -3264,13 +3264,16 @@ test('a reactive between over a disposed parent keeps its last state when its bo
   const deep = P.filter(() => true).between('n', W.get('w')) // two deep
   conformScalar(B.length()[node])
   same(B[value], { a: { n: 1 }, b: { n: 5 } })
-  const fx = W[node].effects.length
+  // its subscriptions: a child handle given as a reactive argument is a
+  // reader in its source's path index (data 5, D1's review)
+  const subs = () => W[node].effects.length + (W[node].paths?.readers ?? 0)
+  const fx = subs()
   P.dispose()
   S.get('a').remove()
   W.set('w', [0, 10])
   same(B[value], { a: { n: 1 }, b: { n: 5 } }, 'not the disposed parent\'s stale rows within the new bounds')
   same(deep[value], { a: { n: 1 }, b: { n: 5 } })
-  same(W[node].effects.length, fx - 2, 'the reactive arguments of both are dropped')
+  same(subs(), fx - 2, 'the reactive arguments of both are dropped')
 })
 
 test('a chain two deep below a disposed node is cut off: the dependency of the lower view, and a reactive argument, call nothing (counted)', () => {

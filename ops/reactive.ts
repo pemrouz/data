@@ -54,6 +54,7 @@
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
 import { DataNode, SourceNode, setOwn } from '../kernel/node.ts'
 import { materializeOut } from '../kernel/textkeys.ts'
+import { connectKey } from '../kernel/paths.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { registry } from './registry.ts'
 import type { OpDef } from './registry.ts'
@@ -121,13 +122,30 @@ export function reactiveArg(arg: unknown): ReactiveArg {
 
 // ── 2. bindParam — subscribe a reactive arg to an owner node ────────────────
 //
-// Subscribes an EffectEntry on the arg's node; every commit of that node
-// re-reads the arg's current value and hands it to onChange (a no-op write
-// into the param source when the leaf didn't move — SourceNode's central
-// Object.is drop). The construction-time seed is NOT emitted: connect only
-// subscribes; the initial value is returned. The subscription is owned by the
-// owner: disposing the owner (directly or via its scope chain, which disposes
-// its nodes) detaches the subscription before the node's own teardown.
+// Subscribes the arg's node; a commit of that node re-reads the arg's
+// current value and hands it to onChange when it moved (Object.is against
+// the last value handed on, the one the owner holds: handing it again was a
+// write of the same leaf into the param source, which sends nothing,
+// SourceNode's clause 8 drop, or bounds equal to between's). A child handle
+// of a source (plain or backed) is a reader of its row in the source's path
+// index (kernel/paths.ts connectKey, data 5, D1's review), so only the
+// commits that touch its row reach it, at the place an effect of the source
+// would be told; any other arg is an EffectEntry on its node, told every
+// commit. (Each was an effect, and each commit of its source queued one
+// param write per view, moved or not: the cascade cap counts queued writes,
+// so 1,000 such views made every write to the source throw the cap's
+// error.) The construction-time seed is NOT emitted: connect only
+// subscribes; the initial value is returned. The subscription is owned by
+// the owner: disposing the owner (directly or via its scope chain, which
+// disposes its nodes) detaches the subscription before the node's own
+// teardown.
+
+// The api's (set once at its load, ops importing no api): a child handle of
+// a source as that source and its row key, else null.
+let rowOfArg: (arg: unknown) => { readonly source: DataNode<any>; readonly key: RowKey } | null = () => null
+export function setRowOfArg(fn: typeof rowOfArg): void {
+  rowOfArg = fn
+}
 
 export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T) => void): T {
   const ra = reactiveArg(arg)
@@ -148,13 +166,18 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
   // (clause 2), so a node made over it after a write to the argument's
   // source must keep its birth: writtenAbove walks these (kernel/node.ts)
   ;(owner.args ??= []).push(argNode)
-  const handle = argNode.connect({
-    wantsOrder: false,
-    origin: null,
-    apply() {
-      onChange(current() as T)
-    },
-  })
+  let last = current() as T // the value the owner holds
+  const tell = (): void => {
+    const v = current() as T
+    if (Object.is(v, last)) return
+    last = v
+    onChange(v)
+  }
+  const row = rowOfArg(arg)
+  const handle =
+    row !== null && row.source === argNode
+      ? connectKey(argNode, row.key, { origin: null, apply: tell })
+      : argNode.connect({ wantsOrder: false, origin: null, apply: tell })
   // dropped if the owner is cut off below a disposed node (DataNode.cutBelow)
   ;(owner.argSubs ??= []).push(handle)
   const ownerDispose = owner.dispose.bind(owner)
@@ -169,9 +192,9 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
   // (a change then is written as the next commit, as from the effect).
   if (argNode.runtime.midBatch)
     argNode.runtime.attachWhenSettled(() => {
-      if (!owner.held) onChange(current() as T)
+      if (!owner.held) tell()
     })
-  return current() as T
+  return last
 }
 
 // A reactive argument on another runtime is refused before anything is

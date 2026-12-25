@@ -26,7 +26,7 @@ import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
 import type { Path, RowKey } from '../contract/delta.ts'
 import { V2RecordSink, materialize, type V2SinkOpts } from '../compat/v2-records.ts'
 import { currentScope } from '../kernel/scope.ts'
-import { installReactive } from '../ops/reactive.ts'
+import { installReactive, setRowOfArg } from '../ops/reactive.ts'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.ts'
 import { ingest as seamIngest, versionOf as sourceVersionOf, type IngestTarget } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
@@ -45,6 +45,12 @@ export type { Commit, DiffEntry } from '../seam/commit.ts'
 export { BUILD_ID } from '../contract/build.ts'
 
 installReactive() // reactive value-slot args on gt/lt/gte/lte/za/az/top/limit/sum/avg
+// a reactive argument given as a child handle of a source is a reader of its
+// row in the source's path index (ops/reactive.ts bindParam)
+setRowOfArg((arg) => {
+  const st = arg !== null && typeof arg === 'object' ? ((arg as any)[HANDLE] as HandleState | undefined) : undefined
+  return st !== undefined && st.source !== null && st.path.length > 0 ? { source: st.source, key: st.path[0] as RowKey } : null
+})
 
 export { render, el, text, list, bind, component, boundary } from '../render/index.ts'
 export { HTML, SVG, normChildren } from '../render/builders.ts'

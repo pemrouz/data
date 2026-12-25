@@ -136,6 +136,14 @@ export class PathIndex<T> {
     this.waiting = this.dom === null ? null : new Map()
   }
 
+  // Its readers, and the keys they hold (slots filed), for the tests.
+  get readers(): number {
+    return this.size
+  }
+  get slots(): number {
+    return (this.byText ?? this.byKey).size
+  }
+
   // ── readers coming and going ───────────────────────────────────────────────
 
   // The slot of a key a reader names, or undefined.
