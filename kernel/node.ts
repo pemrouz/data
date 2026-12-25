@@ -1974,14 +1974,19 @@ export class SourceNode<T> extends DataNode<T> {
     }
     if (this.pending.size === 0 && this.preBatchOrder === null) return null
     // Fast path for the batch-of-one (single-row commits dominate real ticks).
+    // A new Map each commit, never clear(): V8's clear() gives the Map a new
+    // table and leaves the old one pointing at it, so once a full GC has
+    // moved a table to the old generation, every later table, with the
+    // deltas and rows it held, lived through each scavenge and was
+    // promoted, until the next full GC (a write at 10^5 rows spent about a
+    // fifth of its time copying them).
     let rows: RowDelta<T>[]
     if (this.pending.size === 1) {
       rows = [this.pending.values().next().value as RowDelta<T>]
-      this.pending.clear()
     } else {
       rows = [...this.pending.values()]
-      this.pending = new Map()
     }
+    this.pending = new Map()
     let order: OrderDelta[] | undefined
     if (this.preBatchOrder !== null) {
       order = diffOrder(this.preBatchOrder, this.order!)
