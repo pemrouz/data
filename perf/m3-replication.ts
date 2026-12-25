@@ -30,6 +30,14 @@
 //    exactly the last version each live row was given. The plain lanes never
 //    name a version, so they keep data 4's store (no column) — their numbers
 //    are data 4's path. The versioned/plain ratio is printed, not gated.
+// 4. data 5 (D1): THE LANE AT A MILLION KEYS. A fifth engine holds 10^6
+//    rows (at 10^4 the lane's cost at a million rows does not show: fero's
+//    review, 2026-11-30) and replays the same 60/20/20 mix at frame-16,
+//    its updates spread over all 10^6 keys (a stride), its rows checked
+//    against a model kept outside the timed part. Its gate is its best
+//    round against a ceiling of 2 times the worst of three best rounds of
+//    the code before D1 (m5's form), read before D1's code existed, under
+//    the box's perf lock (µs/rec): see M_CEIL below.
 //
 // Run: node --experimental-strip-types --no-warnings perf/m3-replication.ts
 
@@ -74,6 +82,53 @@ function mkEngine() {
   const total = sum(filter(src, (r: Row) => r.region === 'north'), 'val')
   return { src, total, sink: () => sinkN, lane: lane(src) }
 }
+// The million-key engine: the same chain over 10^6 rows, its own script
+// (the same mix; updates at k((i * STRIDE) mod 10^6), so every round's
+// writes land all over the table, never in a warm run of rows).
+const NM = 1_000_000
+const STRIDE = 7919 // a prime, so the stride meets every key
+function mkM(): Record<string, Row> {
+  const o: Record<string, Row> = {}
+  for (let i = 0; i < NM; i++) o['k' + i] = { region: i % 2 ? 'north' : 'south', val: i }
+  return o
+}
+const eM = (() => {
+  const rt = new Runtime()
+  const src = new SourceNode<Row>(rt, mkM())
+  let sinkN = 0
+  src.connect({ wantsOrder: false, origin: null, apply: () => sinkN++ })
+  const total = sum(filter(src, (r: Row) => r.region === 'north'), 'val')
+  return { src, total, sink: () => sinkN, lane: lane(src) }
+})()
+let stampM = 1
+let mintM = 0
+let reapM = 0
+let seqM = 0
+function nextOpM(i: number): Op {
+  const r = i % 10
+  if (r < 6) return { t: 0, k: 'k' + ((i * STRIDE) % NM), path: true, v: ++stampM }
+  if (r < 8) return { t: 1, k: 'm' + mintM++, path: false, v: ++stampM }
+  return { t: 2, k: 'm' + Math.min(reapM++, mintM - 1), path: false, v: 0 }
+}
+function scriptM(): Op[] {
+  const ops: Op[] = []
+  for (let i = 0; i < RECS; i++) ops.push(nextOpM(seqM * RECS + i))
+  seqM++
+  return ops
+}
+// the model of the million engine's rows: every key's val, and the minted
+// rows live; applied after each replay, outside the timed part
+const modelM = new Float64Array(NM)
+for (let i = 0; i < NM; i++) modelM[i] = i
+const mintedM = new Map<string, number>()
+const applyModelM = (ops: Op[]) => {
+  for (const op of ops) {
+    if (op.t === 0) modelM[Number(op.k.slice(1))] = op.v
+    else if (op.t === 1) mintedM.set(op.k, op.v)
+    else mintedM.delete(op.k)
+  }
+}
+
 const e16 = mkEngine()
 const eRec = mkEngine()
 const e512 = mkEngine()
@@ -151,10 +206,13 @@ for (let w = 0; w < 2; w++) {
   const ops = script()
   for (const [, fn] of CASES) fn(ops)
   modelVersions(ops)
+  const opsM = scriptM()
+  applyFramed(eM, 16)(opsM)
+  applyModelM(opsM)
 }
 
 const ROUNDS = 11
-const info = { f16: [] as number[], rec: [] as number[], f512: [] as number[], ver: [] as number[], ratio: [] as number[] }
+const info = { f16: [] as number[], rec: [] as number[], f512: [] as number[], ver: [] as number[], ratio: [] as number[], m: [] as number[] }
 for (let r = 0; r < ROUNDS; r++) {
   const ops = script() // ONE script per round; every lane replays it
   info.f16.push(sample(CASES[0][1], ops))
@@ -163,6 +221,9 @@ for (let r = 0; r < ROUNDS; r++) {
   info.ver.push(sample(CASES[3][1], ops))
   modelVersions(ops)
   info.ratio.push(info.ver[r] / info.f16[r]) // inside one round: the versioned/plain cost
+  const opsM = scriptM()
+  info.m.push(sample(applyFramed(eM, 16), opsM))
+  applyModelM(opsM)
 }
 const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
 
@@ -197,16 +258,47 @@ const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
     if (e.src.store.vers !== null) throw new Error(`plain lane ${name} grew a version column`)
 }
 
+// The million-key engine holds exactly its model's rows, and its chain
+// agrees.
+{
+  const snap = eM.src.snapshot()
+  if (snap.size !== NM + mintedM.size) throw new Error(`state divergence (10^6 keys): ${snap.size} rows vs ${NM + mintedM.size}`)
+  let north = 0
+  for (let i = 0; i < NM; i++) {
+    const b = snap.get('k' + i) as Row
+    if (b === undefined || b.val !== modelM[i]) throw new Error(`state divergence (10^6 keys) at k${i}: ${JSON.stringify(b)} vs ${modelM[i]}`)
+    if (i % 2) north += modelM[i]
+  }
+  for (const [k, v] of mintedM) {
+    const b = snap.get(k) as Row
+    if (b === undefined || b.val !== v) throw new Error(`state divergence (10^6 keys) at ${k}: ${JSON.stringify(b)} vs ${v}`)
+    north += v
+  }
+  if ((eM.total as any).value() !== north) throw new Error(`derived divergence (10^6 keys): sum ${(eM.total as any).value()} vs ${north}`)
+}
+
 const f16 = med(info.f16)
 const f16best = Math.min(...info.f16)
 const verBest = Math.min(...info.ver)
 console.log(`lane/frame16 ${f16.toFixed(3)} µs/rec (best ${f16best.toFixed(3)})   lane/rec ${med(info.rec).toFixed(3)}   lane/frame512 ${med(info.f512).toFixed(3)}`)
 console.log(`lane/frame16+versions ${med(info.ver).toFixed(3)} µs/rec (best ${verBest.toFixed(3)})   versioned/plain ${med(info.ratio).toFixed(3)} (median of in-round ratios, informational)`)
 console.log('---')
+const mBest = Math.min(...info.m)
+console.log(`lane/frame16 at 10^6 keys ${med(info.m).toFixed(3)} µs/rec (best ${mBest.toFixed(3)})`)
+console.log('---')
 const CEIL = 2.5
+// 2 times the worst of three best rounds of the code before D1 (data-5 at
+// 089fbe0, 2026-12-25, the box's perf lock held): 1.509, 1.581 and 1.566
+// µs/rec, so 2 x 1.581
+const M_CEIL = 3.162
 console.log(`frame-16 best-of-rounds ${f16best.toFixed(3)} µs/rec, with versions ${verBest.toFixed(3)} (gate ≤ ${CEIL} each); frame-16 batching is the D1 design point`)
+console.log(`frame-16 at 10^6 keys best-of-rounds ${mBest.toFixed(3)} µs/rec (gate ≤ ${M_CEIL})`)
 if (f16best > CEIL || verBest > CEIL) {
   console.log(`FAIL: M3 replication gate exceeded (best ${f16best.toFixed(3)}, with versions ${verBest.toFixed(3)}; ceiling ${CEIL})`)
   process.exit(1)
 }
-console.log(`PASS: M3 replication lane within budget (four lanes state-equal, versions exact; sinks ${e16.sink()})`)
+if (mBest > M_CEIL) {
+  console.log(`FAIL: M3 replication gate at 10^6 keys exceeded (best ${mBest.toFixed(3)}; ceiling ${M_CEIL})`)
+  process.exit(1)
+}
+console.log(`PASS: M3 replication lane within budget (four lanes state-equal, versions exact, the 10^6-key lane equal to its model; sinks ${e16.sink()}, ${eM.sink()})`)
