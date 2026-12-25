@@ -42,6 +42,26 @@ export function nextStamp(): number {
   return ++stamps
 }
 
+// data 5, D2 (fero's data-lens.1): a lens (api/lens.ts) is told apart by
+// this private symbol. lens[LENS] is what the lens is: its node, its source
+// (a $() or backed() source, or null on a view's lens), its path from the
+// node's root (the row key first, as the source keys it), and read(), the
+// value there now, as the lens's get() gives it. A lens is a function, so a
+// module that meets a value that may be one asks lensAt(x) before it takes a
+// function for the user's (`typeof x === 'function'`).
+export const LENS: unique symbol = Symbol('data.lens')
+export interface LensAt {
+  readonly node: DataNode<any>
+  readonly source: DataNode<any> | null
+  readonly path: Path
+  read(): unknown
+}
+export function lensAt(x: unknown): LensAt | null {
+  if (typeof x !== 'function') return null
+  const at = (x as unknown as Record<symbol, LensAt | undefined>)[LENS]
+  return at === undefined ? null : at
+}
+
 export interface SubscriptionHandle {
   dispose(): void
 }
@@ -400,6 +420,12 @@ export abstract class DataNode<Out> {
   // null while it has none. The effect phase looks each delta's key up in
   // it once, so a node with no path reader pays one field check.
   paths: PathIndex<Out> | null = null
+  // data 5, D2 (the lens, api/lens.ts): the views made on this node through
+  // a lens, by their operator's dedupKey, so the same operator with the
+  // same arguments on any lens of this node gives one view (a lens keeps
+  // nothing, so the cache is the node's). null until the first; a held
+  // view met there is dropped and made again, as the handle's cache does.
+  lensViews: Map<string, DataNode<any>> | null = null
   readonly scope: Scope | null
   disposed = false
   // null: this node's keys are its own (a plain source, a bucket view, a

@@ -46,7 +46,9 @@
 // difference is of the ways' medians. The bytes line: for each way a
 // fresh source of 100,000 rows, every row handed out (frozen) before, a
 // full GC, each key stepped and read once, a full GC, the heap's growth
-// over 100,000.
+// over 100,000. A lens way steps every key from one root lens, made before
+// the first GC (B2 made this stricter: the first form made a root lens a
+// key, so a step that kept its child on its parent showed nothing).
 //
 // Decided (the frame leaves these open; fixed here, before any lens code
 // ran, in the commit that reads today's handle, B1):
@@ -67,7 +69,12 @@
 // child map is warm after the first sample: from then on its steps are
 // map lookups. Recorded, never judged.
 //
-// Readings: STATUS.md, "fero's slice 4, part 2: the lens, B1".
+// Readings: STATUS.md, "fero's slice 4, part 2: the lens, B1" (today's
+// handle) and "B2" (the lens). At B2, three runs at 10^5 rows miss two
+// lines, after the speed work that section gives: at(k, 'n').get() (344
+// to 381 against 300) and a kept lens's set(v) (196 to 254 against 200).
+// The bars stay; a looser bar is the owner's. Until then m7 is not part
+// of `npm run perf`, and exits 1 on such a run.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m7-lens.ts
 
@@ -295,27 +302,35 @@ for (const N of SIZES) {
 // ── bytes kept a key ──────────────────────────────────────────────────────────
 
 const bkeys = keysOf(BYTES_N)
-function keptBytes(read: (s: any, k: string) => number): number {
+// make(s) gives the way's read of one key; a lens way keeps one root lens
+// for all the keys, as a reader of many keys does (a step that kept its
+// child on the lens it was read from would show here)
+function keptBytes(make: (s: any) => (k: string) => number): number {
   const s = sourceOf(bkeys)
   s[node].each((_k: unknown, r: unknown) => handOut(r))
+  const read = make(s)
   let acc = 0
   gc()
   const h0 = process.memoryUsage().heapUsed
-  for (let i = 0; i < BYTES_N; i++) acc += read(s, bkeys[i])
+  for (let i = 0; i < BYTES_N; i++) acc += read(bkeys[i])
   gc()
   const h1 = process.memoryUsage().heapUsed
   sink += acc + (s[node].rowCount() > 0 ? 0 : 1) // s lives past h1
   return (h1 - h0) / BYTES_N
 }
 const bytes: { name: string; b: number; judged: boolean }[] = []
-bytes.push({ name: 'direct: src.get(k), one deep', b: keptBytes((s, k) => (s[node].get(k) === undefined ? 0 : 1)), judged: false })
+bytes.push({ name: 'direct: src.get(k), one deep', b: keptBytes((s) => (k) => (s[node].get(k) === undefined ? 0 : 1)), judged: false })
 if (HANDLE) {
-  bytes.push({ name: 'handle: d[k][value], one deep', b: keptBytes((s, k) => (s[k][value] === undefined ? 0 : 1)), judged: false })
-  bytes.push({ name: 'handle: d[k].n[value], two deep', b: keptBytes((s, k) => s[k].n[value]), judged: false })
+  bytes.push({ name: 'handle: d[k][value], one deep', b: keptBytes((s) => (k) => (s[k][value] === undefined ? 0 : 1)), judged: false })
+  bytes.push({ name: 'handle: d[k].n[value], two deep', b: keptBytes((s) => (k) => s[k].n[value]), judged: false })
 }
 if (lensMod !== null) {
-  bytes.push({ name: 'lens: d[k].get(), one deep', b: keptBytes((s, k) => (lensMod.lensOf(s[node])[k].get() === undefined ? 0 : 1)), judged: true })
-  bytes.push({ name: 'lens: d[k].n.get(), two deep', b: keptBytes((s, k) => lensMod.lensOf(s[node])[k].n.get()), judged: true })
+  const lensRead = (deep: boolean) => (s: any) => {
+    const L = lensMod.lensOf(s[node])
+    return deep ? (k: string) => L[k].n.get() : (k: string) => (L[k].get() === undefined ? 0 : 1)
+  }
+  bytes.push({ name: 'lens: d[k].get(), one deep', b: keptBytes(lensRead(false)), judged: true })
+  bytes.push({ name: 'lens: d[k].n.get(), two deep', b: keptBytes(lensRead(true)), judged: true })
 }
 
 // ── the report ────────────────────────────────────────────────────────────────

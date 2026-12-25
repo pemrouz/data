@@ -4381,6 +4381,224 @@ What these say before the lens is built:
   boxed number; the gate now counts from w × 10^8 (under 2^30), and only
   the three runs after that change are given here.
 
+### fero's slice 4, part 2: the lens, B2: the lens beside the handle, as built
+
+B2 of the frame above. The lens lives in api/lens.ts, and no entry
+imports it: `lensOf(node)` makes a root lens, and only the tests and
+perf/m7-lens.ts call it. The handle is unchanged. So the main entry's
+cone gains only what the lens needs the other modules to know:
+kernel/node.ts' `LENS` (data's private symbol), `lensAt(x)` and the
+`LensAt` it gives (a lens's node, source and path, and `read()`, the
+value at it now), and `DataNode.lensViews`, the dedup cache of a node's
+operators called through a lens; ops/reactive.ts tells a lens at a path
+by `LENS`, as a reactive argument. The build id moves with them.
+
+**What is built**, item 2 of the frame, each as the frame gives it:
+
+- Steps: a property read gives a new lens one key down, a Proxy over a
+  new function, one handler for every lens. A lens keeps no child map and
+  no method cache, so `d.k !== d.k`, and reading many keys keeps nothing.
+- `at(...keys)`: the same lens as the steps, all keys at once. A number
+  becomes its text; any other key throws, naming its place.
+- A name is a key until it is called: a call takes the last step as the
+  verb, on the lens above it (`d.a.set.set(5)` writes the field named
+  `set`). A call on a root lens throws.
+- The seven probe names (`then`, `toJSON`, `constructor`, `$$typeof`,
+  `asymmetricMatch`, `nodeType`, `subscribe`) read undefined, so `await
+  d` gives the lens back and `JSON.stringify` skips it; a key so named
+  takes `at()`.
+- Symbols are not steps: `[node]`, `Symbol.toPrimitive` and Node's
+  inspector are data's; every other symbol reads undefined.
+- Printing: `typeof` is 'function'; `String(d)` and `console.log(d)`
+  print `[data <op>#<id> .<path>]`, the handle's text.
+- `get()` is the value at the lens now (L1's pick), read as the handle's
+  `[value]` reads it and handed out frozen; any argument throws, naming
+  the key step it may have meant.
+- Writes, each the write the handle makes: `set(v)`, `remove()` and
+  `raf()` at a path below a source's root; `insert`, `patch`, `ingest`
+  and `promote` on a source's root. On a backed source each throws, as
+  the handle's do; on a view each throws, naming it a derived projection.
+  `update(v)` and `tap()` throw, naming what takes their place.
+- Operators on a root lens, a source's or a view's: the view the handle
+  makes, and its root lens. The dedup cache is the node's, so two lenses
+  of one node share it, and a held view is made again. At a path an
+  operator throws (operators on a partition come with D3).
+- A lens at a path given to an operator is a reactive argument: its
+  node, its row (for `bindParam`'s row reader), and an identity of its
+  node and address, so two lenses of one address share one view.
+
+**How a step is made, and why.** The first build held a lens's node,
+source and path in an object on its target, a new path array a step. It
+missed four lines at 10^5 rows (a step's share 173 ns, `at().get()` 428,
+a kept `set(v)` 457) and one at 10^3 (a kept `set(v)` 215). Two causes,
+each read before it was cut:
+
+- Bytes. At 10^5 rows with keys spread, an object made costs about 0.8
+  to 1 ns a byte (three lens-sized objects beside the direct read cost
+  300 ns more at 10^5 and 60 ns at 10^3). A step made about 240 B. Now
+  the target holds the address as a chain: its key, and the target one
+  step up (the root's key is its node and source). A step makes three
+  objects (the bound function, the property block its three symbols
+  fill, the Proxy), about 120 B, and the path is walked when a verb
+  needs it.
+- A fresh path a write. The source keeps a write's path in its delta, so
+  a new array a write is promoted with the delta; the old generation
+  grows and incremental marking starts, at every write. One field below
+  the row (the common write) now takes one frozen path a field name,
+  made once and shared (at most 1,024 names); a longer path is kept on
+  the target the first time it is written. B1's open gap (the handle's
+  kept `update(v)` at 10^5, 807 to 985 ns) has the same shape: the
+  handle makes a new path a write too (writeTarget's slice). That is the
+  likely cause; it was not measured on the handle, which B6 removes.
+
+Tried and left, each slower or bigger by the same readings: a target
+whose prototype holds the inspector (about 50 ns a step more); a bound
+function over a base with its own prototype (V8's slow path); a closure
+as the target; a call with bound arguments and no `apply` trap (more
+bytes a step). Two forms would make fewer bytes: a verb's name sharing
+its parent's target, or one target with a handler a lens. Each changes
+the frame's step ("a Proxy over a new function, one handler shared by
+every lens"), so neither is built: that choice is the owner's.
+
+Decided (the frame leaves these open):
+
+- The address is a chain on the target: each step's key and the target
+  one step up, a root's key its node and source. `lensAt(x)` makes its
+  `LensAt` when asked, so the lens keeps none.
+- `at()` with no keys gives a new lens over the same target (no step).
+- A write's path: one field below the row, a frozen path shared by every
+  lens of that field name; a longer one kept on the target once made.
+- A key of digits at an array-born source's first level is its minted
+  number, as the handle takes it; the source's `ordered` flag says so,
+  and no order is made real.
+- `get()` on a scalar view's path throws at the read, as the handle's
+  `[value]` does, not at the step.
+- A handle given to a lens's operator goes as it is (a set operator's
+  operand); B6 makes every operand a lens.
+- m7's bytes line is stricter: a lens way steps every key from one root
+  lens. The first form made a root lens a key, so a step that kept its
+  child on its parent showed nothing.
+- m7 does not join `npm run perf`: two lines miss at 10^5 (below).
+
+**Not built**, each waiting on an open question: `[value]`, `snapshot()`,
+`each()`, `rowCount()`, `first()`, `last()`, `mirror()` and a mirror's
+move, `dispose()`, and the traps that read rows (`in`, `Object.keys`,
+spread) (L2); assignment and delete, and `set(k, v)` (L3); `connect()`,
+`sink()`, `disconnect()` (L7, and B3's read verbs); `changes()` and
+`past()` (L9); a key named `__proto__` (L11). A call of one throws,
+naming that it is not a verb of the lens yet; the traps and assignment
+fall to the step's own function, so they change nothing of data.
+
+**Tests** (conformance/lens.test.ts, 13 tests, about 1 s). Two seeded
+runs, each a lens world and a handle world on twin runtimes: an
+object-born and an array-born source (40 seeds of 60 steps each) and a
+backed one (30 seeds of 40 steps, the reference backing, read after each
+take and from inside it), each with a filter, a map, an order, a sum, a
+length, a union and a filter whose bound is a lens at a path. Paths one
+to four deep, built of steps and `at()` calls mixed, number keys given
+to `at()` as numbers; set, remove, insert, patch and ingest, in batches
+too; after each, the two worlds read the same values and errors, and
+their sources commit the same batches, keys and paths compared with
+their types. Then each item of item 2 by hand, eleven tests. Each plant
+of the frame, put in a copy of this tree, turned it red:
+
+| plant | red in |
+|---|---|
+| a step keeps its child | the step test (identity), and m7's bytes line: 484.7 and 812.7 B a key against 16 |
+| `at()` keeps a number a number | both seeded runs (an object-born seed reads the wrong row; an array-born one commits a number in a path), and the `at()` test |
+| a symbol let through `at()` | the `at()` test |
+| `then` or `toJSON` as a step | the probe names test (`await`) and what-a-user-sees (JSON) |
+| `get(k)` as a key step | the `get()` test |
+| an operator allowed at a path | the operators test |
+| a write's path one step short at depth 2 | both seeded runs, and the name-is-a-key, `get()`, writes and reactive-argument tests |
+
+**m7** (perf/m7-lens.ts), three runs on the tip, the box under its perf
+lock. Each cell: the three runs' medians, lowest to highest (and their
+median). The base is today's handle on 8e86153, B1's readings above,
+each line's counterpart named there.
+
+| line (bar) | rows | base: today's handle | first build | tip |
+|---|---|---|---|---|
+| 1. bytes kept a key, one deep (≤ 16 B) | 10^5 | 380.7 | 0.2 (the first form of the line) | 0, 0, 0 |
+| 1. bytes kept a key, two deep (≤ 16 B) | 10^5 | 1,052.7 | 0.1 (the first form) | 0, 0, 0 |
+| 2. a step's share, one key (≤ 150) | 10^3 | 76 to 82 (78) | 86.7 | 59.8 to 64.9 (62.4) |
+| | 10^5 | 84 to 85 (85) | 86.2 | 62.2 to 65.2 (64.1) |
+| | 10^6 | 86 to 93 (93) | 83.1 | 62.3 to 74.2 (71.9) |
+| 3, 4. a step's share, keys spread (≤ 150) | 10^3 | 119 to 134 (120) | 89.4 | 58.8 to 76.2 (71.2) |
+| | 10^5 | 418 to 642 (450) | 173.2 FAIL | 124.3 to 148.3 (143.4) |
+| | 10^6 (recorded) | 645 to 684 (662) | 267.6 | 273.4 to 286.8 (276.0) |
+| 5. `at(k, 'n').get()` over the direct read (≤ 300) | 10^3 | 255 to 295 (262) | 205.4 | 117.4 to 155.8 (148.2) |
+| | 10^5 | 835 to 996 (909) | 428.4 FAIL | 344.2 to 381.1 (371.8) FAIL each run |
+| | 10^6 (recorded) | 1,286 to 1,478 (1,423) | 646.8 | 676.4 to 732.8 (693.4) |
+| 6. a kept lens's `get()` over the direct read (≤ 200) | 10^3 | 61 to 68 (68) | 79.5 | 46.0 to 57.8 (57.6) |
+| | 10^5 | 75 to 79 (77) | 67.3 | 56.2 to 67.3 (57.9) |
+| | 10^6 | 81 to 92 (87) | 99.9 | 64.1 to 81.6 (65.6) |
+| 6. a kept lens's `set(v)` over the direct write (≤ 200) | 10^3 | 168 to 196 (183) | 214.8 FAIL | 86.5 to 120.9 (96.7) |
+| | 10^5 | 807 to 985 (977) | 456.6 FAIL | 195.6 to 253.7 (232.4) FAIL in two runs |
+| | 10^6 (recorded) | 138 to 251 (205) | 1,049.7 | 309.9 to 411.2 (313.3) |
+| 8. a write through a kept lens (≤ 300) | 10^3 | as line 6 | 214.8 | 86.5 to 120.9 (96.7) |
+| | 10^5 | as line 6 | 456.6 FAIL | 195.6 to 253.7 (232.4) |
+| | 10^6 (recorded) | as line 6 | 1,049.7 | 309.9 to 411.2 (313.3) |
+| 7. a write through two steps over the direct write (≤ 1,000) | 10^3 | 506 to 587 (559) | 412.3 | 200.2 to 257.0 (221.6) |
+| | 10^5 | 1,058 to 1,344 (1,213) | 509.3 | 182.7 to 395.8 (315.6) |
+| | 10^6 | 1,372 to 1,766 (1,667) | 428.2 | 270.0 to 394.0 (297.4) |
+
+Two runs before these, on the same code, gave line 5 at 10^5 389 and 397,
+and line 6's `set(v)` at 10^5 187 and 266.
+
+**Two lines miss at 10^5, after the speed work above, and the bars
+stay**: `at(k, 'n').get()` (344 to 381 against 300) and a kept lens's
+`set(v)` (196 to 254 against 200). `at()` is two steps (the name `at`
+and its call's keys) and a read, and its keys list is kept on the step it
+makes; at 10^5 rows, keys spread, that is the bytes' cost. The kept
+`set(v)` is the source's write, the shared path, and the call's step (the
+name `set`). Each is the owner's: a looser bar, or one of the two forms
+above that make fewer bytes. Until then m7 is not part of `npm run perf`;
+it runs alone (`node --experimental-strip-types --no-warnings
+--expose-gc perf/m7-lens.ts`) and exits 1 while a line misses.
+
+**m1 to m6**, base (8e86153) against the tip, three rounds taking turns
+under the perf lock; each judged number is the median of its three
+rounds, and a number over 1.10 times the base had three more rounds.
+
+| number | rounds 1 to 3: base, tip (tip/base) | rounds 4 to 6 | a third set, 6 rounds |
+|---|---|---|---|
+| m1 chain/bare ratio | 1.621, 1.498 (0.92) | | |
+| m1 bare, µs a write | 0.689, 0.832 (1.21) | 0.689, 0.758 (1.10) | 0.708, 0.717 (1.01) |
+| m1 chain, µs a write | 1.147, 1.229 (1.07) | | |
+| m2 brush, ms a step | 0.177, 0.179 (1.01) | | |
+| m2 batch, ms a commit | 0.032, 0.037 (1.16) | 0.036, 0.035 (0.97) | |
+| m3 frame-16, best of rounds, µs a record | 0.343, 0.387 (1.13) | 0.403, 0.446 (1.11) | 0.400, 0.359 (0.90) |
+| m3 frame-16 with versions, best | 0.475, 0.383 (0.81) | 0.551, 0.528 (0.96) | 0.423, 0.524 (1.24) |
+| m3 frame-16 at 10^6 keys, best | 1.631, 1.637 (1.00) | | |
+| m4 B1 retention, B a record, batch512 / batch16 | 132.9 / 128.7, 133.1 / 128.9 (1.00) | | |
+| m4 B2 update residual, B a record | -1.00, -1.09 (both under 64) | | |
+| m4 B3 33 sinks over 1, best | 1.145, 1.232 (1.08) | | |
+| m4 B4 32 suppressed sinks over 0, best | 0.451, 0.410 (0.91) | | |
+| m4 B5 disposed hook over never hooked, best | 0.585, 0.569 (0.97) | | |
+| m5 D1 to D4, ms (copies exact in every run) | 151.8 / 87.6 / 137.8 / 32.1, 151.8 / 94.5 / 146.4 / 32.9 (1.00 / 1.08 / 1.06 / 1.02) | | |
+| m6 K = 10,000 over K = 0 | 0.836, 1.236 (1.48) | 1.166, 1.187 (1.02) | |
+
+Read: every gate passed in every run but two, both m6's bar: the base in
+round 5 (1.466) and the tip in round 6 (1.675), the box's noise (D1's
+review read 0.805 to 1.282 on one tree; a single run here 0.44 to 2.23).
+Four numbers were over 1.10 after rounds 1 to 3 and had three more. Two
+of them stayed just over (m1's bare write 1.100, m3's frame-16 best
+1.11), so a third set of six rounds took turns on the base, the tip, and
+the tip with the cache kept in a WeakMap by node in place of the field
+(the only change B2 makes to a node's shape): m1's bare write 0.708,
+0.717 and 0.702 µs; m3's frame-16 best 0.400, 0.359 and 0.359; frame-16
+with versions 0.423, 0.524 and 0.447 (over, where the first two sets
+read it under, 0.81 and 0.96). Across the three sets the base's medians
+of m1's bare write read 0.689, 0.689 and 0.708 and the tip's 0.832,
+0.758 and 0.717; single runs of one tree move 10 to 25 percent. B2
+changes no write path: a node made sets one more field to null, and a
+view made asks `lensAt` of each reactive argument; the WeakMap form,
+which adds no field, reads as the field form does within that noise. So the field
+stays, where the frame puts the cache. By the rule's letter m1's bare
+write and m3's frame-16 best were over after the second set; whether
+that counts against B2, after the third set, is the owner's.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -5126,5 +5344,21 @@ million rows read at fero's batch line or over it.
   the build and its smoke ok, the tarball 47 files. fero's TypeScript
   suites, `data` linked to this tree, 794/794 on a second run (one
   client test failed once on the first). The site's honesty audit was
+  not run (no Playwright here); `site/lib` and `site/gen` were made
+  again.
+- 2026-12-25 — THE LENS BESIDE THE HANDLE (D2's B2; see "the lens, B2"
+  above): api/lens.ts, imported by no entry; the kernel tells a lens by
+  `LENS` and `lensAt`, keeps a lens operator's dedup cache on the node,
+  and ops/reactive.ts takes a lens at a path as a reactive argument. The
+  handle is unchanged. No clause changed (`SCHEDULE_VERSION` 6), no
+  public verb. conformance/lens.test.ts holds the lens to the handle on
+  twin runtimes, seeded; each of the frame's seven plants turns it, or
+  m7's bytes line, red. m7 reads every line within its bar but two at
+  10^5 rows (`at(k, 'n').get()`, a kept lens's `set(v)`), for the
+  owner; it is not part of `npm run perf`. m1 to m6 read base against
+  tip in three sets. Suite 805/805, the four type programs clean, the
+  build and its smoke ok. fero's client and derive suites, `data`
+  linked to this tree's build, 634/634 (its server suite needs fero's
+  native addon built, and was not run). The site's honesty audit was
   not run (no Playwright here); `site/lib` and `site/gen` were made
   again.

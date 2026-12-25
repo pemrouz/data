@@ -52,7 +52,7 @@
 // see integration notes); the handle symbols are recovered via Symbol.for.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import { DataNode, SourceNode, setOwn } from '../kernel/node.ts'
+import { DataNode, SourceNode, lensAt, setOwn } from '../kernel/node.ts'
 import { materializeOut } from '../kernel/textkeys.ts'
 import { connectKey } from '../kernel/paths.ts'
 import type { Runtime } from '../kernel/runtime.ts'
@@ -94,6 +94,20 @@ function materializeNode(n: DataNode<any>): unknown {
 }
 
 export function reactiveArg(arg: unknown): ReactiveArg {
+  // data 5, D2: a lens (api/lens.ts) is a function, told apart by data's
+  // private symbol before anything takes it for the user's; it reads as its
+  // get() does, and keys as a child handle at its path does (its text is
+  // the handle's: `[data <op>#<id> .<path>]`)
+  const lens = lensAt(arg)
+  if (lens !== null) {
+    const n = lens.node
+    return {
+      isReactive: true,
+      node: n,
+      identity: `@${n.id}:${String(arg)}`,
+      current: () => lens.read(),
+    }
+  }
   if (arg instanceof DataNode) {
     const n = arg
     return {
@@ -127,18 +141,18 @@ export function reactiveArg(arg: unknown): ReactiveArg {
 // the last value handed on, the one the owner holds: handing it again was a
 // write of the same leaf into the param source, which sends nothing,
 // SourceNode's clause 8 drop, or bounds equal to between's). A child handle
-// of a source (plain or backed) is a reader of its row in the source's path
-// index (kernel/paths.ts connectKey, data 5, D1's review), so only the
-// commits that touch its row reach it, at the place an effect of the source
-// would be told; any other arg is an EffectEntry on its node, told every
-// commit. (Each was an effect, and each commit of its source queued one
-// param write per view, moved or not: the cascade cap counts queued writes,
-// so 1,000 such views made every write to the source throw the cap's
-// error.) The construction-time seed is NOT emitted: connect only
-// subscribes; the initial value is returned. The subscription is owned by
-// the owner: disposing the owner (directly or via its scope chain, which
-// disposes its nodes) detaches the subscription before the node's own
-// teardown.
+// of a source (plain or backed), or a lens at a path of one, is a reader of
+// its row in the source's path index (kernel/paths.ts connectKey, data 5,
+// D1's review), so only the commits that touch its row reach it, at the
+// place an effect of the source would be told; any other arg is an
+// EffectEntry on its node, told every commit. (Each was an effect, and each
+// commit of its source queued one param write per view, moved or not: the
+// cascade cap counts queued writes, so 1,000 such views made every write to
+// the source throw the cap's error.) The construction-time seed is NOT
+// emitted: connect only subscribes; the initial value is returned. The
+// subscription is owned by the owner: disposing the owner (directly or via
+// its scope chain, which disposes its nodes) detaches the subscription
+// before the node's own teardown.
 
 // The api's (set once at its load, ops importing no api): a child handle of
 // a source as that source and its row key, else null.
@@ -173,7 +187,15 @@ export function bindParam<T>(owner: DataNode<any>, arg: unknown, onChange: (v: T
     last = v
     onChange(v)
   }
-  const row = rowOfArg(arg)
+  // a lens at a path of a source is the reader of its row, as a child
+  // handle is: read off the lens itself (kernel's LENS), not the api's hook
+  const lens = lensAt(arg)
+  const row =
+    lens === null
+      ? rowOfArg(arg)
+      : lens.source !== null && lens.path.length > 0
+        ? { source: lens.source, key: lens.path[0] as RowKey }
+        : null
   const handle =
     row !== null && row.source === argNode
       ? connectKey(argNode, row.key, { origin: null, apply: tell })
