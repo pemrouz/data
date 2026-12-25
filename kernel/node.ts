@@ -1151,8 +1151,10 @@ function hold(n: DataNode<any>, making = false): void {
 // post-commit state and the batch's own deltas are not redelivered. The
 // returned handle is live immediately: dispose() before the deferred attach
 // cancels it; after, it forwards. The ambient scope is captured at CALL time
-// (the deferred connect may run outside the caller's scope frame).
-export function attachSettled(runtime: Runtime, attach: () => SubscriptionHandle): SubscriptionHandle {
+// (the deferred connect may run outside the caller's scope frame). owned
+// false (data 5, D2: a lens's link, which its scope holds itself, and whose
+// end disposes this handle): the handle joins no scope.
+export function attachSettled(runtime: Runtime, attach: () => SubscriptionHandle, owned = true): SubscriptionHandle {
   if (!runtime.midBatch) return attach()
   let inner: SubscriptionHandle | null = null
   let dead = false
@@ -1165,7 +1167,7 @@ export function attachSettled(runtime: Runtime, attach: () => SubscriptionHandle
       if (inner) inner.dispose()
     },
   }
-  currentScope()?.add(handle as unknown as { dispose(): void })
+  if (owned) currentScope()?.add(handle as unknown as { dispose(): void })
   return handle
 }
 

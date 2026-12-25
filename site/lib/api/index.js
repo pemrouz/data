@@ -24,7 +24,7 @@ import { DataNode, SourceNode, attachSettled, handOut, leafAt, lensAt, makeAll }
                                                                         
 import { RESERVED,                     } from '../contract/index.js'
                                                                                
-import { V2RecordSink, materialize,                 } from '../compat/v2-records.js'
+import { V2RecordSink, PathRecords, materialize,                 } from '../compat/v2-records.js'
 import { currentScope } from '../kernel/scope.js'
 import { installReactive, setRowOfArg } from '../ops/reactive.js'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.js'
@@ -33,7 +33,6 @@ import { BackedSource } from '../seam/backed.js'
 import { commitSink,             } from '../seam/commit.js'
 import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable,              } from '../kernel/textkeys.js'
 import { connectKey } from '../kernel/paths.js'
-                                                  
                                                     
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
@@ -241,57 +240,6 @@ function connectPath(
 // connectPath's records, clone-free or not (one function each, shared)
 const asIs =    (v   )    => v
 const cloned =    (v   )    => (v === undefined ? v : (structuredClone(v)     ))
-
-// A path reader's entry (kernel/paths.ts KeyEntry): what it keeps, as
-// fields, and its delivery, one method for all of them, so a reader holds
-// no closure of its own (D1's review: the heap a reader holds).
-class PathRecords                          {
-           out                             
-           rest       // the reader's path below the row
-           clone                
-           origin                    
-  constructor(out                             , rest      , clone                , origin                    ) {
-    this.out = out
-    this.rest = rest
-    this.clone = clone
-    this.origin = origin
-  }
-
-  apply(d               )       {
-    const out = this.out
-    const rest = this.rest
-    const clone = this.clone
-    if (d.op === 'remove') {
-      const prevLeaf = leafAt(d.prev, rest)
-      if (rest.length === 0 || prevLeaf !== undefined) out({ type: 'remove', key: [], value: clone(prevLeaf) })
-      return
-    }
-    if (d.op === 'add') {
-      const leaf = leafAt(d.row, rest)
-      out({ type: 'update', key: [], value: clone(leaf) })
-      return
-    }
-    // update: relate d.path to our subtree path (rest); a step that is
-    // the same value needs no String() of either
-    const p = d.path
-    let i = 0
-    while (i < p.length && i < rest.length && (p[i] === rest[i] || String(p[i]) === String(rest[i]))) i++
-    if (i === rest.length) {
-      // edit AT or BELOW the subtree — relative key path
-      const rel           = []
-      for (let j = rest.length; j < p.length; j++) rel.push(String(p[j]))
-      if (d.deleted === true) out({ type: 'remove', key: rel, value: clone(leafAt(d.prev, p)) })
-      else out({ type: 'update', key: rel, value: clone(leafAt(d.row, p)) })
-    } else if (i === p.length) {
-      // write ABOVE the subtree (incl. whole-row path []) — diff our leaf
-      const oldLeaf = leafAt(d.prev, rest)
-      const newLeaf = leafAt(d.row, rest)
-      if (Object.is(oldLeaf, newLeaf)) return
-      if (newLeaf === undefined) out({ type: 'remove', key: [], value: clone(oldLeaf) })
-      else out({ type: 'update', key: [], value: clone(newLeaf) })
-    } // else: disjoint sibling path — not ours
-  }
-}
 
 function writeTarget(state             )                                                                       {
   if (state.source === null || state.path.length === 0)

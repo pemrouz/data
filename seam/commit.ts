@@ -130,7 +130,8 @@ export class Commit<T = unknown> {
   }
 }
 
-function noBytes(this: unknown, k: string, v: unknown): unknown {
+// (data 5, D2: a lens's path link writes its c.text() with it too)
+export function noBytes(this: unknown, k: string, v: unknown): unknown {
   const raw = (this as Record<string, unknown>)[k] // before its toJSON (a Buffer's)
   if (raw !== null && typeof raw === 'object' && (ArrayBuffer.isView(raw) || raw instanceof ArrayBuffer))
     throw new TypeError(

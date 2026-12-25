@@ -56,10 +56,11 @@ import { backedOf, nextStamp } from './node.js'
 import { currentScope } from './scope.js'
 
 // What a reader gives: its origin (clause 6: null, told every commit) and
-// what it is told, the one delta of its key in a commit.
+// what it is told, the one delta of its key in a commit, with the commit's
+// origin (data 5, D2: a lens's path link hands it on as c.origin).
                               
                                      
-                             
+                                                  
  
 
 // One reader of one key, and its handle (connectKey gives the reader

@@ -56,10 +56,11 @@ import { backedOf, nextStamp } from './node.ts'
 import { currentScope } from './scope.ts'
 
 // What a reader gives: its origin (clause 6: null, told every commit) and
-// what it is told, the one delta of its key in a commit.
+// what it is told, the one delta of its key in a commit, with the commit's
+// origin (data 5, D2: a lens's path link hands it on as c.origin).
 export interface KeyEntry<T> {
   readonly origin: OriginToken | null
-  apply(d: RowDelta<T>): void
+  apply(d: RowDelta<T>, origin: OriginToken): void
 }
 
 // One reader of one key, and its handle (connectKey gives the reader

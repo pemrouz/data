@@ -4731,6 +4731,133 @@ B5 asks `lensAt` of each argument, but the build is not timed), and
 six rounds taking turns read it 35.6 on the base, 32.9 on B2 and 34.5
 on B5. So no number is over at the end.
 
+### fero's slice 4, part 2: the lens, B3: the read verbs, as built
+
+B3 of the frame above, by the picks L4 to L7 and L9 (V5-85). The verbs
+live in api/lens.ts, which no entry imports yet. The kernel gives them
+two small things, and the build id moves with them: `attachSettled`
+takes `owned` (false: the attach makes no hold in the current scope,
+since a link holds its own), and a path reader's `apply(d, origin)` is
+handed its commit's origin (kernel/paths.ts, `Runtime.withPaths`).
+`PathRecords`, the records at a path that today's `connect([], …)` at a
+child handle gives, moves from api/index.ts to compat/v2-records.ts, so
+a lens's path link makes its `c.recs()` with the same code; seam's
+`noBytes` is exported for its `c.text()`.
+
+**What is built**, item 3 of the frame, by the picks:
+
+- `connect(fn)` on a root lens: part 1's `sink(fn)` code (`commitSink`),
+  `fn(value, c)` with part 1's commit object. Its first call comes at
+  once between commits, at the batch's commit inside a batch (not told
+  the batch), and with the commit in flight inside an effect: the attach
+  is `attachSettled`'s, as a sink's is (L4 (a)).
+- `connect(fn)` at a path: a reader of its row in the source's path
+  index (D1's `connectKey`), so a commit that does not touch the row
+  costs it nothing. It is called by data's rule: a write at or below the
+  path when the value there is not the one it last gave (`Object.is`); a
+  write above, only when the value there changed; a write beside it,
+  never. The rule is stated outright: a write beside the path whose value
+  there reads otherwise after it (only a write below a string or a
+  number row can do that: it makes the row an object, and a read through
+  a string reads the string's own methods) keeps the new value and
+  calls nothing. `value` is the value at the path, frozen as every read
+  freezes. On a view, the first key is a row key as the view gives it (a
+  view whose keys are numbers takes `at(0)` or `[0]`).
+- `c` at a path (L5 (a)): `first`, `origin`, and `diff` with one entry,
+  `{ op, key, row, prev, path, version }`: `row` and `prev` are the
+  values at the path, `path` the write's path below it (`[]` for a write
+  at or above it), `version` the row's, `op` an add where the value was
+  `undefined`, a remove where it is now, an update otherwise. `recs()`
+  gives the records relative to the path as today's `connect([], …)`
+  there gives them (by reference, frozen), `text()` their JSON. Each part
+  is made only when read, and `c` is frozen.
+- `connect(fn)` on a scalar view: called when its value changes
+  (`Object.is`); the value is not frozen, as `get()` gives it (a scalar
+  is no row); `c.diff`'s entry has no key.
+- `connect()` with no function (or with options only) is a loop: `for
+  await (const [value, c] of lens.connect())` gives the newest value each
+  turn, with `c.first` and `c.diff` merged since the last turn (one entry
+  a row, the first `prev` kept); a turn has no `recs()` or `text()`, and
+  each throws naming `connect(fn)`. Commits made after `connect()` and
+  before the loop starts fold into its first turn. `break`, or a throw
+  out of the loop's body, ends the link. A handle made with a function is
+  no loop.
+- The handle is `{ value, disconnect }` for every form (L6 (a)).
+  `disconnect` is bound and safe twice. `value` is the link's value (a
+  root link's lens, the value a path or scalar link last gave, the value
+  now for the records and the `obj[prop]` forms) and throws after the
+  end, naming the ends. A link ends at `disconnect()`, `{ signal }`, a
+  loop's `break`, or the end of the scope current when it was made;
+  every end goes through one place and lets go of the others' holds.
+  data holds one `abort` listener a signal, for the set of links on it,
+  and drops it with the last; a signal that had aborted gives a link born
+  ended, never called. `until`, `once`, `from`, `ready` and `closed` are
+  refused, naming the ends data has.
+- `connect(records)` and `connect(obj, prop)` stay, at a root and at a
+  path, giving what the handle gives (L7 (a)); the records form keeps its
+  `origin`, `clone` and `initial`. `connect(anchor, fn)` is refused,
+  naming `connect(fn)` and `c.recs()`. `sink(obj)` stays on a root lens,
+  the object form, until part 1's open point is answered; `sink(fn)` is
+  refused, naming `connect(fn)`.
+- `disconnect()` on a lens throws, naming the handle's; `changes()` and
+  `past()` throw: data keeps no log (L9 (a)).
+
+Decided (the frame leaves these open):
+
+- A root link's `value`, and the value its `fn` is given, is the lens
+  `connect()` was called on, an address still after the end.
+- A link's own kernel subscription joins no scope (`owned` false); the
+  link joins it, and its end leaves it. So a scope's end and
+  `disconnect()` are one end, and a scope never holds an ended link.
+- A first call that throws makes no link: the throw goes to
+  `connect()`'s caller, as a sink's does.
+- `c.diff`'s `op` at a path is read from the values there, so a field
+  that comes is an add and one that goes is a remove, though the row's
+  delta is an update.
+- A loop's merged entry keeps the write's path when two turns' paths are
+  the same, the common part when they differ, `[]` when none.
+- `connect(fn)` takes `{ signal }` only; the records form also its own
+  three options.
+- The handle's `value` for the records and the `obj[prop]` forms reads
+  the lens now, since those forms keep no value of their own.
+
+**Tests** (conformance/lens-links.test.ts, 20 tests, about 0.8 s). The
+seeded test runs a lens world and a handle world over the same steps,
+40 seeds, object-born and array-born sources, 50 steps each: links at a
+path one to four deep (on the source, a filter and a map), on roots and
+on a sum, made between steps and inside a step's batch, ended now and
+then (twice, at random). A path link of the source is checked against
+the handle's `connect([], …)` at the same path, folding its records
+from the value before to the value after, and against the rule stated
+outright (a write above, at, below or beside the path, and whether the
+value there is the object it was); a root link against the handle's
+`sink(fn)`; the sum against its records. Over a backed source, 20 seeds
+of takes against the handle's `connect([], …)`. The loop is seeded too,
+its turns taken at random points. Then E-56's 17 lifetime cases, every
+end twice and in each order (`disconnect()`, an abort, the scope's end,
+a `break`), the first call's three moments, `c` at a path, a path link on
+a view, the records and `obj[prop]` forms against the handle's, and the
+refusals. Each plant of the frame, put in a copy of this tree alone:
+
+| plant | red in |
+|---|---|
+| a link told of a write beside it (the beside rule taken out) | the seeded test |
+| one told of a write above that left its value the same object | the seeded test, the backed test, the loop test |
+| `disconnect()` twice throwing | lifetimes 1, 2, 2b; every end twice; the seeded test; the records form |
+| an end that leaves its signal's listener | lifetimes 1, 2, 2b; lifetime 7; every end twice |
+| a listener a link on one signal (counted) | lifetimes 1, 2, 2b; lifetime 7; every end twice |
+| a `break` that leaves the link live | lifetime 5; lifetime 11; every end twice |
+| a path link's value not frozen | the seeded test |
+
+Found on the way, the owner's: data's reads freeze an array's items but
+not a field named on the array (a write of a field below an array keeps
+the array and sets the name on it, clause 10's law), so such a field
+comes out unfrozen from today's `[value]` as from the lens; the test
+checks the lens freezes as the handle's read does. And a write below a
+string row leaks the string's characters into the row it makes
+(`{ "0": "x", "1": "y", n: 2 }`), where clause 10c makes a clean object
+below a string field.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -4850,9 +4977,9 @@ which fero copies or keeps out until its shape rule.
   decided before the code", above), and of its plan B1, B2 and B5 are
   built (2026-12-25: the readings, the lens beside the handle, and a
   lens told apart where a handle is). The owner answered the frame's
-  L1 to L11 on 2026-12-25, every pick (fero's V5-85), so B3 and B4
-  come next, with the speed work on m7's lines that miss at 10^5 rows
-  (the B2 section); then B6 and B7.
+  L1 to L11 on 2026-12-25, every pick (fero's V5-85), and B3 is built
+  (the read verbs); B4 comes next, with the speed work on m7's lines
+  that miss at 10^5 rows (the B2 section); then B6 and B7.
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -5512,3 +5639,16 @@ million rows read at fero's batch line or over it.
   and derive suites, `data` linked to this tree's build, 634/634. The
   site's honesty audit was not run (no Playwright here); `site/lib` and
   `site/gen` were made again.
+- 2026-12-25 — THE LENS'S READ VERBS (D2's B3; see "the lens, B3"
+  above): `connect(fn)` on a root, at a path and on a scalar view,
+  `connect()` as a loop, the handle `{ value, disconnect }` and its four
+  ends, `connect(records)` and `connect(obj, prop)`, by the owner's picks
+  L4 to L7 and L9. Still in api/lens.ts, imported by no entry; the kernel
+  gains `attachSettled`'s `owned` and a path reader's origin, and
+  `PathRecords` moves to compat. No clause changed (`SCHEDULE_VERSION`
+  6), no public verb. conformance/lens-links.test.ts holds the links to
+  the handle and to data's rule stated outright, seeded, with E-56's 17
+  lifetime cases; each of the frame's six plants turns it red. Suite
+  833/833, the four type programs clean, the six perf gates green.
+  fero's suites were not run. The site's honesty audit was not run (no
+  Playwright here); `site/lib` and `site/gen` were made again.

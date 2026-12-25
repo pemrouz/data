@@ -13,10 +13,11 @@
 // against recorded v2 streams is the M2+ gate (see plans/v3/PLAN.md §7.6).
 
 import type { ChangeRecordV2 } from '../contract/index.ts'
-import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
+import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
 import { attachSettled, leafAt, setOwn } from '../kernel/node.ts'
 import type { DataNode, SubscriptionHandle } from '../kernel/node.ts'
 import { outward, type Outward } from '../kernel/textkeys.ts'
+import type { KeyEntry } from '../kernel/paths.ts'
 
 const sclone = (v: unknown) => (v === undefined ? v : structuredClone(v))
 const ident = (v: unknown) => v
@@ -132,6 +133,60 @@ export class V2RecordSink<T> {
     }
 
     if (batch.scalar) this.out({ type: 'update', key: [], value: this.c(batch.scalar.next) })
+  }
+}
+
+// A path reader's records (W14, api/index.ts connectPath; data 5, D1): the
+// v2 records of a subtree, RELATIVE to it, told by the source's path index
+// (kernel/paths.ts KeyEntry). What it keeps, as fields, and its delivery,
+// one method for all of them, so a reader holds no closure of its own
+// (D1's review: the heap a reader holds). data 5, D2: a lens's path link
+// makes its c.recs() with it too (api/lens.ts).
+export class PathRecords implements KeyEntry<any> {
+  readonly out: (r: ChangeRecordV2) => void
+  readonly rest: Path // the reader's path below the row
+  readonly clone: <V>(v: V) => V
+  readonly origin: OriginToken | null
+  constructor(out: (r: ChangeRecordV2) => void, rest: Path, clone: <V>(v: V) => V, origin: OriginToken | null) {
+    this.out = out
+    this.rest = rest
+    this.clone = clone
+    this.origin = origin
+  }
+
+  apply(d: RowDelta<any>): void {
+    const out = this.out
+    const rest = this.rest
+    const clone = this.clone
+    if (d.op === 'remove') {
+      const prevLeaf = leafAt(d.prev, rest)
+      if (rest.length === 0 || prevLeaf !== undefined) out({ type: 'remove', key: [], value: clone(prevLeaf) })
+      return
+    }
+    if (d.op === 'add') {
+      const leaf = leafAt(d.row, rest)
+      out({ type: 'update', key: [], value: clone(leaf) })
+      return
+    }
+    // update: relate d.path to our subtree path (rest); a step that is
+    // the same value needs no String() of either
+    const p = d.path
+    let i = 0
+    while (i < p.length && i < rest.length && (p[i] === rest[i] || String(p[i]) === String(rest[i]))) i++
+    if (i === rest.length) {
+      // edit AT or BELOW the subtree — relative key path
+      const rel: string[] = []
+      for (let j = rest.length; j < p.length; j++) rel.push(String(p[j]))
+      if (d.deleted === true) out({ type: 'remove', key: rel, value: clone(leafAt(d.prev, p)) })
+      else out({ type: 'update', key: rel, value: clone(leafAt(d.row, p)) })
+    } else if (i === p.length) {
+      // write ABOVE the subtree (incl. whole-row path []) — diff our leaf
+      const oldLeaf = leafAt(d.prev, rest)
+      const newLeaf = leafAt(d.row, rest)
+      if (Object.is(oldLeaf, newLeaf)) return
+      if (newLeaf === undefined) out({ type: 'remove', key: [], value: clone(oldLeaf) })
+      else out({ type: 'update', key: [], value: clone(newLeaf) })
+    } // else: disjoint sibling path — not ours
   }
 }
 
