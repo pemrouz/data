@@ -17,7 +17,8 @@
 //   view has settled, in attach order among the node's effects. Readers and
 //   effects take their stamps from one counter (node.ts nextStamp) as they
 //   attach, and the runtime tells a node's effects and the readers it found
-//   merged by stamp (Runtime.commitOnce).
+//   merged by stamp (Runtime.withPaths, which commitOnce's effect phase
+//   calls for a node with an index).
 // - Who: a reader disposed (by itself, another reader or an effect) is told
 //   nothing more, in that commit too; one made in the commit (its bornSeq;
 //   clause 7's deferred attach among them) is told from the next; one with
@@ -32,7 +33,11 @@
 // of the backing a new key), or waits by its text while the key has no row.
 // In a commit a hit is checked against the key cache (textOf, filled at the
 // take's end for every delta, so no backing call): the number must still
-// name the slot's key, else the slot waits again. A miss, while some slot
+// name the slot's key, else the slot waits again. That check is a guard
+// only: it cannot fire while the backing keeps B6 and the source listens
+// (a key keeps its number within a take, and the remove that frees a number
+// is always told, since a reader makes the source listen), so it would
+// catch only a remove the index missed. A miss, while some slot
 // waits, reads textOf and looks among the waiting: an add that brings a key
 // with no row files it under its number. A remove sends the slot back to
 // waiting, since the key may come back at another number (B6 keeps a key's
@@ -57,24 +62,30 @@ import { currentScope } from './scope.js'
                              
  
 
-// One reader of one key. Its function and origin are kept on it, so
-// telling it reads this one object (the entry is only its this).
-export class KeyReader    {
-           fn                          
-           self             
+// One reader of one key, and its handle (connectKey gives the reader
+// itself, so a reader is one object besides its entry). Its origin is kept
+// on it, so choosing whom to tell reads this one object.
+export class KeyReader                                  {
+           entry             
            origin                    
            at         // its attach stamp: its place among the node's effects
            bornSeq         // the commit it was made in (Runtime.connectSeq)
            slot         
+           index               // the index it was filed in
   dead = false
   next                      = null // the next reader of its key
-  constructor(entry             , at        , bornSeq        , slot         ) {
-    this.fn = entry.apply
-    this.self = entry
+  constructor(entry             , at        , bornSeq        , slot         , index              ) {
+    this.entry = entry
     this.origin = entry.origin
     this.at = at
     this.bornSeq = bornSeq
     this.slot = slot
+    this.index = index
+  }
+
+  // told nothing more (PathIndex.leave)
+  dispose()       {
+    this.index.leave(this)
   }
 }
 
@@ -114,6 +125,12 @@ export class PathIndex    {
           mask = 1023
           filed = 0 // keys filed under a bit now
           stale = 0 // bits set for keys no longer filed (at most)
+  // The work its commits did, counted (perf/m6-paths.ts's count line, which
+  // must bite on the index itself whatever the clock says): the Map
+  // lookups the filter let through (byKey, and a numbered node's waiting
+  // keys) and the readers visited in the slots found.
+  lookups = 0
+  visited = 0
   // The commit in flight: the readers to tell and the delta each is given,
   // in stamp order, made once for the batch (collect) and let go of when
   // they are told (done). An index dropped while its readers are told (its
@@ -128,6 +145,14 @@ export class PathIndex    {
     this.dom = node.domain
     this.byText = this.dom === null ? null : new Map()
     this.waiting = this.dom === null ? null : new Map()
+  }
+
+  // Its readers, and the keys they hold (slots filed), for the tests.
+  get readers()         {
+    return this.size
+  }
+  get slots()         {
+    return (this.byText ?? this.byKey).size
   }
 
   // ── readers coming and going ───────────────────────────────────────────────
@@ -264,10 +289,19 @@ export class PathIndex    {
 
   // ── a commit ───────────────────────────────────────────────────────────────
 
+  // The filter alone: false when no reader holds key (never false for a
+  // key filed). The runtime asks it for a plain node's one-row batch with no
+  // effect, the most common commit, before it calls withPaths at all.
+  mayHold(key        )          {
+    const b = keyBit(key) & this.mask
+    return (this.bits[b >>> 5] & (1 << (b & 31))) !== 0
+  }
+
   // The readers batch b tells, and the delta each is given, into told and
   // deltas (stamp order); their count. Made once for a batch: a numbered
   // node's in the runtime's early pass, before any attach or effect, and
-  // then read again at its turn.
+  // then read again at its turn (for: a plain node's is made at its turn
+  // only, so it keeps no note of the batch).
   collect(b                , seq        )         {
     if (this.for === b) return this.told.length
     const told = this.told
@@ -283,16 +317,19 @@ export class PathIndex    {
       const byKey = this.byKey
       const bits = this.bits
       const mask = this.mask
+      let looks = 0
       for (let i = 0; i < rows.length; i++) {
         const d = rows[i]
         const b = keyBit(d.key) & mask
         if ((bits[b >>> 5] & (1 << (b & 31))) === 0) continue // no reader holds it
+        looks++
         const s = byKey.get(d.key)
         if (s !== undefined && this.pick(s, d, seq, origin, false)) hits++
       }
+      this.lookups += looks
     } else hits = this.numbered(rows, seq, origin)
     if (hits > 1) this.inStampOrder()
-    this.for = b
+    if (this.byText !== null) this.for = b
     return told.length
   }
 
@@ -307,7 +344,13 @@ export class PathIndex    {
     for (let i = 0; i < rows.length; i++) {
       const d = rows[i]
       const b = keyBit(d.key) & this.mask
-      let s = (this.bits[b >>> 5] & (1 << (b & 31))) === 0 ? undefined : byKey.get(d.key)
+      let s                      = undefined
+      if ((this.bits[b >>> 5] & (1 << (b & 31))) !== 0) {
+        this.lookups++
+        s = byKey.get(d.key)
+      }
+      // a guard only (above): under B6, with every remove told, a hit's
+      // number still names its key
       if (s !== undefined && dom.textOf(d.key) !== s.text) {
         this.wait(s)
         s = undefined
@@ -315,6 +358,7 @@ export class PathIndex    {
       if (s === undefined) {
         if (waiting.size === 0 || d.op === 'remove') continue
         const t = dom.textOf(d.key)
+        this.lookups++
         s = waiting.get(t)
         if (s === undefined) continue
         waiting.delete(t)
@@ -332,7 +376,9 @@ export class PathIndex    {
   // only if one is told.
           pick(s         , d             , seq        , origin             , text         )          {
     let given                     = null
+    let seen = 0
     for (let r = s.first; r !== null; r = r.next) {
+      seen++
       if (r.dead || r.bornSeq === seq) continue
       const o = r.origin
       if (o !== null && o === origin) continue // echo suppression (clause 6)
@@ -340,15 +386,35 @@ export class PathIndex    {
       this.told.push(r)
       this.deltas.push(given)
     }
+    this.visited += seen
     return given !== null
   }
 
   // Readers of more than one key: by stamp (stable, so a reader's deltas
-  // keep their order).
+  // keep their order). A few (the usual case: a commit of a few rows) by an
+  // insertion sort in place over the two lists, which makes nothing; more
+  // by an index sort, so a big batch is not quadratic.
           inStampOrder()       {
     const told = this.told
     const deltas = this.deltas
     const n = told.length
+    if (n <= 32) {
+      for (let i = 1; i < n; i++) {
+        const r = told[i]
+        const at = r.at
+        if (told[i - 1].at <= at) continue
+        const d = deltas[i]
+        let j = i - 1
+        while (j >= 0 && told[j].at > at) {
+          told[j + 1] = told[j]
+          deltas[j + 1] = deltas[j]
+          j--
+        }
+        told[j + 1] = r
+        deltas[j + 1] = d
+      }
+      return
+    }
     const ix = new Array        (n)
     for (let i = 0; i < n; i++) ix[i] = i
     ix.sort((a, b) => told[a].at - told[b].at || a - b)
@@ -366,7 +432,7 @@ export class PathIndex    {
       this.told.length = 0
       this.deltas.length = 0
     }
-    this.for = null
+    if (this.for !== null) this.for = null
   }
 }
 
@@ -408,7 +474,10 @@ function textDelta   (d             , key        )              {
 // node's text key. Told, from the next commit (or this one, made outside
 // one), the one delta of its key in each commit of n, as above. Throws as
 // connect does on a node that cannot be built on (a broken backed source).
-// The handle is owned by the scope it is made in, as connect's is.
+// The handle is owned by the scope it is made in, as connect's is. A raw
+// call with a NaN key finds the row the Store holds at NaN: both Maps
+// compare keys by SameValueZero (get() never makes such a key: it gives
+// text, or a whole number for an array-born source).
 export function connectKey   (n             , key        , entry             )                     {
   n.assertUsable()
   let idx = n.paths
@@ -419,17 +488,11 @@ export function connectKey   (n             , key        , entry             )  
   const num = slot === undefined && n.domain !== null ? n.domain.numOfText(String(key)) : key
   if (idx === null) idx = n.paths = new PathIndex   (n)
   if (slot === undefined) slot = idx.file(key, num)
-  const r = new KeyReader   (entry, nextStamp(), n.runtime.connectSeq(), slot)
+  const r = new KeyReader   (entry, nextStamp(), n.runtime.connectSeq(), slot, idx)
   idx.add(r)
-  const index = idx
-  const handle                     = {
-    dispose() {
-      index.leave(r)
-    },
-  }
-  currentScope()?.add(handle                                  )
+  currentScope()?.add(r)
   // data 5: a backed source's first listener of this kind came (unless a
   // scope that had ended disposed it just above)
   if (made && !r.dead) backedOf(n)?.effectsMoved()
-  return handle
+  return r
 }
