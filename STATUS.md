@@ -3294,6 +3294,152 @@ before the code.
     ceiling moved, m6's bar), `npm run build` and `npm run pack:check`,
     and fero's TypeScript suites against this build.
 
+### What landed: path subscriptions found by key (D1)
+
+Built as decided above, in this order: the frame (ae91443), the gates
+read on the old walk (0441699), the test against a copy of the old walk
+(0666582), m6's sampling fixed (b728977), the index (fb89d5d). No
+SCHEDULE clause changed (`SCHEDULE_VERSION` stays 6), no public verb, the
+shipped types did not change, fero's pin did not move.
+
+- **The index** (kernel/paths.ts). `PathIndex` in `DataNode.paths`,
+  made by the first reader, dropped by the last and by the node's
+  dispose. `connectKey(node, key, { origin, apply(d) })` is its one
+  entry; `connectPath`'s three forms call it inside `attachSettled`, with
+  the same per-delta code, so their records did not change. A key's
+  readers are a list in attach order. A commit looks each row delta's key
+  up once; a bit filter in front of the Map answers most misses. The
+  effect phase of a node with an index (`Runtime.withPaths`) tells its
+  effects and the readers found merged by attach stamp (`nextStamp`,
+  `EffectEntry.at`), so the order among a source's subscribers is the
+  old one. A reader dead, born in the commit or of the batch's origin is
+  left out, as an effect is.
+- **A backed source** files a key under its row number at the first
+  reader (`numOfText`), keeps a key with no row waiting by text, checks
+  each hit against the key cache, files a waiting key at the add that
+  brings it and sends a removed key back to waiting. Its readers get one
+  text-keyed delta a key, its rows made, in the early pass beside
+  `translateEarly`. A path reader is a whole-row listener (`relisten`).
+- **Not moved**, as item 1 decided: the DOM's `text()` and `bind()` on a
+  child handle and a reactive argument given as one; `tap`, compat's
+  `connectRecords` and `V2RecordSink`; `sink`, `wireSink` and `connect`
+  on views.
+- **One change in what is met** (item 5 said so): a numbered source's
+  rows are made only for the keys a reader holds. Before, the
+  translator made every row of the batch for the path readers, so a
+  fault in the bytes of a row no one reads broke the source in that
+  commit; now, with only path readers listening, that commit does not
+  meet it. A source with an effect
+  still makes every row of the batch, as before.
+
+**Tests.** conformance/paths.test.ts: 50 seeds of 110 steps, two worlds
+(the index, and a copy of the old walk) with one log each, equal after
+every step; readers of `connectKey` itself beside the public forms; pairs
+of readers on one key where the first disposes the second; takes told in
+number order on even seeds. A second test grows the filter over 3,000
+keys, drops most readers and writes every row again. Together about
+0.55 s. Each plant turned it red *(checked)*: (a) a reader told a key it
+does not hold (seed 1, step 11); (b) the second reader of a key missed
+(seed 1, step 19); (c) two readers of one key told in reverse order (seed
+1, step 19); (d) a reader disposed in a delivery still told (seed 1, step
+36); (e) a row number given as the key (seed 1, step 27). Also red:
+readers told before the effects; no wait on a remove (seed 36); no born
+filter (seed 2); no origin filter (seed 1, step 67); no dead check on an
+effect in the merge (seed 35); a filter bit not set; a refilter that
+drops a key (the second test); a backed source that does not count path
+readers as listeners (listening.test.ts). Suite 780/780, up 2
+*(counted)*.
+
+**Readings** (Node 22, the 4-core box, under its perf lock, 2026-12-25;
+base is data-5 at 089fbe0 with the gates of 0441699 and b728977)
+*(measured)*:
+
+- **m6, the bar (K = 10,000 over K = 0 at most 1.3, the median of 9
+  runs).** Base: 196.7 (lowest 135.0, highest 234.6) and 186.7 (135.0 to
+  277.4): FAIL, as it must; 166.9 (118.2 to 218.9) with the first
+  sampling. The index, as committed: 1.179 (0.987 to 1.385), 1.212 (0.587
+  to 2.181), 1.268 (0.713 to 1.826), and 1.105 (0.913 to 1.216) inside
+  `npm run perf`: PASS each time, with little room. ns a write, one
+  run: base K = 0 2,532, 10 2,683, 100 6,580, 1,000 36,889, 10,000
+  490,878, 100,000 5,355,761; the index 2,095, 2,204, 2,498, 2,017,
+  2,507, 3,509. Deliveries exact in every run.
+- **m6's sampling was changed after the first runs of the index**
+  (b728977: K = 0's samples were 100,000 writes where the others were
+  about 100 ms, as item 9 says; each K's sample size came from a short
+  probe taken while the other Ks were cold; and each sample now waits 200
+  ms after its full GC, which item 9 did not ask for). Under the first
+  sampling (0441699) the index as committed reads 1.335 (0.850 to 1.954),
+  1.113 (0.944 to 2.379) and 1.361 (0.854 to 2.075): two runs of three
+  over the bar. With the first two fixes and no wait after the GC: 0.997
+  (0.730 to 1.485), 1.150 (0.670 to 2.035) and 1.544 (0.978 to 2.320).
+  While it was built: 1.679, 1.399, 1.836 and 1.086 before the bit
+  filter, 1.236 and 1.765 after it. Whether the new sampling stands is
+  the owner's (below).
+- **The cost on one source** (a scratch reading, not a gate: one source
+  of 100,000 rows, 15 pairs of samples, 10,000 readers attached and
+  disposed between them, so the heap's layout is the same): 1.161, 1.299
+  and 1.110 with the readers on every tenth row; 1.204 with them on keys
+  never written (nothing told); 1.170 and 1.038 for `connectKey`'s
+  readers on keys never written; 0.998 at K = 10; 1.111 at K = 1,000.
+  Single samples range from 0.5 to 2.7 on this box, so the index's own
+  cost at K = 10,000 is somewhere about 5 to 25 %, and most of it does not
+  come from the readers told.
+- **m3's lane at 10^6 keys** (ceiling 3.162): best rounds 1.576, 1.621,
+  1.569 and 1.590 µs/rec, against the base's 1.509, 1.581 and 1.566.
+  frame-16 at 10^4: best 0.333, 0.380, 0.384, 0.369 (base 0.389, 0.432);
+  with versions 0.476, 0.495, 0.476, 0.496 (base 0.518, 0.507).
+- **m1 to m5, base against the index** (within their noise):
+  m1 ratio 1.573, 1.672, 1.388 against 1.549, 1.751; m2 brush 0.193,
+  0.185, 0.178 ms against 0.174, 0.190, 0.174, batch 0.041, 0.034, 0.039
+  against 0.032, 0.039, 0.036; m4 B3 1.661, 1.738, 2.505 against 1.632,
+  2.013, 1.536, B4 1.366, 1.301, 1.422 against 1.290, 1.463, 0.931, B5
+  0.597, 0.643, 1.412 against 0.722, 1.613, 1.483 (each gated on its
+  best round, all passing); m5 D1 170.0, 143.2, 153.3 ms against 165.2,
+  147.7, 141.4, D2 103.1, 92.7, 91.1 against 92.1, 91.8, 90.3, D3 160.7,
+  143.6, 139.2 against 155.0, 141.1, 141.0, D4 36.1, 40.8, 32.9 against
+  33.5, 30.8, 31.4; copies exact.
+
+**Judged by** (item 12): `npm test` 780/780; the four type programs
+clean; `npm run perf` six gates PASS, no ceiling moved; `npm run build`
+(40 modules, gates and smoke ok) and `npm run pack:check` (47 files)
+*(checked)*. fero's TypeScript suites (client, server and server/derive
+tests, at fero f3dae5b9, `data` linked to this tree): 794 tests, 793 pass
+on the first run (one client test, batch.test.ts's "a batch's done whose
+list is not one version an item closes the link", gave [2,2] for [1,2]
+once), then 10/10 three times for that file alone and 794/794 on a
+second full run *(counted)*. The site's honesty audit was not run (no
+Playwright here); `site/lib` and `site/gen` were made again (e394247).
+
+**Decided by the builder:** the bit filter in front of the Map (it only
+sends a lookup on; a bit is never cleared, and the filter is made again
+at 32 bits a key as keys grow or go); each key's readers a list, each
+reader keeping its function, its `this` and its origin; a plain node's
+readers given the node's own delta object, a numbered node's readers of
+one key one shared text-keyed delta; `connectKey` on a disposed plain
+source makes a new index, whose reader is told the writes the source
+still takes, as a connect after a dispose was; a numbered index made
+after the early pass is collected at its turn (its readers are all born
+in the commit; the batch's adds still file its waiting keys); an index
+dropped while its readers are told gives up its lists for new ones, the
+runtime telling on from those it holds, each reader checked dead; every
+effect takes a stamp as it connects, on any node; the test's floors at
+about half of what its seeds give; m6's three sampling fixes (b728977);
+m6 joins `npm run perf` with the index, not before.
+
+**For the owner:**
+
+- Whether m6's new sampling stands. With it the bar passes in every run
+  so far (1.105 to 1.268); with the first sampling the index misses it
+  in two runs of three (1.113 to 1.361), and without the wait after the
+  GC in one of three (0.997 to 1.544). Either way the margin is thin on
+  this box, so `npm run perf` may fail now and then on m6 alone. The bar
+  is not moved; a looser bar is yours.
+- The DOM's `text()` and `bind()` on a child handle, and a reactive
+  argument given as one, still read their value in every commit of their
+  node (item 1): moving them changes when a binding's function runs.
+- A fault in a numbered row no reader holds is no longer met in its
+  commit when only path readers listen (above).
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -3398,16 +3544,18 @@ which fero copies or keeps out until its shape rule.
 
 **Then:**
 
-- **D1** (path subscriptions through a keyed index, data-paths.1) and **D2**
-  (the handle becomes the lens, data-lens.1 and .2) come after the four,
-  still due before fero's slice 4. On fero's prototype, 10,000 path lenses
-  cost 1.09 to 1.52 times no lens; today it is about 120 times (fero's
-  LAYERS 3.7). D1's index keys by whatever key a source uses: text on a
-  client, the backing's number on a server. D2 makes each step a callable
-  made on use, with `at()` and `get()`, no child handle kept for the
-  parent's life, and the read verbs `connect`, `changes` and `past`. It is
-  breaking. When D1 starts, m3 gains a case at a million keys: at 10,000 it
-  cannot see the lane's cost at a million rows (fero's review, 2026-11-30).
+- **D1** (path subscriptions through a keyed index, data-paths.1) is
+  built (2026-12-25, "What landed: path subscriptions found by key"
+  above). On fero's prototype, 10,000 path lenses cost 1.09 to 1.52
+  times no lens; before D1 it was about 120 times (fero's LAYERS 3.7),
+  and m6 now reads 1.1 to 1.3. D1's index keys by whatever key a source
+  uses: text on a client, the backing's number on a server. m3 gained
+  its case at a million keys with D1 (fero's review, 2026-11-30). **D2**
+  (the handle becomes the lens, data-lens.1 and .2) is still due before
+  fero's slice 4. D2 makes each step a callable made on use, with `at()`
+  and `get()`, no child handle kept for the parent's life, and the read
+  verbs `connect`, `changes` and `past`. It is breaking; its lens steps
+  connect through D1's `connectKey`.
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -4024,3 +4172,18 @@ million rows read at fero's batch line or over it.
   record as an option; C7 holds the two give every listener the same;
   C2 runs both. data's fold did not change. No clause changed
   (`SCHEDULE_VERSION` 6). Suite 778/778, the four type programs clean.
+- 2026-12-25 — PATH SUBSCRIPTIONS FOUND BY KEY (D1, fero's
+  data-paths.1; see "data 5" above): framed first, the gates read on the
+  old walk, the test against a copy of the old walk, then
+  kernel/paths.ts. A commit tells only the path readers of the keys it
+  touched, in the old order among the source's effects. No clause
+  changed (`SCHEDULE_VERSION` 6), no public verb. m6 joins `npm run
+  perf` (six gates); m3 gains a lane at 10^6 keys. m6 at K = 10,000 over
+  K = 0: about 190 on the old walk, 1.105 to 1.268 on the index (two
+  runs of three over 1.3 under m6's first sampling, for the owner).
+  Suite 780/780, the four type programs clean, the six perf gates green,
+  the build and its smoke ok, the tarball 47 files. fero's TypeScript
+  suites, `data` linked to this tree, 794/794 on a second run (one
+  client test failed once on the first). The site's honesty audit was
+  not run (no Playwright here); `site/lib` and `site/gen` were made
+  again.

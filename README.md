@@ -287,8 +287,9 @@ active.sink({                               // the object form: native per-commi
 - `npm test` — the full suite (unit + the SCHEDULE conformance suite).
 - `npm run typecheck` — four `tsc` programs, including the shipped
   [types/public.d.ts](types/public.d.ts) consumer gate.
-- `npm run perf` — the m1–m5 budget gates (machine-calibrated absolutes;
-  m5 also counts the copies disposed views keep).
+- `npm run perf` — the m1–m6 budget gates (machine-calibrated absolutes;
+  m5 also counts the copies disposed views keep; m6 holds a write's cost
+  flat as path subscriptions on other rows grow).
 - `npm run bench:backing` — data 5's backed source timed at 10^3, 10^5 and
   10^6 rows (recorded in STATUS.md, never judged).
 - `npm run build` — `dist/` for npm (`npm run pack:check` builds and lists
