@@ -260,6 +260,40 @@ test('bytesPerRow: a source that grows and shrinks stays within 25 % at each sta
   j.end()
 })
 
+// ── the review's shapes ──────────────────────────────────────────────────────
+
+// Rows by make(i), written through lane() with a version a record.
+function rowsBy(n: number, make: (i: number) => unknown): any {
+  const d = $({} as Record<string, unknown>, { runtime: new Runtime() })
+  const l = lane(d)
+  for (let s = 0; s < n; s += 1000) {
+    const recs: { type: number; key: string[]; value: unknown }[] = []
+    const vers: number[] = []
+    for (let i = s; i < Math.min(n, s + 1000); i++) {
+      recs.push({ type: HOT.insert, key: [key(i)], value: make(i) })
+      vers.push(i + 1)
+    }
+    l(recs, vers)
+  }
+  return d
+}
+
+test("bytesPerRow: the review's shapes are within 25 % of the measured heap", async (t) => {
+  const j = judge(t)
+  // V8 keeps an array of numbers only unboxed while it can grow: frozen
+  // (decodeValue freezes every array it makes), each double is a box
+  // (0.517 before).
+  const doubles = (i: number): number[] => {
+    const v: number[] = []
+    for (let k = 0; k < 32; k++) v.push(i + k + 0.5)
+    return v
+  }
+  j.within('32 doubles, frozen (decoded), 10^4 rows', await measure(() => rowsBy(10_000, (i) => made({ v: doubles(i) }))))
+  j.within('32 doubles, not frozen, 10^4 rows', await measure(() => rowsBy(10_000, (i) => ({ v: doubles(i) }))))
+  j.within('32 small integers, frozen (decoded), 10^4 rows', await measure(() => rowsBy(10_000, (i) => made({ v: doubles(i).map(Math.floor) }))))
+  j.end()
+})
+
 // ── no rows, and what is refused ─────────────────────────────────────────────
 
 test('bytesPerRow: a source with no row gives undefined, one emptied by removes too', () => {

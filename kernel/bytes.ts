@@ -184,7 +184,7 @@ function partBytes(o: object, depth: number): number {
   if (Array.isArray(o)) {
     const n = o.length
     let items = 0 // what the items reach
-    let boxes = 0 // the numbers V8 boxes, unless every item is a number
+    let boxes = 0 // the numbers V8 boxes, unless every item is a number and the array can grow
     let numbers = true
     for (let i = 0; i < n; i++) {
       const x = o[i]
@@ -195,7 +195,11 @@ function partBytes(o: object, depth: number): number {
         items += valueBytes(x, depth)
       }
     }
-    return arrayBytes(n) + items + (numbers ? 0 : boxes)
+    // V8 keeps an array of numbers only unboxed while it can grow: frozen,
+    // sealed or not extensible (data freezes the rows it hands out, and
+    // decodeValue every array it makes), each number it boxes is a box, as
+    // in an array that holds anything else
+    return arrayBytes(n) + items + (boxes === 0 || (numbers && Object.isExtensible(o)) ? 0 : boxes)
   }
   const p = Object.getPrototypeOf(o)
   // a class's instance, a Date, a Map, a data handle: not walked
