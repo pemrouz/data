@@ -245,13 +245,15 @@ function connectPath(
         out({ type: 'update', key: [], value: clone(leaf) })
         return
       }
-      // update: relate d.path to our subtree path (rest)
+      // update: relate d.path to our subtree path (rest); a step that is
+      // the same value needs no String() of either
       const p = d.path
       let i = 0
-      while (i < p.length && i < rest.length && String(p[i]) === String(rest[i])) i++
+      while (i < p.length && i < rest.length && (p[i] === rest[i] || String(p[i]) === String(rest[i]))) i++
       if (i === rest.length) {
         // edit AT or BELOW the subtree — relative key path
-        const rel = p.slice(rest.length).map(String)
+        const rel: string[] = []
+        for (let j = rest.length; j < p.length; j++) rel.push(String(p[j]))
         if (d.deleted === true) out({ type: 'remove', key: rel, value: clone(leafAt(d.prev, p)) })
         else out({ type: 'update', key: rel, value: clone(leafAt(d.row, p)) })
       } else if (i === p.length) {
