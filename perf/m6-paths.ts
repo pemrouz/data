@@ -38,6 +38,11 @@
 //     K = 100 6,580; K = 1,000 36,889; K = 10,000 490,878; K = 100,000
 //     5,355,761. K = 10,000 over K = 0: 196.7 (lowest 135.0, highest
 //     234.6), and 186.7 on a second run: FAIL, as the old walk must.
+//   D1 (the index by key): K = 0 2,095; K = 10 2,204; K = 100 2,498;
+//     K = 1,000 2,017; K = 10,000 2,507; K = 100,000 3,509. K = 10,000
+//     over K = 0: 1.179 (lowest 0.987, highest 1.385), and 1.212 and
+//     1.268 on two more runs: PASS, with little room; one run's lowest and
+//     highest can be 0.6 and 2.2 on this box.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m6-paths.ts
 

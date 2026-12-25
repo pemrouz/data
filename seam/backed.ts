@@ -28,14 +28,15 @@
 // number through numOf().
 //
 // Listening (step 3, BACKING.md section 6). The source listens while it
-// has a child node or an effect: the kernel tells it when one comes or goes
-// (RowDomain.nodeCame, nodeLeft, effectsMoved), and it calls the backing's
-// listen(true, fields) at the first, listen(false, null) at the last, and
-// listen(true, fields) again when the fields change, each at once. The
-// fields are the union of what its child nodes declare (a field aggregate
-// over a field given as text: sum('price'), length() with none); one other
-// child, or any effect, makes it the whole row (null). Nothing listens at
-// bind. A broken source calls nothing more.
+// has a child node, an effect or a path reader (kernel/paths.ts): the
+// kernel tells it when one comes or goes (RowDomain.nodeCame, nodeLeft,
+// effectsMoved, the last for the first path reader and the last), and it
+// calls the backing's listen(true, fields) at the first, listen(false,
+// null) at the last, and listen(true, fields) again when the fields change,
+// each at once. The fields are the union of what its child nodes declare (a
+// field aggregate over a field given as text: sum('price'), length() with
+// none); one other child, or any effect or path reader, makes it the whole
+// row (null). Nothing listens at bind. A broken source calls nothing more.
 //
 // What data asked before a take's begin decides the take (the backing
 // switches at the next take). A take that began while data listened must
@@ -352,9 +353,11 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   private relisten(): void {
     if (this.fault !== null || this.disposed) return
     const kids = this.children
-    const on = kids.length > 0 || this.effects.length > 0
+    // an effect, and a path reader (kernel/paths.ts), listens to the whole row
+    const whole = this.effects.length > 0 || this.paths !== null
+    const on = kids.length > 0 || whole
     let fields: readonly string[] | null = null
-    if (on && this.effects.length === 0) {
+    if (on && !whole) {
       // the union of the child nodes' fields; one whole-row child (or one
       // this source was not told of) makes it the whole row
       let union: Set<string> | null = new Set()

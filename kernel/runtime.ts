@@ -9,6 +9,7 @@ import type { CommitBatch, OriginToken, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, RowDomain, SourceNode } from './node.ts'
 import { isBackingFault } from './node.ts'
 import { translateEarly } from './textkeys.ts'
+import type { PathIndex } from './paths.ts'
 
 export interface CommitInfo {
   readonly seq: number
@@ -783,13 +784,16 @@ export class Runtime {
     // from bytes and reads text keys: a backed source's fault can be met
     // there. So each such batch is made here, before any attach or effect
     // runs: a fault met then breaks the source before any sink of its
-    // family is told part of its change (BACKING.md section 4). A data 4
-    // node pays one field check.
+    // family is told part of its change (BACKING.md section 4). So are the
+    // deltas its path readers are given and the list of readers to tell
+    // (kernel/paths.ts: text keys, the rows of the keys they hold made). A
+    // data 4 node pays one field check.
     for (let i = 0; i < emitN.length; i++) {
       const n = emitN[i]
-      if (n.domain === null || n.effects.length === 0 || this.brokeHere(n)) continue
+      if (n.domain === null || this.brokeHere(n)) continue
       try {
-        translateEarly(n, emitB[i])
+        if (n.effects.length > 0) translateEarly(n, emitB[i])
+        if (n.paths !== null) n.paths.collect(emitB[i], seq)
       } catch (e) {
         this.named(errors, e)
       }
@@ -811,7 +815,8 @@ export class Runtime {
     for (let i = 0; i < emitN.length; i++) {
       const n = emitN[i]
       const effects = n.effects
-      if (effects.length === 0) continue
+      const paths = n.paths
+      if (effects.length === 0 && paths === null) continue
       const batch = emitB[i]
       fx.length = 0
       // Filter AT PUSH time (W8/B4): dead, born-this-commit, and
@@ -827,6 +832,12 @@ export class Runtime {
         if (entry.dead === true || entry.bornSeq === seq) continue
         if (entry.origin !== null && entry.origin === batch.origin) continue // echo suppression
         fx.push(entry)
+      }
+      // A node with path readers (data 5, D1): its effects and the readers
+      // of the keys the batch touched, merged by attach stamp.
+      if (paths !== null) {
+        this.withPaths(n, paths, batch, seq, fx, errors)
+        continue
       }
       for (let ei = 0; ei < fx.length; ei++) {
         const entry = fx[ei]
@@ -860,6 +871,55 @@ export class Runtime {
     this.endCommit()
     this.committing = false
     this.broke = null
+  }
+
+  // The effect phase of a node with path readers (kernel/paths.ts): its
+  // effects (fx, filtered as above, in stamp order) and the readers batch
+  // tells (found by key, filtered the same way, in stamp order), told in
+  // one order, the order they attached, as when each reader was an effect.
+  // dead is checked again at each turn (a reader or effect before it may
+  // dispose it); a backed source that breaks stops them all (BACKING.md
+  // section 4); each is isolated (clause 4).
+  private withPaths(n: DataNode<any>, paths: PathIndex<any>, batch: CommitBatch<any>, seq: number, fx: EffectEntry<any>[], errors: unknown[]): void {
+    const broke = this.broke
+    if (broke !== null && broke.has(n)) {
+      paths.done()
+      return
+    }
+    let k = 0
+    try {
+      k = paths.collect(batch, seq)
+    } catch (e) {
+      this.named(errors, e) // a numbered node's key or row (made in the early pass, unless the index is newer)
+    }
+    const told = paths.told
+    const deltas = paths.deltas
+    let ei = 0
+    let ri = 0
+    while (ri < k || ei < fx.length) {
+      if (ri < k && (ei === fx.length || told[ri].at < (fx[ei].at as number))) {
+        const r = told[ri]
+        const d = deltas[ri]
+        ri++
+        if (r.dead) continue
+        if (this.broke !== null && this.broke.has(n)) break
+        try {
+          r.fn.call(r.self, d)
+        } catch (e) {
+          this.named(errors, e)
+        }
+      } else {
+        const entry = fx[ei++]
+        if (entry.dead === true) continue
+        if (this.broke !== null && this.broke.has(n)) break
+        try {
+          entry.apply(batch)
+        } catch (e) {
+          this.named(errors, e)
+        }
+      }
+    }
+    paths.done()
   }
 
   // A view whose settle met a backed source's fault, whose rows come from

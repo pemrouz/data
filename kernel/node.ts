@@ -12,6 +12,7 @@ import type {
 import { Store } from './store.ts'
 import { Scope, currentScope } from './scope.ts'
 import type { Runtime } from './runtime.ts'
+import type { PathIndex } from './paths.ts'
 
 export interface EffectEntry<T> {
   readonly wantsOrder: boolean
@@ -27,6 +28,18 @@ export interface EffectEntry<T> {
   // splice, to stop the already-snapshotted entry from firing.
   bornSeq?: number
   dead?: boolean
+  // at — its attach stamp (nextStamp): a node's effects and its path
+  // readers (kernel/paths.ts) are told in the order they attached, merged
+  // by stamp (data 5, D1).
+  at?: number
+}
+
+// One counter for the attach stamps of every effect and every path reader
+// (data 5, D1): a node's effects and path readers are told in one order,
+// the order they attached, as when each path reader was an effect.
+let stamps = 0
+export function nextStamp(): number {
+  return ++stamps
 }
 
 export interface SubscriptionHandle {
@@ -383,6 +396,10 @@ export abstract class DataNode<Out> {
   // per-commit hot path (no iterator allocation), and removal is rare (dispose).
   readonly children: DataNode<any>[] = []
   readonly effects: EffectEntry<Out>[] = []
+  // data 5 (D1): the node's path readers, filed by key (kernel/paths.ts);
+  // null while it has none. The effect phase looks each delta's key up in
+  // it once, so a node with no path reader pays one field check.
+  paths: PathIndex<Out> | null = null
   readonly scope: Scope | null
   disposed = false
   // null: this node's keys are its own (a plain source, a bucket view, a
@@ -721,6 +738,7 @@ export abstract class DataNode<Out> {
   connect(entry: EffectEntry<Out>): SubscriptionHandle {
     this.assertUsable()
     entry.bornSeq = this.runtime.connectSeq()
+    entry.at = nextStamp()
     this.effects.push(entry)
     const self = this
     const handle: SubscriptionHandle = {
@@ -770,6 +788,11 @@ export abstract class DataNode<Out> {
     this.birth = null
     for (const e of this.effects) e.dead = true // see connect() — snapshot iterations
     this.effects.length = 0
+    // its path readers go with its effects (they are told nothing more)
+    if (this.paths !== null) {
+      this.paths.dropAll()
+      this.paths = null
+    }
     this.scope?.delete(this)
   }
 }
