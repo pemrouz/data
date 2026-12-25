@@ -316,6 +316,37 @@ test("bytesPerRow: the review's shapes are within 25 % of the measured heap", as
   j.end()
 })
 
+// ── the room counters' one-pass paths ────────────────────────────────────────
+
+// The first remove from an array-born source (materializeKeys) and the first
+// new key of an adopted object (promote) fill the key Map in one pass, and
+// set its room from the keys put in (roomOf, kernel/store.ts). Rows of one
+// number, so the Map's share of the bytes is large enough to see: each case
+// is red with its roomOf call planted out (the room left at 4).
+test("bytesPerRow: the key Map's room after the one-pass paths is within 25 % of the measured heap", async (t) => {
+  const j = judge(t)
+  const N = 100_000
+  j.within(
+    'one number a row, array-born, after one remove (materializeKeys)',
+    await measure(() => {
+      const d = $(Array.from({ length: N + 1 }, (_, i) => i), { runtime: new Runtime() }) as any
+      d.get(0).remove()
+      return d
+    }),
+  )
+  j.within(
+    'one number a row, an adopted object, after one new key (promote)',
+    await measure(() => {
+      const o: Record<string, number> = {}
+      for (let i = 0; i < N; i++) o[key(i)] = i
+      const d = $(o, { runtime: new Runtime() }) as any
+      lane(d)([{ type: HOT.insert, key: ['new'], value: 1 }])
+      return d
+    }),
+  )
+  j.end()
+})
+
 // ── a long array ──────────────────────────────────────────────────────────────
 
 // A call walks PARTS parts at most: 100 rows, each an array of one item at
