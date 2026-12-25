@@ -3440,6 +3440,62 @@ m6 joins `npm run perf` with the index, not before.
 - A fault in a numbered row no reader holds is no longer met in its
   commit when only path readers listen (above).
 
+### The review of D1, fixed: decided before the code
+
+A review of D1 (`089fbe0..36532f5`) judged m6's method, found a fault
+from before this step (reactive arguments given as child handles) and
+named tests, page fixes and speed cuts. What it changes in the frame is
+written here first, before the code or the run it decides (2026-12-25).
+
+1. **m6's method: the frame as written decides.** b728977 made three
+   changes to how m6 samples, after the index's first runs. The project's
+   rule is that a frame is fixed before the run and never moved after a
+   result to turn a fail into a pass; a rule may get stricter after a
+   run, never looser. So each change is judged against item 9's words as
+   they stood before the index ran:
+   - *Change 1 stands.* K = 0 has no reader spacing, so its samples were
+     100,000 writes (about 250 ms) where every other K took about 100 ms.
+     Item 9 says "at about 100 ms of writes" for every sample. K = 0's
+     samples now come in units of one write, sized like the others.
+   - *Change 2 stands.* Each K's sample size came from a 1,000-write
+     probe taken right after that K's warm-up, while the other Ks were
+     cold, so the size moved from run to run and missed "about 100 ms".
+     Every K is now warmed (100 ms of writes) before any probe, and each
+     probe runs 50 ms or more.
+   - *Change 3 does not decide.* A 200 ms pause after each full GC is
+     new method, chosen after the index read over the bar; item 9 asks
+     for a full GC before each sample and nothing more. It is taken out
+     of the judged runs. m6 may print a second reading with the pause,
+     marked as not judged, so the owner can see the noise; it never
+     changes the verdict.
+   b728977's message and "What landed" above left whether the changes
+   stand to the owner. This answers it as the rule does: the first two
+   stand, the third does not decide.
+2. **A count line in m6 that bites on the index itself**, beside the
+   timed bar, not in its place (a stricter check, so allowed after a
+   run), machine-independent as m5's copies are. One source of m6's
+   100,000 rows (`k0` to `k99999`) and 100,000 path readers made by the
+   same connect on keys with no row (`q0` to `q99999`: never written, so
+   never told), then one write to each row in turn (100,000 writes, each
+   `get(k).get('n').update(v)`). The index counts, in every commit, its
+   Map lookups (`byKey`, and a numbered node's map of waiting keys) and
+   the readers it visits (each reader of a slot it found). **The line:
+   lookups plus readers visited, over the writes, at most 1/16
+   (0.0625).** Derived from the filter in front of the Map
+   (kernel/paths.ts): one bit a key filed, at the bit `keyBit` gives (a
+   text key's length and up to seven of its characters: every character
+   of these keys, which are at most six long), and the filter made again
+   whenever its keys pass one in 16 bits, so at most 1/16 of its bits
+   are set by keys filed. No reader leaves in the count, so no bit is
+   stale. A written key holds no slot, so it reaches the Map only when
+   another key set its bit, and then no reader is visited. For a hash
+   that spreads keys evenly that is at most 1/16 of a lookup a write. At
+   100,000 keys the filter is 2^22 bits (made again at 65,537 keys; 41.9
+   bits a key), so about 100,000 / 2^22 = 0.024 is expected, and the
+   bound leaves 2.6 times that for the hash's unevenness. Planted, it
+   must go red: a filter that is off (every delta goes to the Map: 1 a
+   write) and a walk of every reader (100,000 a write).
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
