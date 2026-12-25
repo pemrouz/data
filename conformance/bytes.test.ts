@@ -29,7 +29,7 @@ import { test } from 'node:test'
 import assert from 'node:assert'
 import v8 from 'node:v8'
 import vm from 'node:vm'
-import { $, lane, HOT, bytesPerRow, backed, node, Runtime } from '../api/index.ts'
+import { $, lane, HOT, bytesPerRow, backed, node, rowOf, Runtime } from '../api/index.ts'
 import { Rand } from './value-kit.ts'
 import { RefBacking } from './backing-ref.ts'
 import { type Shape, SHAPES, key, made, laneSource, small, mixed } from './bytes-kit.ts'
@@ -163,6 +163,23 @@ test('bytesPerRow: after a field of every row is written, half the rows removed,
         }
         l(recs, vers)
       }
+      return d
+    }),
+  )
+  // The review's: a field remove copied the row and deleted the field from
+  // the copy, which turns V8's object into a dictionary for its life (817
+  // B a row against 442 counted, 0.541). The copy is now made without it.
+  j.within(
+    'one field removed from every row',
+    await measure(() => {
+      const d = laneSource(N, small, 35)
+      const l = lane(d)
+      for (let s = 0; s < N; s += 1000) {
+        const recs: { type: number; key: string[] }[] = []
+        for (let i = s; i < s + 1000; i++) recs.push({ type: HOT.remove, key: [key(i), 'region'] })
+        l(recs)
+      }
+      assert.ok(!Object.hasOwn(rowOf(d, key(7)), 'region'), 'the field is gone')
       return d
     }),
   )
