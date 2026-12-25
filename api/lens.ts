@@ -229,6 +229,13 @@ const HANDLER: ProxyHandler<Target> = {
     if (up === null)
       throw new Error(`data: a root lens is not callable — call a verb on it (${text(t)}.get(), .at(k), .filter(fn))`)
     const key = t[KEY] as Key | Key[]
+    // the two verbs every reader and writer calls, before the others: get()
+    // and set(v) below the root, in a few checks and one walk up
+    if (key === 'get') {
+      if (args.length === 0 && up[UP] !== null) return handOut(leafOf(up, up))
+    } else if (key === 'set') {
+      if (args.length === 1 && up[UP] !== null) return setAt(up, args[0])
+    }
     // self: the lens the verb was read from (d in d.connect(fn)), when the
     // call has one
     if (typeof key !== 'object') return verb(up, String(key), args, self)
@@ -431,6 +438,37 @@ function writable(on: Target, name: string): SourceNode<any> {
       `data: ${name}() on a source's root — a write goes to a path below it: d.at(k).${name === 'set' ? 'set(row)' : name + '()'}, d.at(k, 'field').${name === 'set' ? 'set(v)' : name + '()'}`,
     )
   return src as SourceNode<any>
+}
+
+// set(v) below the root: the write the verb makes (writable, firstKey and
+// subOf), in one walk up for the common lens one or two steps below the
+// root with a key a step.
+function setAt(on: Target, v: unknown): undefined {
+  const up = on[UP] as Target
+  const key = on[KEY] as Key | Key[]
+  if (typeof key !== 'object') {
+    let root: unknown
+    let row: unknown
+    let path: Path | null = null
+    if (up[UP] === null) {
+      root = up[KEY]
+      row = key
+      path = EMPTY_PATH
+    } else if ((up[UP] as Target)[UP] === null && typeof up[KEY] !== 'object') {
+      root = (up[UP] as Target)[KEY]
+      row = up[KEY]
+      path = fieldPath(key)
+    }
+    if (path !== null) {
+      const src = (root as Root).source
+      if (src !== null && src.domain === null) {
+        ;(src as SourceNode<any>).write(row as RowKey, path, v)
+        return undefined
+      }
+    }
+  }
+  writable(on, 'set').write(firstKey(on), subOf(on), v)
+  return undefined
 }
 
 // the row key of a target below the root
