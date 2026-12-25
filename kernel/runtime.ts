@@ -910,7 +910,7 @@ export class Runtime {
         if (r.dead) continue
         if (this.broke !== null && this.broke.has(n)) break
         try {
-          r.fn.call(r.self, d)
+          r.entry.apply(d)
         } catch (e) {
           this.named(errors, e)
         }

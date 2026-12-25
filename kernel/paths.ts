@@ -62,24 +62,30 @@ export interface KeyEntry<T> {
   apply(d: RowDelta<T>): void
 }
 
-// One reader of one key. Its function and origin are kept on it, so
-// telling it reads this one object (the entry is only its this).
-export class KeyReader<T> {
-  readonly fn: (d: RowDelta<T>) => void
-  readonly self: KeyEntry<T>
+// One reader of one key, and its handle (connectKey gives the reader
+// itself, so a reader is one object besides its entry). Its origin is kept
+// on it, so choosing whom to tell reads this one object.
+export class KeyReader<T> implements SubscriptionHandle {
+  readonly entry: KeyEntry<T>
   readonly origin: OriginToken | null
   readonly at: number // its attach stamp: its place among the node's effects
   readonly bornSeq: number // the commit it was made in (Runtime.connectSeq)
   readonly slot: Slot<T>
+  readonly index: PathIndex<T> // the index it was filed in
   dead = false
   next: KeyReader<T> | null = null // the next reader of its key
-  constructor(entry: KeyEntry<T>, at: number, bornSeq: number, slot: Slot<T>) {
-    this.fn = entry.apply
-    this.self = entry
+  constructor(entry: KeyEntry<T>, at: number, bornSeq: number, slot: Slot<T>, index: PathIndex<T>) {
+    this.entry = entry
     this.origin = entry.origin
     this.at = at
     this.bornSeq = bornSeq
     this.slot = slot
+    this.index = index
+  }
+
+  // told nothing more (PathIndex.leave)
+  dispose(): void {
+    this.index.leave(this)
   }
 }
 
@@ -482,17 +488,11 @@ export function connectKey<T>(n: DataNode<T>, key: RowKey, entry: KeyEntry<T>): 
   const num = slot === undefined && n.domain !== null ? n.domain.numOfText(String(key)) : key
   if (idx === null) idx = n.paths = new PathIndex<T>(n)
   if (slot === undefined) slot = idx.file(key, num)
-  const r = new KeyReader<T>(entry, nextStamp(), n.runtime.connectSeq(), slot)
+  const r = new KeyReader<T>(entry, nextStamp(), n.runtime.connectSeq(), slot, idx)
   idx.add(r)
-  const index = idx
-  const handle: SubscriptionHandle = {
-    dispose() {
-      index.leave(r)
-    },
-  }
-  currentScope()?.add(handle as unknown as { dispose(): void })
+  currentScope()?.add(r)
   // data 5: a backed source's first listener of this kind came (unless a
   // scope that had ended disposed it just above)
   if (made && !r.dead) backedOf(n)?.effectsMoved()
-  return handle
+  return r
 }
