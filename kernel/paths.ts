@@ -376,11 +376,30 @@ export class PathIndex<T> {
   }
 
   // Readers of more than one key: by stamp (stable, so a reader's deltas
-  // keep their order).
+  // keep their order). A few (the usual case: a commit of a few rows) by an
+  // insertion sort in place over the two lists, which makes nothing; more
+  // by an index sort, so a big batch is not quadratic.
   private inStampOrder(): void {
     const told = this.told
     const deltas = this.deltas
     const n = told.length
+    if (n <= 32) {
+      for (let i = 1; i < n; i++) {
+        const r = told[i]
+        const at = r.at
+        if (told[i - 1].at <= at) continue
+        const d = deltas[i]
+        let j = i - 1
+        while (j >= 0 && told[j].at > at) {
+          told[j + 1] = told[j]
+          deltas[j + 1] = deltas[j]
+          j--
+        }
+        told[j + 1] = r
+        deltas[j + 1] = d
+      }
+      return
+    }
     const ix = new Array<number>(n)
     for (let i = 0; i < n; i++) ix[i] = i
     ix.sort((a, b) => told[a].at - told[b].at || a - b)

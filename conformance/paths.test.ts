@@ -979,3 +979,31 @@ test('paths: a path reader on a backed source costs one numOf() a new key at its
   assert.equal(B[node].broken, true)
   assert.throws(() => B.get('a')[value], /is broken, since/)
 })
+
+// The readers one commit tells, over many keys, in the order they attached
+// (as when each was an effect), whatever the batch's order: a few (sorted
+// in place) and many (sorted by index), with effects between them.
+test('paths: a batch over many keys tells their readers and the source\'s effects in attach order', () => {
+  for (const n of [3, 5, 32, 33, 100]) {
+    const rt = new Runtime()
+    const rows: Record<string, { n: number }> = {}
+    for (let i = 0; i < n; i++) rows['k' + i] = { n: 0 }
+    const s = $(rows, { runtime: rt })
+    const log: string[] = []
+    const want: string[] = []
+    // attached from the last key to the first, a sink after every seventh
+    for (let i = n - 1; i >= 0; i--) {
+      s.get('k' + i).connect({}, () => log.push('k' + i), { initial: false })
+      want.push('k' + i)
+      if (i % 7 === 0) {
+        const name = 'sink ' + i
+        s.sink({ apply: () => log.push(name) })
+        want.push(name)
+      }
+    }
+    rt.batch(() => {
+      for (let i = 0; i < n; i++) s.get('k' + i).set('n', 1)
+    })
+    assert.deepEqual(log, want, `${n} keys`)
+  }
+})
