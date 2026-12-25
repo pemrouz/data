@@ -4546,6 +4546,17 @@ each line's counterpart named there.
 Two runs before these, on the same code, gave line 5 at 10^5 389 and 397,
 and line 6's `set(v)` at 10^5 187 and 266.
 
+Later runs, after B5, on a busier box (load 2.7 to 3.5 on its 4 cores,
+another job beside): three on B5's tree, then two each on B2's and B5's
+taking turns. At 10^5 rows line 5 read 344 to 413 and line 6's `set(v)`
+208 to 400, over in every run, as before; two more lines sat at their
+bars and missed now and then, on both trees: lines 3 and 4 137 to 183
+(over 150 in four runs of seven), and line 8 208 to 400 (over 300 in two
+of seven, both on B5's tree, where B5 changes nothing the lens runs).
+Lines 1, 2, 6's `get()` and 7 stayed within their bars (line 7 at 10^6
+read 666 once). So at 10^5 the lens is
+at or past four of its bars on a loaded box, two of them every time.
+
 **Two lines miss at 10^5, after the speed work above, and the bars
 stay**: `at(k, 'n').get()` (344 to 381 against 300) and a kept lens's
 `set(v)` (196 to 254 against 200). `at()` is two steps (the name `at`

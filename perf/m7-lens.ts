@@ -73,8 +73,10 @@
 // handle) and "B2" (the lens). At B2, three runs at 10^5 rows miss two
 // lines, after the speed work that section gives: at(k, 'n').get() (344
 // to 381 against 300) and a kept lens's set(v) (196 to 254 against 200).
-// The bars stay; a looser bar is the owner's. Until then m7 is not part
-// of `npm run perf`, and exits 1 on such a run.
+// Lines 3 and 4 (137 to 183 against 150) and line 8 (208 to 400 against
+// 300) sit at their bars at 10^5 and missed now and then in later runs on
+// a busier box. The bars stay; a looser bar is the owner's. Until then m7
+// is not part of `npm run perf`, and exits 1 on such a run.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m7-lens.ts
 
