@@ -3074,6 +3074,28 @@ turn about, best of 25 rounds):
 - **The name of the lens's scope call** (part 2's B4, L8 (b)): `scope(fn)`
   runs `fn` in a new scope and gives back its end. The name is the
   builder's, kept as built until the owner names it.
+- **m7's bars the lens misses after B3's speed work** (part 2, "B3 and
+  B4: m7's speed work"): lines 3 and 4 and line 5 at 10^5 rows, keys
+  spread (a lens's read, three Proxies made, is too long for the
+  processor to overlap the next read's cache misses, as the direct loop
+  the lines are measured against does; the frame fixes those objects);
+  line 10, a link at a path over D1's reader (the link freezes the row it
+  hands out, and the next write copies a frozen row; D1's reader freezes
+  nothing); line 11 and line 9 at 10^5, at their bars on this box. A
+  looser bar, a line measured another way (against a read whose misses
+  do not overlap, say), or a link that does not freeze, is the owner's.
+- **A write after a hand-out costs more** (found by B3's line 10): V8's
+  spread of a frozen object, which a write's path copy is, leaves its
+  fast path (85 ns against 18 for E-05's row; a sealed or non-extensible
+  one too), so every row a reader has been given is copied the slow way
+  at its next write. The freeze is part 1's rule (item 3, above).
+- **The same `clear()` in other long-lived Maps** (found by B3's speed
+  work, which fixed a source's own): ops/between.ts' and ops/setops.ts'
+  scratch maps and ops/ordered.ts' overlay (each settle), render's
+  records, a backed source's changes, and the lens loop's turns
+  (api/lens.ts, `Turns.take`) still `clear()` a Map that lives on, so
+  after a full GC each later table and what it held is promoted. Not
+  measured, left as they are.
 
 **Decided by the builder** (the fixer):
 
@@ -4942,6 +4964,191 @@ the handle, so two scopes (two components, say) that each make
 first one's end ends it, and the second reads it frozen at that end. The
 lens does not (above); the handle goes at B6, so it is left as it is.
 
+### fero's slice 4, part 2: the lens, B3 and B4: m7's speed work and its lines 9 to 11
+
+After B4, the speed work the plan gives B3: at B2, line 5 (`at(k,
+'n').get()`, bar 300) and line 6's `set(v)` (bar 200) missed at 10^5 rows
+in every run, and lines 3 and 4 (bar 150) and line 8 (bar 300) sat at
+their bars there. B3 also adds the frame's lines on the read verbs, 9 to
+11 (perf/m7-lens.ts, its header names their method and what was decided
+for it).
+
+**Where the time went, and the cuts** (each with its before and after,
+read on this box under its perf lock; the commits give each reading):
+
+1. **The verb's dispatch** (ab81bcd): `get()` and `set(v)` went through
+   the verb's switch, then `readOn()`, or `writable()`, `firstKey()` and
+   `subOf()`, each walking up the chain on its own. The apply trap now
+   checks for the two names first, and `set(v)` one or two steps below
+   the root, with a key a step, finds the source, the row key and the
+   path in one walk. With the source's write a no-op in both trees (so
+   the commit does not hide the lens's part), 10^3 rows, three sets of
+   9 rounds taking turns: a kept lens's `set(v)` 73.6, 70.6 and 74.0 ns, then 55.7,
+   55.4 and 55.1; its `get()` 59.6 to 63.1, then 52.4 to 64.4; two steps
+   and `at()` the same within the noise.
+2. **The write's own commit** (713a2c6, kernel/node.ts): a source kept
+   its pending deltas in one Map for its life and emptied it with
+   `clear()` after a commit of one row. V8's `clear()` gives a Map a new
+   table and leaves the old one pointing at it, so once a full GC had
+   moved a table to the old generation, every later table, with the
+   deltas and rows it held, lived through each scavenge and was promoted
+   until the next full GC: about 89 B a write copied twice, and each
+   sample's writes paid 105 to 177 ns a write to the collector. The
+   settle now makes a new Map after every commit. A write to one row at
+   10^5 rows, nothing listening: 667.0, 648.9, 451.6 and 438.3 ns, then
+   324.9 to 340.1; the collector's share 14 to 15 ns; the heap's growth
+   inside a sample 89 B a write, then 13. Lines 6 and 8 are differences
+   of two such writes, so the copying's noise was theirs: after the cut
+   they read 0 to 124 ns (below).
+3. **Tried, not taken**: the inspector's function on a prototype of the
+   steps' function, so a step stores two properties, not three. Every
+   step got slower: a step's share one key at 10^3 159.1 to 174.4 ns
+   against 58.9 to 60.2, `at()` 360 to 491 against 138 to 154. V8's
+   `bind` leaves its fast path for a function whose prototype is not
+   `Function.prototype`.
+
+**Where the time goes at 10^5, keys spread (lines 3, 4 and 5): not
+cut.** The direct read the lines are measured against is a tight loop
+whose cache misses overlap from one read to the next. The same read with
+each key depending on the value the read before gave reads 325.7 ns at
+10^5 rows, against 106.5 when the reads are free to overlap (30.7 and
+15.7 at 10^3). A lens's read is long enough (three Proxies made, two
+traps run) that the processor cannot reach the next read's misses before
+this one's are done, so it pays them in full: in m7's runs below two
+steps and `get()` read 440 to 495 ns there (the direct read 118 to 146),
+about the dependent read and the lens's own 140 ns at 10^3. What makes it so, tried beside a direct read at 10^5 (no trap
+run, 9 rounds): three steps' objects made a read, 416 to 516 ns against
+the read's 101 to 124; three Proxies alone over one shared target (96
+B), 246; three plain objects of 144 B together, 152, and five of about
+260 B, 153 to 198. So it is the Proxies' making, not their bytes. A step is 120 B in three objects (the bound function 48
+B, its property block 40, the Proxy 32; this Node has no pointer
+compression), and the frame fixes them: a Proxy over a new function a
+step, one handler for every lens. At 10^3, where the rows stay in the
+cache, a step's share reads 68 to 80 ns against 150.
+
+**Line 10, a link at a path: the freeze.** A path link hands its value
+out frozen, as `get()` gives it (L5, and part 1's rule that every read
+that gives rows to the app freezes them), and a link at the row so
+freezes the row at every write. Freezing costs about 17 ns, and the walk
+before it a little more; the next write copies the frozen row, and V8's
+spread of a frozen object leaves its fast path: 85 ns against 18 (a
+sealed or a non-extensible one too, 84). D1's reader, `connect({}, fn, {
+clone: false })`, hands its records by reference and freezes nothing. A
+write to one row at 10^3, single runs of 2,000,000 writes: no listener
+320 to 358 ns, D1's reader 448 to 572, the lens's link at the row 804 to
+945, the same link with its freeze taken out (a test tree, not built)
+503 to 578, a link at the row's field `n` (a number: nothing to freeze)
+558 to 564. So the link misses its bar by the freeze; the commit object
+`c` (made each call, its parts when read) is not it (taken out too, 805
+to 862).
+
+**Line 9, `connect(fn)` on a root, runs part 1's `commitSink`, the same
+code as `sink(fn)`.** Alone at 10^5 rows (9 rounds taking turns): 1.022.
+In m7, among four more sources of 10^5 rows, one run of five read 1.860
+(its connect samples 523 to 1,520 ns, two kinds of round), the others
+0.850 to 1.037.
+
+**Line 11, 10,000 path links on 100,000 rows**, by m6's method on the
+lens form: each write is through two steps (`L[k].n.set(v)`), and one in
+ten meets a link at its row, which freezes it (above). Single samples on
+this box move from 1,000 to 2,900 ns a write. By hand (9 rounds, 50,000
+writes a sample, the direct write): 10,000 lens links at the row 1,293
+ns a write, D1's readers 1,156, links at the row's field 1,131, none 993.
+
+**m7**, five runs of the tip (b206be4) and five of the base (today's
+handle, 8e86153, m7's tip file in its tree), taking turns, under the
+perf lock on the 4-core box, load 2.5 to 3.5 with another job beside.
+Each cell: the five runs' values, lowest to highest (their median). The
+base is today's handle, each line's counterpart as B1 names it; B2's
+tip is that section's three runs.
+
+| line (bar) | rows | base: today's handle | B2's tip | B3's tip | over its bar |
+|---|---|---|---|---|---|
+| 1. bytes kept a key, one deep (≤ 16 B) | 10^5 | 380.7 | 0 | 0.0 to 0.1 (0.1) | 0 of 5 |
+| 1. bytes kept a key, two deep (≤ 16 B) | 10^5 | 1,052.7 | 0 | 0.0 (0.0) | 0 of 5 |
+| 2. a step's share, one key (≤ 150) | 10^3 | 78.0 to 81.5 (79.0) | 59.8 to 64.9 | 56.2 to 83.1 (59.9) | 0 of 5 |
+| | 10^5 | 79.9 to 102.5 (88.2) | 62.2 to 65.2 | 62.2 to 68.9 (63.8) | 0 of 5 |
+| | 10^6 | 83.2 to 106.6 (95.6) | 62.3 to 74.2 | 65.6 to 114.5 (71.0) | 0 of 5 |
+| 3, 4. a step's share, keys spread (≤ 150) | 10^3 | 117.2 to 128.4 (123.3) | 58.8 to 76.2 | 68.0 to 79.8 (69.0) | 0 of 5 |
+| | 10^5 | 403.7 to 447.6 (438.8) | 124.3 to 148.3 | 147.0 to 174.3 (165.6) | 4 of 5 |
+| | 10^6 (recorded) | 639.2 to 745.4 (704.1) | 273.4 to 286.8 | 281.4 to 434.4 (313.2) | |
+| 5. `at(k, 'n').get()` over the direct read (≤ 300) | 10^3 | 270.1 to 356.0 (290.6) | 117.4 to 155.8 | 141.2 to 145.1 (143.4) | 0 of 5 |
+| | 10^5 | 841.3 to 947.9 (902.8) | 344.2 to 381.1 | 359.1 to 460.1 (387.3) | 5 of 5 |
+| | 10^6 (recorded) | 1,468.7 to 1,696.4 (1,588.4) | 676.4 to 732.8 | 701.3 to 1,193.0 (819.5) | |
+| 6. a kept lens's `get()` over the direct read (≤ 200) | 10^3 | 64.3 to 71.4 (70.5) | 46.0 to 57.8 | 51.4 to 56.5 (55.6) | 0 of 5 |
+| | 10^5 | 70.1 to 112.6 (98.5) | 56.2 to 67.3 | 50.7 to 60.7 (57.9) | 0 of 5 |
+| | 10^6 | 74.4 to 132.8 (79.1) | 64.1 to 81.6 | 53.9 to 97.4 (63.2) | 0 of 5 |
+| 6. a kept lens's `set(v)` over the direct write (≤ 200), and 8. (≤ 300) | 10^3 | 169.7 to 245.3 (192.7) | 86.5 to 120.9 | 53.8 to 95.4 (63.4) | 0 of 5 |
+| | 10^5 | 809.3 to 992.1 (984.9) | 195.6 to 253.7 | 0.0 to 124.1 (89.5) | 0 of 5 |
+| | 10^6 (recorded) | 199.6 to 317.3 (225.3) | 309.9 to 411.2 | 49.4 to 118.7 (74.1) | |
+| 7. a write through two steps over the direct write (≤ 1,000) | 10^3 | 461.1 to 642.3 (514.5) | 200.2 to 257.0 | 174.7 to 216.3 (208.4) | 0 of 5 |
+| | 10^5 | 1,110.2 to 1,306.9 (1,137.1) | 182.7 to 395.8 | 154.8 to 428.8 (239.8) | 0 of 5 |
+| | 10^6 | 1,324.5 to 1,849.9 (1,663.8) | 270.0 to 394.0 | -445.6 to 320.2 (-49.2) | 0 of 5 |
+| 9. `connect(fn)` on a root over part 1's `sink(fn)` (≤ 1.10) | 10^3 | (the reference) | | 0.936 to 1.072 (1.020) | 0 of 5 |
+| | 10^5 | | | 0.850 to 1.860 (1.034) | 1 of 5 |
+| 9. over no listener (recorded) | 10^3 | `sink(fn)` over none 93.8 to 228.2 (133.7) | | 166.4 to 276.7 (175.0) | |
+| | 10^5 | 104.2 to 251.5 (145.6) | | 77.7 to 751.0 (168.4) | |
+| 10. a link at a path over D1's reader of the row (≤ 198) | 10^3 | D1's reader over none 236.0 to 343.0 (299.4) | | 155.9 to 388.6 (252.6) | 4 of 5 |
+| | 10^5 | 241.8 to 366.6 (264.0) | | -265.5 to 342.5 (321.8) | 4 of 5 |
+| 11. 10,000 path links on 100,000 rows over none (≤ 1.3) | 10^5 | m6, the handle's readers: 0.913 to 1.722, six runs (below) | | 1.294 to 1.446 (1.346) | 4 of 5 |
+
+A difference below zero is the box's noise (a write's single samples at
+10^6 move by more than a microsecond). Line 7 at 10^6 and lines 6 and 8
+at 10^5 met it.
+
+**So m7 does not join `npm run perf`**: lines 6's `set(v)` and 8, which
+missed before, pass in every run, and so do lines 1, 2, 6's `get()`, 7
+and 9 at 10^3. Five lines miss: line 5 at 10^5 in every run, lines 3
+and 4 at 10^5, line 10 at both sizes and line 11 in four runs of five,
+and line 9 at 10^5 in one. The bars stay; each is the owner's ("Open for
+the owner" in part 1's section). m7 runs alone (`node
+--experimental-strip-types --no-warnings --expose-gc perf/m7-lens.ts`)
+and exits 1 while a line misses.
+
+**m1 to m6**, base (8e86153) against the tip (b206be4, the last commit
+that changes code), three rounds taking turns under the perf lock; each
+judged number is the median of its three rounds. Seven numbers were
+over 1.10 in the first set or the second, so the second set ran with a
+third tree: the tip with its source's settle put back to `clear()` (the
+second cut undone, nothing else).
+
+| number | set 1: base, tip (tip/base) | set 2: base, tip (tip/base) | set 2: the tip with `clear()` back (over the base) |
+|---|---|---|---|
+| m1 chain/bare ratio | 1.670, 1.663 (1.00) | 1.609, 1.408 (0.88) | 1.463 (0.91) |
+| m1 bare, µs a write | 0.655, 0.672 (1.03) | 0.738, 0.826 (1.12) | 0.737 (1.00) |
+| m1 chain, µs a write | 1.181, 1.025 (0.87) | 1.229, 1.164 (0.95) | 1.152 (0.94) |
+| m2 brush, ms a step | 0.177, 0.173 (0.98) | 0.178, 0.187 (1.05) | 0.173 (0.97) |
+| m2 batch, ms a commit | 0.036, 0.036 (1.00) | 0.040, 0.047 (1.18) | 0.040 (1.00) |
+| m3 frame-16, best of rounds, µs a record | 0.447, 0.366 (0.82) | 0.402, 0.440 (1.09) | 0.441 (1.10) |
+| m3 frame-16 with versions, best | 0.447, 0.520 (1.16) | 0.557, 0.571 (1.03) | 0.460 (0.83) |
+| m3 frame-16 at 10^6 keys, best | 1.628, 1.646 (1.01) | 1.662, 1.630 (0.98) | 1.649 (0.99) |
+| m4 B1 retention, B a record, batch512 / batch16 | 133.1 / 128.8, 133.1 / 128.8 (1.00) | 133.0 / 128.9, 133.1 / 128.8 (1.00) | 133.0 / 128.9 (1.00) |
+| m4 B2 update residual, B a record | -1.10, -1.10 (both under 64) | -1.17, -1.10 | -1.08 |
+| m4 B3 33 sinks over 1, best | 1.244, 1.825 (1.47) | 1.096, 1.765 (1.61) | 1.126 (1.03) |
+| m4 B4 32 suppressed sinks over 0, best | 0.401, 0.805 (2.01) | 0.568, 1.157 (2.04) | 0.731 (1.29) |
+| m4 B5 disposed hook over never hooked, best | 0.522, 0.649 (1.24) | 0.507, 0.781 (1.54) | 0.548 (1.08) |
+| m5 D1 / D2 / D3 / D4, ms (copies exact in every run) | 152.6 / 96.9 / 139.8 / 35.1, 157.8 / 97.2 / 142.0 / 37.4 (1.03 / 1.00 / 1.02 / 1.07) | 159.9 / 93.7 / 142.3 / 33.3, 158.5 / 100.0 / 158.8 / 37.1 (0.99 / 1.07 / 1.12 / 1.11) | 157.5 / 91.7 / 141.5 / 32.4 (0.99 / 0.98 / 0.99 / 0.97) |
+| m6 K = 10,000 over K = 0 | 1.118, 0.955 (0.85) | 1.321, 1.224 (0.93) | 1.021 (0.77) |
+
+Read: every gate passed in every run of the tip (six) and of the third
+tree (three); the base failed m6's bar in two runs of six (1.321 and
+1.722, the box's noise: its single samples read 0.59 to 3.56). Of the
+four numbers over after the first set, the second set put m3's
+frame-16 with versions under (1.03). m4's B3, B4 and B5 stayed over
+(1.61, 2.04, 1.54): each is the best of a gate's rounds of a ratio over
+a write with fewer sinks, and the second cut made that write cheaper
+and steadier, so the ratios rose. With the cut undone they read as the
+base does (1.03, 1.29, 1.08), and the base's best rounds read under 1
+(32 suppressed sinks cheaper than none, B4 0.40 to 0.60), which only the
+old write's swings can give. The cost a sink adds is unchanged: B3's
+marginal µs a sink a commit 0.0146 to 0.0210 on the tip, 0.0140 to
+0.0245 on the base. B4 now reads 0.77 to 1.21 at its best against its
+1.35, where it read 0.36 to 0.60: less room, for the owner to know.
+m1's bare write, m2's batch and m5's D3 and D4 were under in the first
+set and over in the second (the tip's own runs move as far: m1's bare
+write 0.529 to 0.854); the rule's second set decides only the numbers
+over in the first, so they stand under, both written down.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -5062,9 +5269,9 @@ which fero copies or keeps out until its shape rule.
   built (2026-12-25: the readings, the lens beside the handle, and a
   lens told apart where a handle is). The owner answered the frame's
   L1 to L11 on 2026-12-25, every pick (fero's V5-85), and B3 and B4
-  are built (the read verbs; views owned, with `scope(fn)`); the speed
-  work on m7's lines that miss at 10^5 rows (the B2 section) comes next;
-  then B6 and B7.
+  are built (the read verbs; views owned, with `scope(fn)`), with the
+  speed work on m7's lines ("B3 and B4: m7's speed work": two lines pass
+  now, five still miss, for the owner); then B6 and B7.
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -5754,3 +5961,17 @@ million rows read at fero's batch line or over it.
   is E-55 claim 26's shape: 41,732 calls, 0 after their scope's end; red
   with the frame's plant (a view that does not join its scope). Suite
   841/841, the four type programs clean.
+- 2026-12-25 — M7'S SPEED WORK AND ITS LINES 9 TO 11 (D2's B3 and B4;
+  see "the lens, B3 and B4: m7's speed work" above): `get()` and
+  `set(v)` below the root take a short path in the lens's apply trap, and
+  a source's settle makes a new Map after each commit where it cleared
+  one (V8's `clear()` kept every later table alive through scavenges
+  after a full GC: a write at 10^5 rows 438 to 667 ns, then 322 to 340).
+  m7 gains lines 9 to 11 (connect and path links). Lines 6's `set(v)` and
+  8 now pass in every run; five lines still miss (5 and 3-4 at 10^5, 10,
+  11, and 9 at 10^5 once), so m7 stays out of `npm run perf`, for the
+  owner. No clause changed (`SCHEDULE_VERSION` 6), no public verb. m1 to
+  m6 base against tip in two sets, the second with a third tree. Suite
+  841/841, the four type programs clean. fero's suites were not run. The
+  site's honesty audit was not run (no Playwright here); `site/lib` and
+  `site/gen` were made again for the kernel's change.

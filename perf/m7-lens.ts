@@ -104,8 +104,15 @@
 // to 381 against 300) and a kept lens's set(v) (196 to 254 against 200).
 // Lines 3 and 4 (137 to 183 against 150) and line 8 (208 to 400 against
 // 300) sit at their bars at 10^5 and missed now and then in later runs on
-// a busier box. The bars stay; a looser bar is the owner's. Until then m7
-// is not part of `npm run perf`, and exits 1 on such a run.
+// a busier box. At B3 ("B3 and B4: m7's speed work"), five runs after
+// its speed work (a short path for get() and set(v), and a source's
+// settle that no longer clears its Map): lines 6's set(v) and 8 pass in
+// every run (0 to 124 at 10^5); line 5 at 10^5 misses in every run (359
+// to 460), lines 3 and 4 at 10^5 (147 to 174), line 10 (156 to 389 at
+// 10^3, up to 343 at 10^5) and line 11 (1.294 to 1.446) in four of
+// five, and line 9 at 10^5 in one (1.860; 0.850 to 1.037 in the others).
+// The bars stay; a looser bar is the owner's. Until then m7 is not part
+// of `npm run perf`, and exits 1 on such a run.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m7-lens.ts
 
