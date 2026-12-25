@@ -48,26 +48,24 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
   const st = src.store
   const live = st.size
   if (live === 0) return undefined
-  let rows = 0 // the rows read: their bytes
-  let keys = 0 // and their keys' bytes
-  let read = 0
+  let read = 0 // the rows read, put in ROWS
+  let keys = 0 // their keys' bytes
   let held = 0 // the key texts the store holds (live, and removed slots')
   let tables = 0
   if (st.ident) {
     // array-born, its array the slots: key i is slot i, no key kept
     const slots = st.slots
     const len = slots.length
-    if (len <= SAMPLE) for (let s = 0; s < len; s++) rows += valueBytes(slots[s], 0)
+    if (len <= SAMPLE) for (let s = 0; s < len; s++) ROWS[read++] = slots[s]
     else {
       let x = SEED
       for (let j = 0; j < SAMPLE; j++) {
         x ^= x << 13
         x ^= x >>> 17
         x ^= x << 5
-        rows += valueBytes(slots[Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)], 0)
+        ROWS[read++] = slots[Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)]
       }
     }
-    read = len <= SAMPLE ? len : SAMPLE
     tables = arrayBytes(len)
   } else if (st.obj !== null) {
     // an adopted object: the object is the table, its key list the order
@@ -76,7 +74,7 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
     const len = okeys.length
     if (len <= SAMPLE)
       for (let i = 0; i < len; i++) {
-        rows += valueBytes(obj[okeys[i]], 0)
+        ROWS[read++] = obj[okeys[i]]
         keys += textBytes(okeys[i])
       }
     else {
@@ -86,11 +84,10 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
         x ^= x >>> 17
         x ^= x << 5
         const k = okeys[Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)]
-        rows += valueBytes(obj[k], 0)
+        ROWS[read++] = obj[k]
         keys += textBytes(k)
       }
     }
-    read = len <= SAMPLE ? len : SAMPLE
     held = len
     tables = fieldsBytes(len) + listBytes(len)
   } else {
@@ -99,13 +96,12 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
     const slotKey = st.slotKey
     const keySlot = st.keySlot
     const len = slots.length
-    if (live <= SAMPLE) {
+    if (live <= SAMPLE)
       keySlot.forEach((s, k) => {
-        rows += valueBytes(slots[s], 0)
+        ROWS[read++] = slots[s]
         keys += keyBytes(k)
       })
-      read = live
-    } else {
+    else {
       let x = SEED
       for (let j = 0; j < SAMPLE; j++) {
         x ^= x << 13
@@ -120,26 +116,58 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
         // too), so only such a slot is looked up in the Map: a cache miss or
         // two less a draw at 10^6 rows.
         if (row === undefined && keySlot.get(slotKey[s]) !== s) continue
-        rows += valueBytes(row, 0)
+        ROWS[read++] = row
         keys += keyBytes(slotKey[s])
-        read++
       }
       // No draw live (the store compacts once half its slots are removed,
       // so only removes that fall on the draws themselves do this): the
       // first live rows of the key Map, as many as the sample.
       if (read === 0)
         for (const [k, s] of keySlot) {
-          rows += valueBytes(slots[s], 0)
+          ROWS[read++] = slots[s]
           keys += keyBytes(k)
-          if (++read === SAMPLE) break
+          if (read === SAMPLE) break
         }
     }
     held = len // every slot keeps its key until the slots are compacted
     tables = mapBytes(st.room) + 2 * arrayBytes(len)
   }
+  let rows = 0
+  try {
+    rows = walk(read)
+  } finally {
+    ROWS.fill(undefined, 0, read)
+    doubles = null
+  }
   if (st.vers !== null) tables += st.vers.byteLength
   if (src.order !== null) tables += arrayBytes(src.order.length)
   return Math.ceil((live * (rows / read) + held * (keys / read) + tables) / live)
+}
+
+const ROWS: unknown[] = [] // the rows a call reads, emptied at its end
+let doubles: Set<string> | null = null // the field names seen holding a number V8 boxes
+let fresh = false // a name joined doubles while the row was walked
+
+// The bytes of the rows in ROWS. A name that joins doubles counts every
+// number under it boxed from then on, so the rows walked before the last
+// row in which a name joined are walked again, every name known.
+function walk(read: number): number {
+  doubles = null
+  let rows = 0
+  let upTo = -1 // the last row in which a name joined doubles
+  let before = 0 // the rows' bytes up to it
+  for (let i = 0; i < read; i++) {
+    fresh = false
+    rows += valueBytes(ROWS[i], 0)
+    if (fresh) {
+      upTo = i
+      before = rows
+    }
+  }
+  if (upTo < 0) return rows
+  let again = 0
+  for (let i = 0; i <= upTo; i++) again += valueBytes(ROWS[i], 0)
+  return rows - before + again
 }
 
 // ── what V8 keeps for a value (bytes) ────────────────────────────────────────
@@ -212,7 +240,8 @@ function partBytes(o: object, depth: number): number {
       if (c >= 48 && c <= 57) return indexedBytes(o as Record<string, unknown>, depth) // V8 lists index keys first
     }
     f++
-    fields += valueBytes((o as Record<string, unknown>)[k], depth)
+    const v = (o as Record<string, unknown>)[k]
+    fields += typeof v === 'number' ? numberField(k, v) : valueBytes(v, depth)
   }
   return fieldsBytes(f) + fields
 }
@@ -235,10 +264,26 @@ function indexedBytes(o: Record<string, unknown>, depth: number): number {
       vals += typeof v === 'number' ? (small(v) ? 0 : 16) : valueBytes(v, depth) // the store holds any value: a number boxed
     } else {
       idx = false
-      vals += valueBytes(v, depth)
+      vals += typeof v === 'number' ? numberField(k, v) : valueBytes(v, depth)
     }
   }
   return fieldsBytes(f - m) + (m === 0 ? 0 : room < 0 ? dictBytes(m) : 16 + 8 * room) + vals
+}
+
+// A number in an object's field. V8 keeps a field's numbers as its hidden
+// class says: once the field holds a number V8 boxes, every number in it is
+// a box, a small integer too, in every object of that class (and of the
+// classes made from it). So a name seen holding a boxed number counts every
+// number under it boxed. A name is not a class: two classes can share a
+// name, and a class can box a field because of rows not read (STATUS).
+function numberField(k: string, v: number): number {
+  if (small(v)) return doubles !== null && doubles.has(k) ? 16 : 0
+  if (doubles === null) doubles = new Set()
+  if (!doubles.has(k)) {
+    doubles.add(k)
+    fresh = true
+  }
+  return 16
 }
 
 // Is k an index key: a whole number below 2^32 - 1, written as one (no

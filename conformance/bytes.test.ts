@@ -304,6 +304,15 @@ test("bytesPerRow: the review's shapes are within 25 % of the measured heap", as
   j.within('ten dense index keys of doubles, 10^5 rows', await measure(() => rowsBy(100_000, (i) => made({ n: i, s: keyed(10, 1, (k) => k + 0.5) }))))
   j.within('forty index keys three apart, of texts, 10^4 rows', await measure(() => rowsBy(10_000, (i) => made({ n: i, s: keyed(40, 3, (k) => 'v' + k) }))))
   j.within('index keys beside named fields, 10^5 rows', await measure(() => rowsBy(100_000, (i) => made({ '0': i, '1': 'x' + i, a: 1, b: 'y' }))))
+  // Once a field holds a number V8 boxes, every number in it is a box, in
+  // every row of that hidden class: one row in 50 with fractions makes the
+  // integers of the other 49 boxes too (four such fields: 0.701 when each
+  // number is counted by its own value; one field among four: 0.916). Names
+  // no other test uses, so no other row's class has boxed them first.
+  j.within('four integer fields, one row in 50 with fractions, 10^5 rows', await measure(() =>
+    rowsBy(100_000, (i) => made(i % 50 === 7 ? { q1: i + 0.5, q2: 0.5, q3: 0.5, q4: 0.5 } : { q1: i, q2: i * 2, q3: i % 7, q4: i % 3 }))))
+  j.within('one integer field among four, one row in 50 with a fraction, 10^5 rows', await measure(() =>
+    rowsBy(100_000, (i) => made({ r50: i, part: i % 50 === 7 ? i + 0.5 : i, twice: i * 2, t: 'x' + i }))))
   j.end()
 })
 
