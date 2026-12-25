@@ -11,7 +11,7 @@
 // part 2: the lens, decided before the code", item 7, "Speed lines"),
 // fixed from fero's design record (E-55, claims 1 to 3) before any code.
 // B2 judged the first eight below; B3 adds the lines on connect and path
-// links (9 to 11); the line on DOM bindings comes with B7.
+// links (9 to 11); B7 the line on DOM bindings (12).
 //
 //   1. bytes kept a key, 100,000 keys stepped and read, one deep
 //      (`d[k].get()`) and two deep (`d[k].n.get()`): at most 16 B each
@@ -35,6 +35,8 @@
 //      D1's reader of that key, with `c` made only when read.
 //  11. 10,000 path links on 100,000 rows over none: at most 1.3 (m6's bar,
 //      on the lens form).
+//  12. (B7) 10,000 DOM bindings on paths of 100,000 rows over none: at most
+//      1.3 (today about 1,950: D1's review).
 //
 // Method (E-55's bench/step.mjs, as the frame names it): the rows are
 // E-05's small row (m6's), keys k0 to k(N-1), one object-born source a
@@ -91,6 +93,22 @@
 //   `lensOf(src)[k].connect(fn)`, the writes `L[k].n.set(v)` from one root
 //   lens, every row in turn; the calls counted as m6 counts deliveries.
 //
+// Decided in B7, with line 12, before the change it reads (its first run
+// read today's bindings, effects on the whole source):
+// - line 12 by line 11's method (m6's), with K = 0 and K = 10,000, each on
+//   a source and a runtime of its own: K bindings `text(L[k].n, fn)` on K
+//   evenly spaced rows, mounted in one render() under render's mock DOM
+//   (render/mock-dom.ts: Node has no DOM), K = 0 an empty mount; the writes
+//   `L[k].n.set(v)` from one root lens, every row in turn, so every write
+//   to a bound row changes the value it shows;
+// - fn counts its calls and gives its value back; the mount's calls are
+//   not counted; each write to a bound row must call it once and no write
+//   another, and after the runs every bound text must read its row's n:
+//   a count or a text that is not so fails the gate (on today's code the
+//   count fails: each write calls every binding);
+// - `M7_ONLY=12` reads line 12 alone, for the speed work: never a gate
+//   run.
+//
 // Today's handle, read by the same method (`M7_HANDLE=1`, and always on a
 // tree with no api/lens.ts): its steps are property steps (`d[k].n[value]`)
 // and its key verb (`d.get(k).get('n')[value]`), its kept verb a kept
@@ -117,8 +135,9 @@
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m7-lens.ts
 
 import { existsSync } from 'node:fs'
+import { installMockDom } from '../render/mock-dom.ts'
 
-const { $, Runtime, node, value } = await import('../api/index.ts')
+const { $, Runtime, node, value, render, el, text } = await import('../api/index.ts')
 const { handOut } = await import('../kernel/node.ts')
 // B2's lens, not exported from any entry; absent before B2
 const LENS_FILE = new URL('../api/lens.ts', import.meta.url)
@@ -144,6 +163,8 @@ const gc = () => {
 }
 const med = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]
 
+// line 12 alone (the speed work's reading; never a gate run)
+const ONLY12 = process.env.M7_ONLY === '12'
 const OPS = 200_000
 const WARM = 20_000
 const ROUNDS = 5
@@ -329,7 +350,7 @@ function waysAt(N: number): { ways: Way[]; s: any } {
 
 type Reading = Map<string, number[]> // way → ns a round
 const readings = new Map<number, Reading>()
-for (const N of SIZES) {
+for (const N of ONLY12 ? [] : SIZES) {
   let { ways, s } = waysAt(N)
   for (const w of ways) w.run(WARM)
   const r: Reading = new Map(ways.map((w) => [w.name, []]))
@@ -367,12 +388,12 @@ function keptBytes(make: (s: any) => (k: string) => number): number {
   return (h1 - h0) / BYTES_N
 }
 const bytes: { name: string; b: number; judged: boolean }[] = []
-bytes.push({ name: 'direct: src.get(k), one deep', b: keptBytes((s) => (k) => (s[node].get(k) === undefined ? 0 : 1)), judged: false })
-if (HANDLE) {
+if (!ONLY12) bytes.push({ name: 'direct: src.get(k), one deep', b: keptBytes((s) => (k) => (s[node].get(k) === undefined ? 0 : 1)), judged: false })
+if (HANDLE && !ONLY12) {
   bytes.push({ name: 'handle: d[k][value], one deep', b: keptBytes((s) => { const h = handleOf(s); return (k) => (h[k][value] === undefined ? 0 : 1) }), judged: false })
   bytes.push({ name: 'handle: d[k].n[value], two deep', b: keptBytes((s) => { const h = handleOf(s); return (k) => h[k].n[value] }), judged: false })
 }
-if (lensMod !== null) {
+if (lensMod !== null && !ONLY12) {
   const lensRead = (deep: boolean) => (s: any) => {
     const L = lensMod.lensOf(s[node])
     return deep ? (k: string) => L[k].n.get() : (k: string) => (L[k].get() === undefined ? 0 : 1)
@@ -394,7 +415,7 @@ type LinkWay = Way & { told: () => number; written: () => number }
 const linkReadings = new Map<number, Reading>()
 {
   // with no lens (a tree before B2), the three ways of today's code only
-  for (const N of LINK_SIZES) {
+  for (const N of ONLY12 ? [] : LINK_SIZES) {
     const keys = keysOf(N)
     const k1 = keys[N >> 1]
     const ways: LinkWay[] = []
@@ -481,7 +502,7 @@ type PlCase = { K: number; spacing: number; unit: number; L: any; told: number; 
 const plKeys = keysOf(PL_N)
 const plCases: PlCase[] = []
 const plRatio: number[] = []
-if (lensMod !== null) {
+if (lensMod !== null && !ONLY12) {
   const plMake = (K: number): PlCase => {
     const s = sourceOf(plKeys)
     const L = lensMod.lensOf(s[node])
@@ -543,6 +564,95 @@ if (lensMod !== null) {
   }
 }
 
+// Line 12 (B7), by line 11's method (above): 100,000 rows, K DOM bindings
+// `text(L[k].n, fn)` on K evenly spaced rows, mounted in one render() under
+// render's mock DOM, and writes over every row in turn, each
+// `L[k].n.set(v)` from one root lens; K = 0 (an empty mount) and K =
+// 10,000, each on a source and a runtime of its own; every K warmed (100 ms
+// of writes), each K's sample size fixed once from a timed probe of 50 ms
+// or more, at about 100 ms of writes (at least 1,000, at most 100,000, a
+// whole number of binding spacings); 9 runs, a run one sample of each K,
+// the Ks taking turns, a full GC before each sample; K = 10,000 over K = 0,
+// the median of the runs' ratios, at most 1.3. Each write to a bound row
+// calls its binding's fn once, and no write calls another: counted; and
+// every bound text reads its row's n after the runs.
+type BindCase = PlCase & { host: any }
+const bindCases: BindCase[] = []
+const bindRatio: number[] = []
+const bindBad: string[] = []
+if (lensMod !== null) {
+  const dom = installMockDom() // render() needs a document; Node has none
+  const bindMake = (K: number): BindCase => {
+    const s = sourceOf(plKeys)
+    const L = lensMod.lensOf(s[node])
+    const host = dom.document.createElement('div')
+    const c: BindCase = { K, spacing: K === 0 ? PL_N : PL_N / K, unit: K === 0 ? 1 : PL_N / K, L, told: 0, cursor: 0, written: 0, v: 1e8, W: 0, ns: [], host }
+    const fn = (v: unknown) => {
+      c.told++
+      return v
+    }
+    const kids: unknown[] = []
+    for (let j = 0; j < K; j++) kids.push(text(L[plKeys[j * c.spacing]].n, fn))
+    render(host, el('div', null, ...(kids as any[])))
+    c.told = 0 // the mount's calls are not counted
+    return c
+  }
+  const bindWrites = (c: BindCase, n: number): number => {
+    const L = c.L
+    let i = c.cursor
+    let v = c.v
+    const t0 = t()
+    for (let x = 0; x < n; x++) {
+      L[plKeys[i]].n.set(++v)
+      if (++i === PL_N) i = 0
+    }
+    const ns = per(t0, n)
+    c.cursor = i
+    c.v = v
+    c.written += n
+    return ns
+  }
+  const bindTimed = (c: BindCase, ms: number): number => {
+    const chunk = c.unit * Math.max(1, Math.ceil(1000 / c.unit))
+    let tt = 0
+    let n = 0
+    while (tt < ms * 1e6) {
+      tt += bindWrites(c, chunk) * chunk
+      n += chunk
+    }
+    return tt / n
+  }
+  for (const K of [0, 10_000]) bindCases.push(bindMake(K))
+  for (const c of bindCases) bindTimed(c, 100)
+  for (const c of bindCases) {
+    gc()
+    const probe = bindTimed(c, 50)
+    let W = Math.round(100e6 / probe)
+    W = Math.min(100_000, Math.max(1_000, W))
+    c.W = Math.max(c.unit, W - (W % c.unit))
+  }
+  for (let r = 0; r < PL_RUNS; r++) {
+    for (let j = 0; j < bindCases.length; j++) {
+      const c = bindCases[(j + r) % bindCases.length]
+      gc()
+      c.ns.push(bindWrites(c, c.W))
+    }
+    bindRatio.push(bindCases[1].ns[r] / bindCases[0].ns[r])
+  }
+  for (const c of bindCases) {
+    const due = c.K === 0 ? 0 : Math.ceil(c.written / c.spacing)
+    if (c.told !== due) bindBad.push(`${c.K} DOM bindings: ${c.told} calls where ${due} were due`)
+    const texts = c.K === 0 ? [] : c.host.children[0].children
+    for (let j = 0; j < texts.length; j++) {
+      const want = String(c.L[plKeys[j * c.spacing]].n.get())
+      if (texts[j].textContent !== want) {
+        bindBad.push(`${c.K} DOM bindings: binding ${j} reads ${JSON.stringify(texts[j].textContent)} where its row's n is ${want}`)
+        break
+      }
+    }
+  }
+}
+
 // ── the report ────────────────────────────────────────────────────────────────
 
 const f1 = (x: number) => x.toFixed(1)
@@ -557,6 +667,11 @@ for (const [N, r] of linkReadings) {
   console.log(`links, ${size(N)} rows (ns a write and its calls: median of ${ROUNDS} rounds, lowest, highest)`)
   for (const [name, a] of r) console.log(`  ${name.padEnd(52)} ${f1(med(a)).padStart(9)}  (${f1(Math.min(...a))}, ${f1(Math.max(...a))})`)
 }
+if (bindCases.length > 0) {
+  console.log(`DOM bindings on ${PL_N.toLocaleString('en-US')} rows (ns a write, ${PL_RUNS} runs; writes a sample: ${bindCases.map((c) => c.W).join(', ')})`)
+  for (const c of bindCases) console.log(`  K = ${String(c.K).padEnd(6)} median ${f1(med(c.ns)).padStart(9)}  runs ${c.ns.map(f1).join(' ')}`)
+  console.log(`  K = 10,000 over K = 0, each run: ${bindRatio.map((x) => x.toFixed(3)).join(' ')}`)
+}
 if (plCases.length > 0) {
   console.log(`path links on ${PL_N.toLocaleString('en-US')} rows (ns a write, ${PL_RUNS} runs; writes a sample: ${plCases.map((c) => c.W).join(', ')})`)
   for (const c of plCases) console.log(`  K = ${String(c.K).padEnd(6)} median ${f1(med(c.ns)).padStart(9)}  runs ${c.ns.map(f1).join(' ')}`)
@@ -569,7 +684,7 @@ const lines: Line[] = []
 const share = (who: string, N: number, keys: 'one key' | 'keys spread', read: string) =>
   (m(N, `${who}: two steps and ${read}, ${keys}`) - m(N, `direct read, ${keys}`)) / 2
 
-if (HANDLE) {
+if (HANDLE && !ONLY12) {
   console.log("today's handle (recorded, not judged)")
   for (const N of SIZES) {
     console.log(
@@ -597,28 +712,31 @@ if (lensMod === null) {
   process.exit(0)
 }
 
-for (const b of bytes) if (b.judged) lines.push({ line: '1 bytes kept a key', at: b.name, v: b.b, bar: 16 })
-for (const N of SIZES) lines.push({ line: "2 a step's share, one key", at: size(N), v: share('lens', N, 'one key', 'get()'), bar: 150 })
-for (const N of SIZES) lines.push({ line: "3, 4 a step's share, keys spread", at: size(N), v: share('lens', N, 'keys spread', 'get()'), bar: N === 1_000_000 ? null : 150 })
-for (const N of SIZES)
-  lines.push({ line: "5 at(k, 'n').get() over the direct read", at: size(N), v: m(N, "lens: at(k, 'n').get(), keys spread") - m(N, 'direct read, keys spread'), bar: N === 1_000_000 ? null : 300 })
-for (const N of SIZES) lines.push({ line: "6 a kept lens's get() over the direct read", at: size(N), v: m(N, 'lens: a kept lens, get()') - m(N, 'direct read, one key'), bar: 200 })
-for (const N of SIZES) {
-  const v = m(N, 'lens: a kept lens, set(v)') - m(N, 'direct write, one key')
-  lines.push({ line: "6 a kept lens's set(v) over the direct write", at: size(N), v, bar: N === 1_000_000 ? null : 200 })
-  lines.push({ line: '8 a write through a kept lens over the direct write', at: size(N), v, bar: N === 1_000_000 ? null : 300 })
+if (!ONLY12) {
+  for (const b of bytes) if (b.judged) lines.push({ line: '1 bytes kept a key', at: b.name, v: b.b, bar: 16 })
+  for (const N of SIZES) lines.push({ line: "2 a step's share, one key", at: size(N), v: share('lens', N, 'one key', 'get()'), bar: 150 })
+  for (const N of SIZES) lines.push({ line: "3, 4 a step's share, keys spread", at: size(N), v: share('lens', N, 'keys spread', 'get()'), bar: N === 1_000_000 ? null : 150 })
+  for (const N of SIZES)
+    lines.push({ line: "5 at(k, 'n').get() over the direct read", at: size(N), v: m(N, "lens: at(k, 'n').get(), keys spread") - m(N, 'direct read, keys spread'), bar: N === 1_000_000 ? null : 300 })
+  for (const N of SIZES) lines.push({ line: "6 a kept lens's get() over the direct read", at: size(N), v: m(N, 'lens: a kept lens, get()') - m(N, 'direct read, one key'), bar: 200 })
+  for (const N of SIZES) {
+    const v = m(N, 'lens: a kept lens, set(v)') - m(N, 'direct write, one key')
+    lines.push({ line: "6 a kept lens's set(v) over the direct write", at: size(N), v, bar: N === 1_000_000 ? null : 200 })
+    lines.push({ line: '8 a write through a kept lens over the direct write', at: size(N), v, bar: N === 1_000_000 ? null : 300 })
+  }
+  for (const N of SIZES)
+    lines.push({ line: '7 a write through two steps over the direct write', at: size(N), v: m(N, 'lens: two steps and set(v), keys spread') - m(N, 'direct write, keys spread'), bar: 1000 })
+  const lm = (N: number, way: string): number => med(linkReadings.get(N)!.get(`write, one key, ${way}`)!)
+  for (const N of LINK_SIZES) {
+    const conn = lm(N, 'the lens: connect(fn) on the root')
+    lines.push({ line: "9 connect(fn) on a root over part 1's sink(fn), a ratio", at: size(N), v: conn / lm(N, "part 1's sink(fn) on the root"), bar: 1.1 })
+    lines.push({ line: '9 connect(fn) on a root over no listener', at: size(N), v: conn - lm(N, 'no listener'), bar: null })
+  }
+  for (const N of LINK_SIZES)
+    lines.push({ line: "10 a link at a path over D1's reader of the row", at: size(N), v: lm(N, 'the lens: a link at the row') - lm(N, "D1's reader of the row"), bar: 198 })
+  lines.push({ line: '11 10,000 path links on 100,000 rows over none, a ratio', at: `the median of ${PL_RUNS} runs`, v: med(plRatio), bar: 1.3 })
 }
-for (const N of SIZES)
-  lines.push({ line: '7 a write through two steps over the direct write', at: size(N), v: m(N, 'lens: two steps and set(v), keys spread') - m(N, 'direct write, keys spread'), bar: 1000 })
-const lm = (N: number, way: string): number => med(linkReadings.get(N)!.get(`write, one key, ${way}`)!)
-for (const N of LINK_SIZES) {
-  const conn = lm(N, 'the lens: connect(fn) on the root')
-  lines.push({ line: "9 connect(fn) on a root over part 1's sink(fn), a ratio", at: size(N), v: conn / lm(N, "part 1's sink(fn) on the root"), bar: 1.1 })
-  lines.push({ line: '9 connect(fn) on a root over no listener', at: size(N), v: conn - lm(N, 'no listener'), bar: null })
-}
-for (const N of LINK_SIZES)
-  lines.push({ line: "10 a link at a path over D1's reader of the row", at: size(N), v: lm(N, 'the lens: a link at the row') - lm(N, "D1's reader of the row"), bar: 198 })
-lines.push({ line: '11 10,000 path links on 100,000 rows over none, a ratio', at: `the median of ${PL_RUNS} runs`, v: med(plRatio), bar: 1.3 })
+lines.push({ line: '12 10,000 DOM bindings on paths of 100,000 rows over none, a ratio', at: `the median of ${PL_RUNS} runs`, v: med(bindRatio), bar: 1.3 })
 
 console.log('---')
 let ok = true
@@ -631,9 +749,17 @@ for (const l of lines) {
   const num = ratio ? l.v.toFixed(3) : f1(l.v)
   console.log(`${pass ? (judged ? 'ok  ' : 'rec ') : 'FAIL'} ${l.line}, ${l.at}: ${num}${unit}${judged ? ` (bar ≤ ${l.bar}${unit})` : ' (recorded, not judged)'}`)
 }
+for (const b of bindBad) {
+  ok = false
+  console.log(`FAIL 12 counted: ${b}`)
+}
 if (sink === 0.5) console.log('') // the reads are used
+if (ONLY12) {
+  console.log(`m7: line 12 alone (M7_ONLY=12), not a gate run: ${ok ? 'within its bar' : 'over its bar'}`)
+  process.exit(ok ? 0 : 1)
+}
 if (!ok) {
   console.log('FAIL: M7 lens gate: a line is over its bar')
   process.exit(1)
 }
-console.log('PASS: M7 the lens: bytes kept, a step, at(), a kept lens, a write through steps, connect and path links, each within its bar')
+console.log('PASS: M7 the lens: bytes kept, a step, at(), a kept lens, a write through steps, connect, path links and DOM bindings on a path, each within its bar')
