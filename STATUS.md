@@ -3495,6 +3495,42 @@ written here first, before the code or the run it decides (2026-12-25).
    bound leaves 2.6 times that for the hash's unevenness. Planted, it
    must go red: a filter that is off (every delta goes to the Map: 1 a
    write) and a walk of every reader (100,000 a write).
+3. **A reactive argument given as a child handle of a source moves onto
+   the index** (item 1 of the frame kept it off). It was an effect on the
+   whole source (ops/reactive.ts `bindParam`), and every commit of the
+   source called its `onChange`, which queued a write of the value into
+   the view's param source, moved or not. The cascade cap counts queued
+   writes, so 1,000 such views over one source (`t.gt('n',
+   s.get('k' + i).get('n'))`) made every write to `s` throw the cap's
+   error, a write to a row no argument reads among them, with no cycle;
+   998 threw nothing. Both halves are fixed:
+   - a child handle of a source (plain or backed) is a reader of its row
+     in the source's path index (`connectKey` on its key), so only the
+     commits that touch its row reach it. It is told where the effect
+     was, at the source's place in the effect phase, in attach order
+     among the source's effects;
+   - the value last handed on is kept, and `onChange` is skipped when the
+     new one is the same (`Object.is`). A param source given the leaf it
+     holds sends nothing and makes no commit (SourceNode's clause 8 drop
+     returns before the source is marked written), and `between` writes
+     nothing for bounds equal to its stored ones.
+   Checked before the code, one trace moves, and it is not a view's or a
+   sink's: a `between` whose bounds are a child handle, its row written
+   again (by an effect queued before the bounds write) while its first
+   bounds write still waits in the queue. Before, that commit asked for
+   the same bounds again, and since the stored bounds were not yet the
+   new ones `between` wrote them once more: one more commit, which told
+   no sink (its bounds did not move). Now the value did not move, so
+   nothing is written. Every view and sink is told the same; the runtime
+   makes one commit fewer, so `seq` (an `onCommit` hook's, a WireBatch's)
+   is one lower after it. No promise covers how many commits a cascade
+   takes, so this is decided here and named for the owner. On a backed
+   source the reader costs one `numOf()` as it attaches (as a path reader
+   does), and a take that does not touch its row no longer reads the row.
+   What stays: 1,000 child-handle arguments that all move in one commit
+   still queue one write each, so the cap still counts 1,000 and throws.
+   That is a limit that stays (open points, below), not a fault of the
+   index.
 
 ### Next
 
