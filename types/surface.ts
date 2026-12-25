@@ -397,10 +397,11 @@ export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
 // Once those two fixes land (listed in the layer's integration notes), flip
 // this to the static import.
 const API: string = '../api/index.ts'
-const { $: runtime$, backed: runtimeBacked, rowOf: runtimeRowOf } = (await import(API)) as {
+const { $: runtime$, backed: runtimeBacked, rowOf: runtimeRowOf, bytesPerRow: runtimeBytesPerRow } = (await import(API)) as {
   $: (v: unknown, opts?: SourceOpts) => unknown
   backed: (backing: RowBacking, opts?: BackedOpts) => unknown
   rowOf: (target: unknown, key: RowKey) => unknown
+  bytesPerRow: (target: unknown) => number | undefined
 }
 
 // The twin of public.d.ts's SourceOpts: $(value, { runtime, name }), a plain
@@ -483,4 +484,14 @@ export function typedRowOf<T>(target: ReadonlyData<T> & { readonly insert?: neve
 export function typedRowOf<T>(target: SurfaceDataNode<T>, key: RowKey): T | undefined
 export function typedRowOf(target: object, key: RowKey): unknown {
   return runtimeRowOf(target, key)
+}
+
+// ── bytesPerRow (data 5, data-store.9): a store's bytes a row ────────────────
+//
+// The twin of public.d.ts's bytesPerRow: a $() source's handle (Data<T>,
+// which a view's handle, a scalar and a backed() handle are not) or a raw
+// node, giving a whole number of bytes, or undefined with no live row. The
+// runtime refuses a view's raw node and a child handle too.
+export function typedBytesPerRow<T extends object>(target: Data<T> | SurfaceDataNode<T>): number | undefined {
+  return runtimeBytesPerRow(target)
 }

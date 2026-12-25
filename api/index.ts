@@ -33,6 +33,7 @@ import { BackedSource } from '../seam/backed.ts'
 import { commitSink, type Commit } from '../seam/commit.ts'
 import { outward, keyIn, keyOut, eachOut, edgeKeyOut, materializeOut, readable, type Outward } from '../kernel/textkeys.ts'
 import { connectKey } from '../kernel/paths.ts'
+import { bytesPerRow as storeBytesPerRow } from '../kernel/bytes.ts'
 import type { KeyEntry } from '../kernel/paths.ts'
 import type { RowBacking } from '../seam/backing.ts'
 // data 5: the backing's calls, for a shell that implements them (fero
@@ -828,6 +829,42 @@ export function versionOf(target: IngestTarget, key: RowKey): number | undefined
   const n = st.node
   if (n instanceof SourceNode) return n.versionOf(key)
   return sourceVersionOf(n as IngestTarget, key)
+}
+
+// ── bytesPerRow (data 5, fero's data-store.9) ────────────────────────────────
+//
+// bytesPerRow(source) is what a plain source's store keeps a row, in bytes
+// (kernel/bytes.ts): its rows as held, their keys and the store's tables,
+// divided by its live rows, rounded up; undefined while it has no row.
+// fero's memory guard asks it at a hold's open, times the rows the hold will
+// bring. Target: a $() source's handle or a raw SourceNode. A view keeps no
+// rows of its own (on a client its rows are its source's objects), and a
+// backed() source keeps none in JavaScript (its backing holds them), so
+// both are refused, as are a child handle and anything else. A free
+// function, so no name is reserved on the handle.
+export function bytesPerRow(target: unknown): number | undefined {
+  if (target instanceof SourceNode) return storeBytesPerRow(target) // a raw SourceNode
+  const st = target !== null && typeof target === 'object' ? ((target as any)[HANDLE] as HandleState | undefined) : undefined
+  if (st === undefined) return bytesRefused(target)
+  if (st.path.length > 0)
+    throw new Error(
+      `data: bytesPerRow() counts a whole source's store, not a child path — pass the source's handle (bytesPerRow(d), not bytesPerRow(d.get(${JSON.stringify(String(st.path[0]))})))`,
+    )
+  return st.node instanceof SourceNode ? storeBytesPerRow(st.node) : bytesRefused(st.node)
+}
+
+function bytesRefused(n: unknown): never {
+  if (n instanceof BackedSource)
+    throw new Error(
+      "data: bytesPerRow() counts the rows a plain source keeps in JavaScript — a backed() source keeps none: its rows live in its backing",
+    )
+  if (n instanceof DataNode)
+    throw new Error(
+      `data: bytesPerRow() counts a source's store — a view (${n.opName}) keeps no rows of its own, its rows are its source's: pass the source's handle`,
+    )
+  throw new Error(
+    `data: bytesPerRow() target must be a source — pass the api handle of a $() source, or a raw SourceNode (got ${n === null ? 'null' : Array.isArray(n) ? 'an array' : typeof n === 'object' ? 'an object that is not a handle' : typeof n})`,
+  )
 }
 
 function childVersionRefused(path: Path): never {

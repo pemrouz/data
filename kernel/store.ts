@@ -42,6 +42,18 @@
 // never sees a version never pays for it. Every slot appended while the
 // column exists gets an entry (NaN until a version is written), so a stale
 // number can never show through a new row.
+//
+// ── THE KEY MAP'S ROOM (data 5, data-store.9) ────────────────────────────────
+// bytesPerRow() (kernel/bytes.ts) counts what the store keeps a row, the key
+// Map among it. V8 does not say how big a Map's table is, and after removes
+// it depends on their order: it doubles the table when its entries (live and
+// removed) fill it, keeps removed entries until it rebuilds it, and halves it
+// when the live ones fall below a quarter (OrderedHashTable: 4 at first; a
+// rebuild clears the removed ones). `room` and `gone` follow that, moved only
+// on a write that adds a key and on a remove: a compare and an add or two.
+// An update of a row already there touches neither. Counted from the room,
+// one Map is 40 + 28 B a slot of room (three fields an entry, a bucket for
+// two), which is what 50,000 to 100,000 keys read on Node 22.
 
 import type { RowKey } from '../contract/delta.ts'
 
@@ -55,6 +67,8 @@ export class Store<T> {
   declare okeys: string[] | null // adopted iteration order (Object.keys at adopt)
   declare ident: boolean // adopted-ARRAY lane: key i ≡ slot i, no keySlot/slotKey
   declare vers: Float64Array | null // the version column, by slot (NaN = none); null until keepVersions()
+  declare room: number // the key Map's room, as V8 sizes it (above)
+  declare gone: number // its removed entries since V8 last rebuilt it
 
   constructor() {
     this.slots = []
@@ -66,6 +80,37 @@ export class Store<T> {
     this.okeys = null
     this.ident = false
     this.vers = null
+    this.room = 4
+    this.gone = 0
+  }
+
+  // ── THE KEY MAP'S ROOM ─────────────────────────────────────────────────────
+  // Before a new key goes into keySlot: V8 rebuilds a full table, twice the
+  // size unless half of it is removed entries (then the same size).
+  private roomFor(): void {
+    if (this.keySlot.size + this.gone >= this.room) {
+      if (this.gone < this.room >> 1) this.room <<= 1
+      this.gone = 0
+    }
+  }
+
+  // After a key left keySlot: V8 halves a table whose live keys fell below a
+  // quarter of it (never below 4).
+  private roomLeft(): void {
+    this.gone++
+    if (this.keySlot.size < this.room >> 2) {
+      if (this.room > 4) this.room >>= 1
+      this.gone = 0
+    }
+  }
+
+  // After n keys went into an empty keySlot in one pass (promote,
+  // materializeKeys): the room doubles from 4 until it holds them.
+  private roomOf(n: number): void {
+    let r = 4
+    while (r < n) r <<= 1
+    this.room = r
+    this.gone = 0
   }
 
   // ── THE VERSION COLUMN ─────────────────────────────────────────────────────
@@ -131,6 +176,7 @@ export class Store<T> {
       this.slotKey.push(i)
       this.keySlot.set(i, i)
     }
+    this.roomOf(n)
     this.ident = false
   }
 
@@ -146,7 +192,7 @@ export class Store<T> {
     return st
   }
 
-  private okeysOf(): string[] {
+  okeysOf(): string[] {
     return (this.okeys ??= Object.keys(this.obj as Record<string, T>))
   }
 
@@ -162,6 +208,7 @@ export class Store<T> {
       this.slots.push(obj[k])
       this.slotKey.push(k)
     }
+    this.roomOf(okeys.length)
     this.obj = null
     this.okeys = null
   }
@@ -256,6 +303,7 @@ export class Store<T> {
       return prev
     }
     const slot = this.slots.length
+    this.roomFor()
     this.slots.push(row)
     this.slotKey.push(key)
     this.keySlot.set(key, slot)
@@ -272,6 +320,7 @@ export class Store<T> {
     const prev = this.slots[s]
     this.slots[s] = undefined // tombstone — survivors never shift
     this.keySlot.delete(key)
+    this.roomLeft()
     this.holes++
     if (this.holes > (this.slots.length >> 1) && this.slots.length > 16) this.compact()
     return prev

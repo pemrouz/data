@@ -13,7 +13,7 @@ import {
   HTML, SVG, normChildren,
   h, Fragment, For, ErrorBoundary, jsx, jsxs, jsxDEV,
   fromAsync, exportContract, InMemoryBacking, BUILD_ID,
-  ingest, lane, HOT, mount, versionOf, backed, rowOf,
+  ingest, lane, HOT, mount, versionOf, backed, rowOf, bytesPerRow,
   DataNode, Runtime, handleFor, materialize, domLinks, liveLists,
 } from 'data'
 import type {
@@ -311,6 +311,27 @@ void fnSink; void buildId; void buildNum
 rowOf(d.a, 'val')
 // @ts-expect-error — the target is a handle or a node
 rowOf({ a: rows.a }, 'a')
+// data 5: bytesPerRow(source) — the bytes a source's store keeps a row, or
+// undefined with no live row; a $() source's handle or a raw node.
+const perRow: number | undefined = bytesPerRow(d) // expect: an object-born source's handle
+const perPrice: number | undefined = bytesPerRow(prices) // expect: an array-born source's handle
+const perNode: number | undefined = bytesPerRow(mounted.source) // expect: a raw node
+const perAny: number | undefined = bytesPerRow(handleFor(dn)) // expect: an untyped handle
+// @ts-expect-error — a source with no live row gives undefined: it is part of the result
+const perSure: number = bytesPerRow(d)
+// @ts-expect-error — a view keeps no rows of its own: pass its source (the runtime throws too)
+bytesPerRow(north)
+// @ts-expect-error — an ordered view is no source either
+bytesPerRow(d.az('val'))
+// @ts-expect-error — a scalar keeps no rows (the runtime throws too)
+bytesPerRow(d.sum('val'))
+// @ts-expect-error — the target is a source's handle or a raw node, never a number
+bytesPerRow(42)
+// @ts-expect-error — a child handle is a path, not a source: pass the source's handle (the runtime throws too)
+bytesPerRow(d.a)
+// @ts-expect-error — the answer is a number of bytes, never text
+const perText: string | undefined = bytesPerRow(d)
+void perRow; void perPrice; void perNode; void perAny
 
 // data 5: backed(backing) — a source whose rows live in a backing. A
 // backing implements RowBacking; row numbers are branded RowNumbers.
@@ -347,6 +368,8 @@ const bkViewRowOf: Row | undefined = rowOf(bk.filter((r) => r.val > 0), 'a') // 
 const bkRowNum: number | undefined = rowOf(bk, 'a')
 // @ts-expect-error — a backed row may be missing: undefined is part of the result
 const bkRowSure: Row = rowOf(bk, 'a')
+// @ts-expect-error — a backed() source's rows live in its backing: bytesPerRow refuses it (the runtime throws too)
+bytesPerRow(bk)
 const bkAny = backed(myBacking) // expect: the row type defaults to unknown
 const bkFirst: unknown = bkAny.first()[value]
 told?.begin(new Uint8Array(1))

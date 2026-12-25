@@ -1,0 +1,358 @@
+// conformance/bytes.test.ts — bytesPerRow(source) against the heap V8
+// measures (data 5, fero's data-store.9; STATUS.md, "fero's slice 4, part 2:
+// a store's bytes a row, decided before the code", item 6).
+//
+// The measured heap: the test takes gc() with no node flag. Each source is
+// made on a Runtime of its own, through lane() with a version a record, as
+// fero's client writes it, its rows values decoded by decodeValue from
+// encodeValue's bytes (SHAPES section 4's form, as a client receives them),
+// from a seeded generator. After a macrotask (the runtime holds its nodes by
+// WeakRef, which V8 keeps until the task ends) and four full collections,
+// heapUsed + arrayBuffers is read with the source (its report taken before),
+// and again with it dropped: the difference over the rows is the measured
+// bytes a row. The line, fixed before any run: the report within 25 % of it,
+// in every case. A source that grows and shrinks is read at each stage
+// against the heap before it was made.
+//
+// The frame's five plants each turn this red (each in a scratch copy of
+// kernel/bytes.ts, put back after; STATUS has the readings): texts counted
+// one byte a character (the long texts, 0.61); nested parts not walked (the
+// nested rows and the bytes, 0.15 to 0.18, and every shape with a part in
+// it: the small rows' tags); the key index left out (the removes and the
+// rows of one number, 0.12 to 0.74; the fresh small rows read 0.82, inside
+// the line); the sample drawn from the first rows only (the small-first
+// rows, 0.11 to 0.13); and the key Map's room worked out from its live
+// count (0.59 on the case removed down to a quarter of the Map, added after
+// the frame's stages left that plant at 0.77, inside the line).
+
+import { test } from 'node:test'
+import assert from 'node:assert'
+import v8 from 'node:v8'
+import vm from 'node:vm'
+import { $, lane, HOT, bytesPerRow, backed, node, Runtime } from '../api/index.ts'
+import { Rand } from './value-kit.ts'
+import { RefBacking } from './backing-ref.ts'
+import { type Shape, SHAPES, key, made, laneSource, small, mixed } from './bytes-kit.ts'
+
+v8.setFlagsFromString('--expose-gc')
+const gc = vm.runInNewContext('gc') as () => void
+
+const LINE = 0.25
+
+async function settle(): Promise<void> {
+  await new Promise((r) => setTimeout(r, 0))
+  for (let i = 0; i < 4; i++) gc()
+}
+
+function heap(): number {
+  const m = process.memoryUsage()
+  return m.heapUsed + m.arrayBuffers
+}
+
+// ── measuring ────────────────────────────────────────────────────────────────
+
+interface Reading {
+  readonly report: number
+  readonly measured: number
+  readonly rows: number
+}
+
+// The source build() makes, read: its report, then the heap with it and
+// with it dropped. build keeps nothing of its own past its return.
+async function measure(build: () => any): Promise<Reading> {
+  await settle()
+  let d: any = build()
+  const report = bytesPerRow(d) as number
+  const rows = (d[node] as { rowCount(): number }).rowCount()
+  await settle()
+  const m1 = heap()
+  d = null
+  await settle()
+  return { report, measured: (m1 - heap()) / rows, rows }
+}
+
+// A test reads every case it has and fails at its end, naming each case off
+// the line, so one run shows all of them.
+interface Judge {
+  within(name: string, x: { report: number; measured: number }): void
+  end(): void
+}
+
+function judge(t: { diagnostic(m: string): void }): Judge {
+  const off: string[] = []
+  return {
+    within(name, x) {
+      const ratio = x.report / x.measured
+      t.diagnostic(`${name}: report ${x.report} B, measured ${x.measured.toFixed(1)} B a row, ratio ${ratio.toFixed(3)}`)
+      if (!(Math.abs(x.report - x.measured) <= LINE * x.measured))
+        off.push(`${name}: bytesPerRow gave ${x.report} B a row, the heap holds ${x.measured.toFixed(1)} (ratio ${ratio.toFixed(3)}, the line is 25 %)`)
+    },
+    end() {
+      assert.deepEqual(off, [], off.join('\n'))
+    },
+  }
+}
+
+// ── the shapes, at 10^4 and 10^5 rows ────────────────────────────────────────
+
+test('bytesPerRow: every shape at 10^4 and 10^5 rows is within 25 % of the measured heap', async (t) => {
+  const j = judge(t)
+  let seed = 1
+  for (const n of [10_000, 100_000])
+    for (const [name, shape] of SHAPES) {
+      const s = seed++
+      j.within(`${name}, ${n} rows`, await measure(() => laneSource(n, shape, s)))
+    }
+  j.end()
+})
+
+// ── the store's kinds ────────────────────────────────────────────────────────
+
+test("bytesPerRow: each kind of store, small rows at 10^5, is within 25 % of the measured heap", async (t) => {
+  const j = judge(t)
+  const N = 100_000
+  j.within('object-born, lane with no versions', await measure(() => laneSource(N, small, 21, true)))
+  j.within(
+    'array-born ($(array))',
+    await measure(() => {
+      const r = new Rand(22)
+      const a: unknown[] = []
+      for (let i = 0; i < N; i++) a.push(made(small(r, i, N)))
+      return $(a, { runtime: new Runtime() })
+    }),
+  )
+  j.within(
+    'an adopted object ($(obj))',
+    await measure(() => {
+      const r = new Rand(23)
+      const o: Record<string, unknown> = {}
+      for (let i = 0; i < N; i++) o[key(i)] = made(small(r, i, N))
+      return $(o, { runtime: new Runtime() })
+    }),
+  )
+  j.within(
+    'array-born after one remove (its keys in a Map)',
+    await measure(() => {
+      const r = new Rand(24)
+      const a: unknown[] = []
+      for (let i = 0; i < N + 1; i++) a.push(made(small(r, i, N)))
+      const d = $(a, { runtime: new Runtime() }) as any
+      d.get(0).remove()
+      return d
+    }),
+  )
+  j.end()
+})
+
+// ── after writes and removes ─────────────────────────────────────────────────
+
+test('bytesPerRow: after a field of every row is written, half the rows removed, 90 % removed, and a third removed among undefined rows', async (t) => {
+  const j = judge(t)
+  const N = 100_000
+  j.within(
+    'a field of every row written',
+    await measure(() => {
+      const d = laneSource(N, small, 31)
+      const l = lane(d)
+      for (let s = 0; s < N; s += 1000) {
+        const recs: { type: number; key: string[]; value: unknown }[] = []
+        const vers: number[] = []
+        for (let i = s; i < s + 1000; i++) {
+          recs.push({ type: HOT.update, key: [key(i), 'n'], value: i + 0.5 })
+          vers.push(N + i + 1)
+        }
+        l(recs, vers)
+      }
+      return d
+    }),
+  )
+  for (const [name, part] of [
+    ['half the rows removed (not compacted)', 0.5],
+    ['90 % removed (compacted)', 0.9],
+  ] as const)
+    j.within(
+      name,
+      await measure(() => {
+        const d = laneSource(N, small, 32)
+        const r = new Rand(33)
+        const order = Array.from({ length: N }, (_, i) => i)
+        for (let i = N - 1; i > 0; i--) {
+          const j = r.int(i + 1)
+          const x = order[i]
+          order[i] = order[j]
+          order[j] = x
+        }
+        const l = lane(d)
+        const gone = Math.round(N * part)
+        for (let s = 0; s < gone; s += 1000) {
+          const recs: { type: number; key: string[] }[] = []
+          for (let i = s; i < Math.min(gone, s + 1000); i++) recs.push({ type: HOT.remove, key: [key(order[i])] })
+          l(recs)
+        }
+        if (part === 0.5) assert.equal((d[node] as any).store.holes, gone, 'not compacted yet')
+        else assert.ok((d[node] as any).store.holes < gone, 'compacted')
+        return d
+      }),
+    )
+  // A removed row leaves undefined in its slot, and a live row may be
+  // undefined too: the draws look such a slot up in the key Map.
+  j.within(
+    'every other row undefined, a third removed (not compacted)',
+    await measure(() => {
+      const d = laneSource(N, (r, i, n) => (i % 2 === 1 ? undefined : small(r, i, n)), 34)
+      const l = lane(d)
+      for (let s = 0; s < N; s += 3000) {
+        const recs: { type: number; key: string[] }[] = []
+        for (let i = s; i < Math.min(N, s + 3000); i += 3) recs.push({ type: HOT.remove, key: [key(i)] })
+        l(recs)
+      }
+      const st = (d[node] as any).store
+      assert.equal(st.holes, Math.ceil(N / 3), 'not compacted yet')
+      assert.ok(st.slots.some((x: unknown, i: number) => x === undefined && st.keySlot.get(st.slotKey[i]) === i), 'a live row undefined')
+      return d
+    }),
+  )
+  j.end()
+})
+
+// ── a source that grows and shrinks ──────────────────────────────────────────
+
+// One run in a function of its own, so nothing of a run before it (its list
+// of live rows above all) is alive in the heap read as its base.
+async function growAndShrink(j: Judge, name: string, shape: Shape, seed: number): Promise<void> {
+  const r = new Rand(seed)
+  const live = new Int32Array(200_000) // the live rows' numbers, made before the base
+  let count = 0
+  let next = 0
+  await settle()
+  const base = heap()
+  let d: any = $({} as Record<string, unknown>, { runtime: new Runtime() })
+  let l: any = lane(d)
+  const add = (n: number): void => {
+    for (let s = 0; s < n; s += 1000) {
+      const recs: { type: number; key: string[]; value: unknown }[] = []
+      const vers: number[] = []
+      for (let i = s; i < Math.min(n, s + 1000); i++) {
+        recs.push({ type: HOT.insert, key: [key(next)], value: made(shape(r, next, 100_000)) })
+        vers.push(next + 1)
+        live[count++] = next++
+      }
+      l(recs, vers)
+    }
+  }
+  const drop = (n: number): void => {
+    for (let s = 0; s < n; s += 1000) {
+      const recs: { type: number; key: string[] }[] = []
+      for (let i = s; i < Math.min(n, s + 1000); i++) {
+        const j = r.int(count)
+        recs.push({ type: HOT.remove, key: [key(live[j])] })
+        live[j] = live[--count]
+      }
+      l(recs)
+    }
+  }
+  const stage = async (what: string): Promise<void> => {
+    const report = bytesPerRow(d) as number
+    await settle()
+    j.within(`${name}: ${what} (${count} rows)`, { report, measured: (heap() - base) / count })
+  }
+  add(100_000)
+  await stage('100,000 rows in')
+  drop(50_000)
+  await stage('a seeded half removed')
+  add(50_000)
+  await stage('50,000 new keys')
+  for (let i = 0; i < 10; i++) {
+    drop(10_000)
+    add(10_000)
+  }
+  await stage('ten rounds of 10,000 removed and 10,000 new')
+  drop(90_000)
+  await stage('90 % removed')
+  d = l = null
+}
+
+test('bytesPerRow: a source that grows and shrinks stays within 25 % at each stage', async (t) => {
+  const j = judge(t)
+  await growAndShrink(j, 'small rows', small, 51)
+  await growAndShrink(j, 'one number a row', (_r, i) => i, 52)
+  // Added after the first runs of the plants (STATUS): the frame's stages
+  // left plant (e) at 0.771, inside the line. V8 halves a Map only when its
+  // live keys fall below a quarter of its room, so a source removed down to
+  // exactly a quarter keeps the most room a key can have (112 B, the bound
+  // the frame names), where the live count alone gives a quarter of it.
+  j.within(
+    'one number a row, 100,000 in and a seeded 67,232 removed (32,768 rows, a quarter of the Map)',
+    await measure(() => {
+      const d = laneSource(100_000, (_r, i) => i, 53)
+      const r = new Rand(54)
+      const left = Array.from({ length: 100_000 }, (_, i) => i)
+      const l = lane(d)
+      for (let gone = 0; gone < 100_000 - 32_768; ) {
+        const recs: { type: number; key: string[] }[] = []
+        for (let i = 0; i < 1000 && gone < 100_000 - 32_768; i++, gone++) {
+          const x = r.int(left.length)
+          recs.push({ type: HOT.remove, key: [key(left[x])] })
+          left[x] = left[left.length - 1]
+          left.pop()
+        }
+        l(recs)
+      }
+      assert.equal((d[node] as any).store.room, 131_072, 'the Map not halved yet')
+      return d
+    }),
+  )
+  j.end()
+})
+
+// ── no rows, and what is refused ─────────────────────────────────────────────
+
+test('bytesPerRow: a source with no row gives undefined, one emptied by removes too', () => {
+  assert.equal(bytesPerRow($({})), undefined)
+  assert.equal(bytesPerRow($([])), undefined)
+  const d = $({} as Record<string, number>) as any
+  const l = lane(d)
+  l([0, 1, 2].map((i) => ({ type: HOT.insert, key: [key(i)], value: i })))
+  assert.ok((bytesPerRow(d) as number) > 0)
+  l([0, 1, 2].map((i) => ({ type: HOT.remove, key: [key(i)] })))
+  assert.equal(bytesPerRow(d), undefined)
+  assert.equal(bytesPerRow(d[node]), undefined, 'a raw SourceNode')
+})
+
+test('bytesPerRow: a whole number of bytes, the same for two calls on the same rows, and a raw node gives what its handle does', () => {
+  const d = laneSource(5_000, mixed, 41)
+  const a = bytesPerRow(d) as number
+  assert.ok(Number.isInteger(a) && a > 0)
+  assert.equal(bytesPerRow(d), a)
+  assert.equal(bytesPerRow(d[node]), a)
+})
+
+test('bytesPerRow: a view, a scalar, a child handle, a backed source and anything not a source are refused, naming what to pass', () => {
+  const d = $({ a: { n: 1 }, b: { n: 2 } }) as any
+  const v = d.filter((r: { n: number }) => r.n > 1)
+  assert.throws(() => bytesPerRow(v), /bytesPerRow\(\) counts a source's store — a view \(filter\) keeps no rows of its own/)
+  assert.throws(() => bytesPerRow(v[node]), /a view \(filter\) keeps no rows of its own/)
+  assert.throws(() => bytesPerRow(d.sum('n')), /a view \(sum\) keeps no rows of its own/)
+  assert.throws(() => bytesPerRow(d.get('a')), /not a child path — pass the source's handle \(bytesPerRow\(d\), not bytesPerRow\(d\.get\("a"\)\)\)/)
+  const bk = backed(new RefBacking(), { runtime: new Runtime() }) as any
+  assert.throws(() => bytesPerRow(bk), /a backed\(\) source keeps none: its rows live in its backing/)
+  assert.throws(() => bytesPerRow(bk[node]), /a backed\(\) source keeps none/)
+  assert.throws(() => bytesPerRow(42), /target must be a source .*\(got number\)/)
+  assert.throws(() => bytesPerRow(null), /\(got null\)/)
+  assert.throws(() => bytesPerRow({ a: 1 }), /\(got an object that is not a handle\)/)
+  assert.throws(() => bytesPerRow([1]), /\(got an array\)/)
+})
+
+test('bytesPerRow: a disposed source still counts its rows; a read inside a batch counts what is written so far', () => {
+  const rt = new Runtime()
+  const d = $({} as Record<string, unknown>, { runtime: rt }) as any
+  const l = lane(d)
+  l([{ type: HOT.insert, key: ['a'], value: { n: 1 } }])
+  const one = bytesPerRow(d) as number
+  rt.batch(() => {
+    l([{ type: HOT.insert, key: ['b'], value: { n: 2, t: 'x'.repeat(4000) } }])
+    assert.ok((bytesPerRow(d) as number) > 2000, 'the row written in the batch is counted')
+  })
+  d[node].dispose()
+  assert.ok((bytesPerRow(d) as number) > one)
+})
