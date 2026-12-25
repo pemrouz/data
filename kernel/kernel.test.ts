@@ -4,8 +4,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert'
+import v8 from 'node:v8'
 import { Runtime } from './runtime.ts'
-import { SourceNode, DataNode, attachSettled } from './node.ts'
+import { SourceNode, DataNode, attachSettled, pathDelete } from './node.ts'
 import { scope, runInScope } from './scope.ts'
 import { filter, map, compare } from '../ops/rowops.ts'
 import { sum, avg, length, ScalarNode } from '../ops/aggregate.ts'
@@ -1910,4 +1911,79 @@ test('a view made in a batch after a write and disposed before the batch closes 
   })
   assert.strictEqual(calls, 2) // its first state only
   assert.strictEqual(src.snapshot().size, 3)
+})
+
+test('pathDelete makes the container that loses the field without it: what a spread and a delete gave, never a dictionary', () => {
+  // data-store.9's review: `delete` on the copy left V8's object a
+  // dictionary for its life. The copy is made from the other fields now;
+  // the result must be what { ...o } and a delete gave: the same own keys
+  // in the same order (index keys, names, enumerable symbols), the same
+  // values, a field named __proto__ kept as a field, a numeric step naming
+  // its text key, and the containers off the path shared.
+  const sym = Symbol('s')
+  const hidden = Symbol('h')
+  const old = (row: any, path: (string | number)[]): any => {
+    const root = Array.isArray(row) ? row.slice() : { ...row }
+    let src = row
+    let dst = root
+    for (let i = 0; i < path.length - 1; i++) {
+      const next = Array.isArray(src[path[i]]) ? src[path[i]].slice() : { ...src[path[i]] }
+      dst[path[i]] = next
+      src = src[path[i]]
+      dst = next
+    }
+    delete dst[path[path.length - 1]]
+    return root
+  }
+  const proto: any = {}
+  Object.defineProperty(proto, '__proto__', { value: 7, writable: true, enumerable: true, configurable: true })
+  proto.a = 1
+  const withSyms: any = { a: 1, b: 2, [sym]: 3 }
+  Object.defineProperty(withSyms, hidden, { value: 4, enumerable: false })
+  const shared = { deep: true }
+  const cases: [any, (string | number)[]][] = [
+    [{ a: 1, b: 'x', c: [1, 2], d: shared }, ['b']],
+    [{ a: 1, b: 'x', c: [1, 2], d: shared }, ['a']],
+    [{ a: 1, b: 'x', c: [1, 2], d: shared }, ['d']],
+    [{ '2': 'two', '10': 'ten', z: 1, y: 2 }, ['10']],
+    [{ '2': 'two', '10': 'ten', z: 1, y: 2 }, [2]],
+    [withSyms, ['a']],
+    [proto, ['a']],
+    [proto, ['__proto__']],
+    [{ m: { a: 1, b: 2, c: 3 }, keep: shared }, ['m', 'b']],
+    [{ xs: [{ a: 1, b: 2 }, { a: 3 }], keep: shared }, ['xs', 0, 'a']],
+    [{ m: { n: { a: 1, b: 2 } } }, ['m', 'n', 'a']],
+  ]
+  // V8's own word on it (a natives call, allowed for functions made after
+  // the flag is set)
+  v8.setFlagsFromString('--allow-natives-syntax')
+  const fast = new Function('o', 'return %HasFastProperties(o)') as (o: object) => boolean
+  for (const [row, path] of cases) {
+    const got = pathDelete(row, path) as any
+    const want = old(row, path)
+    let lost = got
+    for (let i = 0; i < path.length - 1; i++) lost = lost[path[i]]
+    assert.ok(fast(lost), `the container that lost ${String(path[path.length - 1])} keeps fast properties`)
+    assert.deepStrictEqual(Reflect.ownKeys(got), Reflect.ownKeys(want), `keys at ${String(path)}`)
+    assert.deepStrictEqual(got, want, `content at ${String(path)}`)
+    let g = got
+    let w = want
+    for (let i = 0; i < path.length - 1; i++) {
+      g = g[path[i]]
+      w = w[path[i]]
+      assert.deepStrictEqual(Reflect.ownKeys(g), Reflect.ownKeys(w))
+    }
+    assert.ok(!Object.hasOwn(g, path[path.length - 1]) || path[path.length - 1] === '__proto__' && !Object.hasOwn(g, '__proto__'))
+    if (row.d === shared && path[0] !== 'd') assert.strictEqual(got.d, shared, 'a field off the path is shared')
+    if (row.keep === shared) assert.strictEqual(got.keep, shared, 'a field off the path is shared')
+  }
+  assert.strictEqual(Object.getPrototypeOf(pathDelete(proto, ['a'])), Object.prototype)
+  assert.strictEqual((pathDelete(proto, ['a']) as any).__proto__, 7, 'a field named __proto__ stays a field')
+  assert.ok(!Object.hasOwn(pathDelete(proto, ['__proto__']) as object, '__proto__'))
+  assert.strictEqual((pathDelete(withSyms, ['a']) as any)[sym], 3, 'an enumerable symbol is copied')
+  assert.ok(!Object.hasOwn(pathDelete(withSyms, ['a']) as object, hidden), 'a symbol that is not enumerable is not')
+  // the clause-10 rules come first, as before
+  assert.strictEqual(pathDelete({ a: 1 }, ['b']), null)
+  assert.strictEqual(pathDelete({ a: undefined }, ['a']), null)
+  assert.throws(() => pathDelete({ xs: [1, 2] }, ['xs', 0]), /sparse hole/)
 })

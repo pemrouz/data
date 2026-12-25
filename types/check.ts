@@ -4,7 +4,7 @@
 // half lives in check.negative.ts. Never executed — compile-only, like the
 // v2 types/check.ts idiom this carries over.
 
-import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedScope as scope, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedBytesPerRow as bytesPerRow, typedScope as scope, value } from './surface.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import type {
   ChangeRecordV2,
@@ -202,6 +202,12 @@ endViews()
 
 void bkRow; void bkVal; void bkBig; void bkSum; void bkOn; void namedOnly
 void rowOfA; void rowOfPrice; void rowOfView; void rowOfBacked; void rowOfNode; void rowOfAny
+
+// ── bytesPerRow (data 5, data-store.9): a store's bytes a row ────────────────
+const bytesOwn: number | undefined = bytesPerRow(onOwn) // expect: a source's handle
+const bytesPrices: number | undefined = bytesPerRow($([1, 2])) // expect: an array-born source's handle
+const bytesNode: number | undefined = bytesPerRow(rawRows) // expect: a raw node
+void bytesOwn; void bytesPrices; void bytesNode
 void ordered; void rechain; void mapped; void count; void total; void mean; void hi; void loName
 void hiRow; void any10; void all10; void scalarSum; void folded; void inc; void size; void bound
 void covariant; void av; void deep; void fixedOn; void minted; void pagedRows; void keyedFilter

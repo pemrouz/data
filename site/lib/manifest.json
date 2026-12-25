@@ -1,5 +1,5 @@
 {
- "builtAt": "2026-12-25T19:56:23.635Z",
+ "builtAt": "2026-12-25T21:04:22.646Z",
  "entries": [
   "api/index.ts",
   "conformance/harness.ts",
@@ -29,6 +29,7 @@
   "devtools/panel/picker.js",
   "jsx/index.js",
   "jsx/runtime.js",
+  "kernel/bytes.js",
   "kernel/node.js",
   "kernel/paths.js",
   "kernel/runtime.js",
@@ -62,6 +63,7 @@
   "contract/index.js",
   "jsx/index.js",
   "jsx/runtime.js",
+  "kernel/bytes.js",
   "kernel/node.js",
   "kernel/paths.js",
   "kernel/runtime.js",

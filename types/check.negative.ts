@@ -6,7 +6,7 @@
 // and how a type that silently widens to `any` gets caught). v2 idiom
 // (types/check.negative.ts) carried over to v3.
 
-import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedScope as scope, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedBytesPerRow as bytesPerRow, typedScope as scope, value } from './surface.ts'
 import type { RowBacking, RowNumber, SourceOpts, SurfaceDataNode } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -181,8 +181,21 @@ rowOf(d.a, 'val')
 // @ts-expect-error — the target is a handle or a node
 rowOf({ a: 1 }, 'a')
 
+// ── bytesPerRow (data 5, data-store.9) ──────────────────────────────────────
+// @ts-expect-error — a source with no live row gives undefined: it is part of the result
+const bytesSure: number = bytesPerRow(d)
+// @ts-expect-error — a view keeps no rows of its own: pass its source
+bytesPerRow(north)
+// @ts-expect-error — a backed() source's rows live in its backing
+bytesPerRow(bk)
+// @ts-expect-error — a scalar keeps no rows
+bytesPerRow(d.sum('val'))
+// @ts-expect-error — the target is a source's handle or a raw node
+bytesPerRow({ a: 1 })
+
 void north; void prices; void rn; void badOpts; void rowOfSure; void rowOfNum
 void rowOfViewSure; void rowOfBackedSure; void rowOfNodeSure; void rowOfNodeNum
+void bytesSure
 
 // ── scope (data 5, D2's B4) ──────────────────────────────────────────────────
 // @ts-expect-error — scope runs a FUNCTION

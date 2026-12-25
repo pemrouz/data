@@ -1275,6 +1275,18 @@ export declare function rowOf<H>(target: 0 extends 1 & H ? H : never, key: RowKe
 export declare function rowOf<T extends object, K extends KeyOf<T>>(target: Data<T>, key: K): MemberOf<T, K> | undefined
 export declare function rowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export declare function rowOf<T>(target: DataNode<T>, key: RowKey): T | undefined
+// data 5 (fero's data-store.9): the bytes a source's store keeps a row, so
+// a caller can judge a hold against its memory before it opens: each live
+// row as held (texts, numbers, objects, arrays, bytes, the parts nested in
+// them), its key and the store's tables (the key index, the version column,
+// an array-born source's order) with their spare room, divided by the live
+// rows and rounded up. Past 1,024 rows it reads 1,024 of them, drawn evenly
+// through the store with a fixed seed, so it does not grow with the rows.
+// The sizes are V8's on 64-bit Node, measured. undefined for a source with
+// no live row. Target: a $() source's handle or a raw SourceNode; a view, a
+// scalar, a child handle and a backed() source (its rows live in its
+// backing) are refused at run time, naming what to pass.
+export declare function bytesPerRow<T extends object>(target: Data<T> | DataNode<T>): number | undefined
 
 // ── backed (data 5): a source whose rows live in a backing ───────────────────
 // (BACKING.md; the twins of seam/backing.ts.) The handle reads and builds
