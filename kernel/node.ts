@@ -1348,7 +1348,9 @@ export function pathDelete<T>(row: T, path: Path): T | null {
 // free, zero clones.
 export function pathCopy<T>(row: T, path: Path, value: unknown): T {
   if (path.length === 0) return value as T
-  const root = shallowCopy(row)
+  // a row that is no object is vivified clean too (a string row spread its
+  // characters into the row the write made)
+  const root = row !== null && typeof row === 'object' ? shallowCopy(row) : {}
   let src: any = row
   let dst: any = root
   for (let i = 0; i < path.length - 1; i++) {

@@ -231,11 +231,11 @@
   "clause": 10,
   "gist": "Clause 10c — deep writes vivify under null/scalar on LIVE rows; stay loud on dead keys.",
   "inherited": false,
-  "source": "test('clause 10c: vivify-under-null/scalar on live rows; deep write to a non-live key throws', () => {\n  const rt = new Runtime()\n  const src = new SourceNode<any>(rt, { r: { a: null, s: 5 } })\n  conform(src)\n\n  src.write('r', ['a', 'deep'], 1) // null intermediate → vivified object\n  same(src.snapshot().get('r').a, { deep: 1 })\n  src.write('r', ['s', 'deep'], 2) // scalar intermediate → vivified object\n  same(src.snapshot().get('r').s, { deep: 2 })\n  // A STRING intermediate vivifies CLEAN (SCHEDULE_VERSION 4): spreading the\n  // string would leak its index characters ({'0':'a','1':'b',...}) into the\n  // vivified object — junk that would replicate to every peer.\n  src.write('r', ['t'], 'abc')\n  src.write('r', ['t', 'deep'], 3)\n  same(src.snapshot().get('r').t, { deep: 3 })\n  assert.throws(() => src.write('dead', ['a'], 1), /not live/) // a deep write cannot invent a row\n})"
+  "source": "test('clause 10c: vivify-under-null/scalar on live rows; deep write to a non-live key throws', () => {\n  const rt = new Runtime()\n  const src = new SourceNode<any>(rt, { r: { a: null, s: 5 } })\n  conform(src)\n\n  src.write('r', ['a', 'deep'], 1) // null intermediate → vivified object\n  same(src.snapshot().get('r').a, { deep: 1 })\n  src.write('r', ['s', 'deep'], 2) // scalar intermediate → vivified object\n  same(src.snapshot().get('r').s, { deep: 2 })\n  // A STRING intermediate vivifies CLEAN (SCHEDULE_VERSION 4): spreading the\n  // string would leak its index characters ({'0':'a','1':'b',...}) into the\n  // vivified object — junk that would replicate to every peer.\n  src.write('r', ['t'], 'abc')\n  src.write('r', ['t', 'deep'], 3)\n  same(src.snapshot().get('r').t, { deep: 3 })\n  // ...and so does a ROW that is a string or a number: a write below it\n  // makes the row a clean {} too (data 5: a string row leaked its\n  // characters into the row the write made).\n  const rows = new SourceNode<any>(rt, { w: 'ab', x: 7 })\n  rows.write('w', ['deep'], 4)\n  same(rows.snapshot().get('w'), { deep: 4 })\n  rows.write('x', ['a', 'b'], 5)\n  same(rows.snapshot().get('x'), { a: { b: 5 } })\n  assert.throws(() => src.write('dead', ['a'], 1), /not live/) // a deep write cannot invent a row\n})"
  },
  {
   "index": 26,
-  "line": 879,
+  "line": 887,
   "name": "clause 8: same-batch field-write/field-delete merges — annihilate, keep-delete, drop-marker, restore",
   "clause": 8,
   "gist": "Clause 8 × 10a — same-batch field-write + field-delete consolidation. The four merge shapes recordUpdate implements; a regression in the keeps-the-marker branch would emit the exact update-to-undefined shape clause 10a outlaws.",
@@ -244,7 +244,7 @@
  },
  {
   "index": 27,
-  "line": 930,
+  "line": 938,
   "name": "clause 10d: a poison record never aborts its siblings; rejects collect into one AggregateError",
   "clause": 10,
   "gist": "Clause 10d — ingest isolates per record: siblings commit, rejects surface after the flush.",
@@ -253,7 +253,7 @@
  },
  {
   "index": 28,
-  "line": 966,
+  "line": 974,
   "name": "clause 9: coalescing changes commit COUNT, never semantics — default stays sync per chunk",
   "clause": 9,
   "gist": "Clause 9 — coalescing is opt-in sugar: same final state, fewer commits; default stays sync.",
@@ -262,7 +262,7 @@
  },
  {
   "index": 29,
-  "line": 998,
+  "line": 1006,
   "name": "clause 11: NUL/unicode keys are total; undefined/NaN are first-class; by-ref values are shared-immutable",
   "clause": 11,
   "gist": "Clause 11 — the value-domain portability table: NUL keys, first-class NaN/undefined, by-ref immutability.",

@@ -4854,9 +4854,10 @@ not a field named on the array (a write of a field below an array keeps
 the array and sets the name on it, clause 10's law), so such a field
 comes out unfrozen from today's `[value]` as from the lens; the test
 checks the lens freezes as the handle's read does. And a write below a
-string row leaks the string's characters into the row it makes
+string row leaked the string's characters into the row it made
 (`{ "0": "x", "1": "y", n: 2 }`), where clause 10c makes a clean object
-below a string field.
+below a string field: fixed in the next commit, with its test in
+clause 10c's.
 
 ### Next
 
@@ -5652,3 +5653,10 @@ million rows read at fero's batch line or over it.
   833/833, the four type programs clean, the six perf gates green.
   fero's suites were not run. The site's honesty audit was not run (no
   Playwright here); `site/lib` and `site/gen` were made again.
+- 2026-12-25 — A WRITE BELOW A STRING ROW MAKES A CLEAN ROW (found by
+  B3's seeded links): `pathCopy` spread a string row's characters into
+  the object a write below it made (`{ "0": "x", "1": "y", n: 2 }`, sent
+  to every sink and peer), where clause 10c already makes a clean `{}`
+  below a string field. Now the row itself is vivified clean too. The
+  clause's words already say so (`SCHEDULE_VERSION` 6); schedule.test.ts'
+  clause 10c test gains the row case, red before the fix. Suite 833/833.

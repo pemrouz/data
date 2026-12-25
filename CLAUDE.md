@@ -196,7 +196,8 @@ findings fixed — see the 2026-08 log entries).
   ingest/lane deliver `onReject` even when the flush throws clause-4's
   AggregateError; without onReject both classes merge into ONE AggregateError.
 - **Clause-10 edges**: `pathCopy` vivifies ANY non-object intermediate to a
-  clean `{}` (a string intermediate must not leak index chars); `pathDelete`'s
+  clean `{}` (a string intermediate must not leak index chars; since data
+  5 the row itself too, a string row's characters once leaked); `pathDelete`'s
   array refusal outranks the undefined-leaf no-op; the four same-batch
   field-write+delete merges in `recordUpdate` are pinned by conformance.
 - The `Symbol.for('data.v4.node')`/`('data.v4.value')` registry keys are the

@@ -870,6 +870,14 @@ test('clause 10c: vivify-under-null/scalar on live rows; deep write to a non-liv
   src.write('r', ['t'], 'abc')
   src.write('r', ['t', 'deep'], 3)
   same(src.snapshot().get('r').t, { deep: 3 })
+  // ...and so does a ROW that is a string or a number: a write below it
+  // makes the row a clean {} too (data 5: a string row leaked its
+  // characters into the row the write made).
+  const rows = new SourceNode     (rt, { w: 'ab', x: 7 })
+  rows.write('w', ['deep'], 4)
+  same(rows.snapshot().get('w'), { deep: 4 })
+  rows.write('x', ['a', 'b'], 5)
+  same(rows.snapshot().get('x'), { a: { b: 5 } })
   assert.throws(() => src.write('dead', ['a'], 1), /not live/) // a deep write cannot invent a row
 })
 
