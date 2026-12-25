@@ -24,10 +24,12 @@
 // an array literal its items) and is then overcounted; a text V8 keeps as a
 // chain of pieces (`s += c` past 12 characters) is bigger than counted.
 //
-// The rows are not all walked: past SAMPLE live rows, SAMPLE are, one drawn
+// The rows are not all walked: past SAMPLE live rows, SAMPLE are drawn, one
 // in each of SAMPLE equal runs of the slots by a fixed-seed xorshift32, so
-// every part of the store is met and two calls on the same rows read the
-// same rows. The tables are worked out from their lengths; the key Map's
+// every part of the store is drawn from and two calls on the same rows read
+// the same rows; a draw on a removed row's slot is skipped. What a sample of
+// a fixed size cannot see: rows in a run of slots no draw meets (the same
+// slots at every call). The tables are worked out from their lengths; the key Map's
 // room, which V8 does not tell, from the two numbers the store keeps for it
 // (store.ts, room and gone). It reads; it changes nothing (an adopted
 // object's key list is made once, as the first each() makes it).
@@ -37,7 +39,7 @@ import type { SourceNode } from './node.ts'
 
 export const SAMPLE = 1024 // rows walked at most
 const DEEP = 64 // parts deeper than this are not counted (sameContent stops there too)
-const SEED = 0x2545f491
+export const SEED = 0x2545f491 // the draws' generator, the same at every call
 const WIDE = /[^\0-\xff]/ // a character V8 cannot keep in one byte
 const NODE_KEY = Symbol.for('data.v4.node')
 const OBJECT_PROTO = Object.prototype
@@ -109,17 +111,28 @@ export function bytesPerRow(src: SourceNode<any>): number | undefined {
         x ^= x << 13
         x ^= x >>> 17
         x ^= x << 5
-        let s = Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)
-        let row = slots[s]
-        // a removed row's slot passes to the next live one. A removed row
-        // leaves undefined in its slot (a live row may be undefined too), so
-        // only such a slot is looked up in the Map: a cache miss or two less
-        // a draw at 10^6 rows.
-        while (row === undefined && keySlot.get(slotKey[s]) !== s) row = slots[(s = s + 1 === len ? 0 : s + 1)]
+        const s = Math.floor(((j + (x >>> 0) / 4294967296) * len) / SAMPLE)
+        const row = slots[s]
+        // A draw on a removed row's slot is skipped: the mean is over the
+        // live draws (passing it to the next live slot gave the first row
+        // after a run of removed slots every draw in the run). A removed
+        // row leaves undefined in its slot (a live row may be undefined
+        // too), so only such a slot is looked up in the Map: a cache miss or
+        // two less a draw at 10^6 rows.
+        if (row === undefined && keySlot.get(slotKey[s]) !== s) continue
         rows += valueBytes(row, 0)
         keys += keyBytes(slotKey[s])
+        read++
       }
-      read = SAMPLE
+      // No draw live (the store compacts once half its slots are removed,
+      // so only removes that fall on the draws themselves do this): the
+      // first live rows of the key Map, as many as the sample.
+      if (read === 0)
+        for (const [k, s] of keySlot) {
+          rows += valueBytes(slots[s], 0)
+          keys += keyBytes(k)
+          if (++read === SAMPLE) break
+        }
     }
     held = len // every slot keeps its key until the slots are compacted
     tables = mapBytes(st.room) + 2 * arrayBytes(len)
