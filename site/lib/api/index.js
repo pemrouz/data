@@ -25,7 +25,7 @@ import { DataNode, SourceNode, attachSettled, handOut, leafAt, lensAt, makeAll }
 import { RESERVED,                     } from '../contract/index.js'
                                                                                
 import { V2RecordSink, PathRecords, materialize,                 } from '../compat/v2-records.js'
-import { currentScope } from '../kernel/scope.js'
+import { Scope, currentScope, runInScope } from '../kernel/scope.js'
 import { installReactive, setRowOfArg } from '../ops/reactive.js'
 import { mirror as makeMirror, MirrorNode, raf as rafWriter } from '../render/index.js'
 import { ingest as seamIngest, versionOf as sourceVersionOf,                   } from '../seam/index.js'
@@ -88,6 +88,43 @@ export function runtime()          {
 
 export function batch   (fn         )    {
   return defaultRuntime.batch(fn)
+}
+
+// data 5, D2 (B4; the lens frame's L8 (b)): views owned. scope(fn) runs fn
+// at once in a new scope and gives back its end. Every view, link and sink
+// made while fn runs belongs to that scope (a node joins the scope current
+// when it is made), and end() ends them all: each view is disposed, so
+// every view whose rows come from it is cut off (SCHEDULE clauses 2b, 4 and
+// 7), and no sink or link of them is called after. The scope is a child of
+// the scope current at the call (a component, a render mount, another
+// scope(fn)), so it ends with it too. end is bound, safe twice, and lets
+// its parent go of it; fn is handed end as well, so it can end its own
+// scope later. A view made after an await inside fn joins no scope: the
+// scope is current only while fn runs. If fn throws, its scope ends and
+// the throw goes on (with the end's own, one AggregateError, fn's first).
+export function scope(fn                              )             {
+  if (typeof fn !== 'function' || lensAt(fn) !== null || (fn       )[node] !== undefined)
+    throw new Error('data: scope(fn) takes a function: const end = scope(() => { …views and links… }) gives back their end')
+  const parent = currentScope()
+  const s = new Scope(parent)
+  let ended = false
+  const end = ()       => {
+    if (ended) return
+    ended = true
+    parent?.delete(s)
+    s.dispose()
+  }
+  try {
+    runInScope(s, () => fn(end))
+  } catch (e) {
+    try {
+      end()
+    } catch (e2) {
+      throw new AggregateError([e, e2], "data: scope(fn)'s function threw, and ending its scope threw too: both errors are here, the function's first")
+    }
+    throw e
+  }
+  return end
 }
 
 // ── handle internals ─────────────────────────────────────────────────────────

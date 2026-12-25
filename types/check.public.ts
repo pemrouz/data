@@ -9,7 +9,7 @@
 
 import {
   $, value, node, batch, runtime,
-  render, el, text, list, bind, component, boundary, onCleanup,
+  render, el, text, list, bind, component, boundary, onCleanup, scope,
   HTML, SVG, normChildren,
   h, Fragment, For, ErrorBoundary, jsx, jsxs, jsxDEV,
   fromAsync, exportContract, InMemoryBacking, BUILD_ID,
@@ -115,6 +115,13 @@ const Comp2 = () => {
   onCleanup(() => {}) // expect: cleanup registers on the ambient scope
   return el('div', null)
 }
+// data 5, D2 (B4): scope(fn) runs fn in a new scope and gives back its end
+const endViews: () => void = scope(() => {
+  d.filter((r) => r.val > 1) // expect: a view made in fn is the scope's
+  onCleanup(() => {}) // expect: and so is a cleanup
+})
+scope((end) => end()) // expect: fn is handed its end
+endViews()
 const hv: Element = h('div', { class: 'x' }, 'static ', text(d.length())) // expect: string-tag h
 const hc: Element = h(Chip, { label: 'y' }) // expect: component-tag h checks props
 const fr: Element = Fragment({ children: [hv, hc] })
@@ -189,6 +196,10 @@ d.a = { region: 'x', val: 0, nested: { deep: 0 } }
 d.a.region.update(42)
 // @ts-expect-error — onCleanup registers a FUNCTION
 onCleanup(123)
+// @ts-expect-error — scope runs a FUNCTION
+scope(d)
+// @ts-expect-error — scope gives back its end, not the value fn gave
+const scopeValue: number = scope(() => 1)
 // @ts-expect-error — ErrorBoundary REQUIRES the fallback prop
 ErrorBoundary({ children: hv })
 // @ts-expect-error — For requires the row-fn child
@@ -421,6 +432,6 @@ void northNum; void priceText; void bkRowOf; void bkViewRowOf; void bkRowNum; vo
 void northSure; void mountedSure; void mountedNum; void bkRowSure
 void mapped; void winners; void northCount; void bucketVP; void total; void both
 void a; void minted; void batched; void snap; void rawNode; void leaf; void derived
-void bp; void normed; void bn; void Comp2; void fr; void fo; void eb; void jv; void js2
+void bp; void normed; void bn; void Comp2; void scopeValue; void fr; void fo; void eb; void jv; void js2
 void jd; void status; void loaded; void reservedNames; void again; void mat; void anyRow; void anyRowAgain
 void _d; void _rd; void _od; void _sc; void _v; void _re; void _row; void _col; void _rc

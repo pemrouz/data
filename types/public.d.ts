@@ -1181,6 +1181,14 @@ export declare function jsxDEV(
 // invocation, a render mount); throws outside one.
 export declare function onCleanup(fn: () => void): void
 
+// data 5, D2 (B4): views owned. scope(fn) runs fn at once in a new scope and
+// gives back its end: every view, link and sink made while fn runs ends
+// with it, and none is called after. The scope is a child of the scope
+// current at the call, so it ends with that one too. end is safe twice,
+// and fn is handed it as well. A view made after an await inside fn joins
+// no scope. If fn throws, its scope ends and the throw goes on.
+export declare function scope(fn: (end: () => void) => unknown): () => void
+
 // ── the seam (async sources / backings / the contract manifest) ──────────────
 
 export type IngestRecord = WireRecord | ChangeRecordV2

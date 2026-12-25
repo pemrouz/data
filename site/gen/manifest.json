@@ -1,6 +1,6 @@
 {
  "dependencies": 0,
- "tests": 808,
+ "tests": 816,
  "SCHEDULE_VERSION": 6,
  "SCHEMA_VERSION": 3,
  "operators": {
@@ -229,10 +229,11 @@
   "render",
   "rowOf",
   "runtime",
+  "scope",
   "text",
   "value",
   "versionOf",
   "wireSink"
  ],
- "builtAt": "2026-12-25T19:00:01.115Z"
+ "builtAt": "2026-12-25T19:10:12.782Z"
 }

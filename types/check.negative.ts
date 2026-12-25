@@ -6,7 +6,7 @@
 // and how a type that silently widens to `any` gets caught). v2 idiom
 // (types/check.negative.ts) carried over to v3.
 
-import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, value } from './surface.ts'
+import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedScope as scope, value } from './surface.ts'
 import type { RowBacking, RowNumber, SourceOpts, SurfaceDataNode } from './surface.ts'
 
 type Row = { region: string; val: number; nested: { deep: number } }
@@ -183,3 +183,10 @@ rowOf({ a: 1 }, 'a')
 
 void north; void prices; void rn; void badOpts; void rowOfSure; void rowOfNum
 void rowOfViewSure; void rowOfBackedSure; void rowOfNodeSure; void rowOfNodeNum
+
+// ── scope (data 5, D2's B4) ──────────────────────────────────────────────────
+// @ts-expect-error — scope runs a FUNCTION
+scope(5)
+// @ts-expect-error — its end is a function, not the value fn gave
+const scopeValue: number = scope(() => 1)
+void scopeValue

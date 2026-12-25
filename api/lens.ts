@@ -33,19 +33,25 @@
 //   on a source's root. On a backed source every write throws.
 // - Operators on a root lens (a source's or a view's) make the view as
 //   today's handle does and give the view's root lens; the dedup cache is
-//   the node's (DataNode.lensViews), so two lenses of one node share it. At
-//   a path an operator throws. A path lens given as an operator's argument
+//   the node's (DataNode.lensViews) outside any scope, so two lenses of one
+//   node share it, and the scope's inside one (B4: a view belongs to the
+//   scope current when it is made, so two scopes never share one). At a
+//   path an operator throws. A path lens given as an operator's argument
 //   is a reactive argument (ops/reactive.ts tells it by data's private
 //   symbol, LENS).
+// - The read verbs (B3, "links" below): connect(fn), connect() as a loop,
+//   connect(records) and connect(obj, prop), each giving the handle
+//   { value, disconnect }; sink(obj) on a root. connect(anchor, fn),
+//   sink(fn), disconnect() on a lens, changes() and past() throw, naming
+//   why.
 //
-// Not built here, since an open question of the owner's decides them (the
-// frame's L2, L3, L7 and L11, and B3's read verbs): [value], snapshot(),
-// each(), rowCount(), first(), last(), mirror() and a mirror's move,
-// dispose(), the traps that read rows (in, Object.keys, spread),
-// assignment and delete, set(k, v), connect(), sink(), disconnect(). A
-// call of one throws, naming that it is not a verb of the lens yet; the
-// traps and assignment fall to the Proxy's target (the step's own
-// function), so they change nothing of data.
+// Not built yet (the forms the frame's L2, L3 and L11 decide, which no
+// step before the switch, B6, needs): [value], snapshot(), each(),
+// rowCount(), first(), last(), mirror() and a mirror's move, dispose(),
+// the traps that read rows (in, Object.keys, spread), assignment and
+// delete, set(k, v). A call of one throws, naming that it is not a verb of
+// the lens yet; the traps and assignment fall to the Proxy's target (the
+// step's own function), so they change nothing of data.
 
 import '../ops/rowops.ts'
 import '../ops/aggregate.ts'
@@ -521,19 +527,46 @@ function operatorCall(n: DataNode<any>, name: string, def: OpDef, rawArgs: unkno
   const fnArg = typeof args[0] === 'function' && lensAt(args[0]) === null
   const def2 = name === 'length' && fnArg ? registry.get('lengthBuckets')! : def
   const key = def2.dedupKey ? def2.dedupKey(...args) : null
-  if (key !== null && n.lensViews !== null) {
-    const hit = n.lensViews.get(key)
+  const views = key !== null ? viewsOf(n, false) : null
+  if (views !== null) {
+    const hit = views.get(key!)
     if (hit !== undefined) {
       // a view disposed, or cut off below a disposed one (held), keeps the
       // state and the arguments of its last commit: made again
-      if (hit.held) n.lensViews.delete(key)
+      if (hit.held) views.delete(key!)
       else return lensOf(hit)
     }
   }
   // a view whose making throws after it was linked leaves nothing behind
   const view = makeAll(() => def2.create(n, ...args))
-  if (key !== null) (n.lensViews ??= new Map()).set(key, view)
+  if (key !== null) viewsOf(n, true)?.set(key, view) // none in a scope that has ended: the view ended as it was made
   return lensOf(view)
+}
+
+// The dedup cache a lens operator asks: the node's for a view made outside
+// any scope, the current scope's for one made inside it. A view belongs to
+// the scope current when it is made (L8), and ends with it, so two scopes
+// never share a view: one's end would end the other's. The scope's caches
+// go with it.
+const SCOPE_VIEWS = new WeakMap<Scope, Map<DataNode<any>, Map<string, DataNode<any>>>>()
+
+function viewsOf(n: DataNode<any>, make: boolean): Map<string, DataNode<any>> | null {
+  const sc = currentScope()
+  if (sc === null) return make ? (n.lensViews ??= new Map()) : n.lensViews
+  let byNode = SCOPE_VIEWS.get(sc)
+  if (byNode === undefined) {
+    if (!make || sc.disposed) return null
+    byNode = new Map()
+    SCOPE_VIEWS.set(sc, byNode)
+    sc.onDispose(() => SCOPE_VIEWS.delete(sc))
+  }
+  let m = byNode.get(n)
+  if (m === undefined) {
+    if (!make) return null
+    m = new Map()
+    byNode.set(n, m)
+  }
+  return m
 }
 
 // ── links: connect() and its handle (B3) ─────────────────────────────────────

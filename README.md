@@ -264,7 +264,7 @@ records through the hot lane ([seam/index.ts](seam/index.ts) `lane()`), with
 fero's CI riding this repo's SCHEDULE conformance suite cross-repo.
 
 ```js
-import { $, batch } from 'data'            // exports["."] → dist/api/index.js (api/index.ts in-repo)
+import { $, batch, scope } from 'data'     // exports["."] → dist/api/index.js (api/index.ts in-repo)
 
 const orders = $({})                        // an object-born (keyed) source
 const active = orders.filter(o => o.active) // an incremental view
@@ -280,6 +280,11 @@ active.sink({                               // the object form: native per-commi
   init: (snapshot) => {},
   apply: (commit) => {},
 })
+
+const end = scope(() => {                   // data 5: what fn makes belongs to a new scope
+  orders.filter(o => o.value > 40).sink((value, c) => {})
+})
+end()                                       // ends its views and sinks: none is called after
 ```
 
 ## Commands

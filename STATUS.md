@@ -3071,6 +3071,9 @@ turn about, best of 25 rounds):
 - **The read costs** (item 10): the freeze's check on every read, and the
   function sink's cost over the ledger's 63 to 122 ns; a per-slot bit in
   the store, or a write count per source, would make the check cheaper.
+- **The name of the lens's scope call** (part 2's B4, L8 (b)): `scope(fn)`
+  runs `fn` in a new scope and gives back its end. The name is the
+  builder's, kept as built until the owner names it.
 
 **Decided by the builder** (the fixer):
 
@@ -4859,6 +4862,86 @@ string row leaked the string's characters into the row it made
 below a string field: fixed in the next commit, with its test in
 clause 10c's.
 
+### fero's slice 4, part 2: the lens, B4: views owned, as built
+
+B4 of the frame above, by the pick L8 (b) (V5-85): data exports one new
+call, `scope(fn)`, which runs `fn` at once in a new scope and gives back
+its end. Its name is the builder's, kept as built until the owner names
+it (below, "Open for the owner").
+
+**What is built:**
+
+- `scope(fn)` (api/index.ts; types/public.d.ts, its twin in
+  types/surface.ts, positives in check.ts and check.public.ts, two
+  biting negatives each in check.negative.ts and check.public.ts): `fn`
+  runs inside a new
+  kernel scope, a child of the scope current at the call (a component, a
+  render mount, another `scope(fn)`), so it ends with that one too.
+  Everything made while `fn` runs joins it, as every node joins the scope
+  current when it is made: views (the lens's and the handle's), links,
+  sinks, path readers, cleanups. `end()` disposes them, in order, and
+  completes past a throw (kernel/scope.ts): each view's dispose cuts off
+  the views whose rows come from it (SCHEDULE clauses 2b, 4 and 7), so no
+  sink or link of them is called after. `end` is bound and safe twice,
+  and lets its parent go of the scope; `fn` is handed `end` too.
+- A function that throws: its scope ends, and the throw goes on; when the
+  end throws as well, one AggregateError of the two, the function's
+  first, as `batch(fn)` gives.
+- `scope(x)` for anything but a function (a lens or a handle among them)
+  throws, naming the form.
+- The lens's dedup cache is the scope's inside a scope: two scopes that
+  each make `sum('n')` on one source get two views, so one's end leaves
+  the other's live. Outside every scope it is the node's, as B2 built it;
+  inside one scope, two lenses of a node still share a view. The scope's
+  caches go with it.
+- RESERVED and the `Reserved` unions are not touched: `scope` is a free
+  function, no name on a lens or a handle.
+
+Decided (the frame leaves these open):
+
+- The name, `scope(fn)`: the word data's kernel and its `onCleanup` error
+  already use for what it makes.
+- It gives back only the end; what `fn` makes, `fn` keeps itself. `fn`
+  is handed the end as well.
+- The scope is current only while `fn` runs, as every scope of data's
+  is: a view made after an `await` inside `fn` joins no scope.
+- A view made in a scope that has ended is ended as it is made (the
+  kernel's rule: a scope that has ended disposes what joins it); its
+  function runs while it is made, inside that call, and never after; a
+  link made there is born ended, never called.
+- The lens's dedup cache is per scope (above), where B2 put it on the
+  node alone: the frame's L8 says a view belongs to the scope it was made
+  in, and one cache on the node let a view made in one scope be handed
+  to another, which the first one's end then ended.
+
+**Tests** (conformance/lens-scopes.test.ts, 8 tests, about 0.4 s). The
+seeded check is E-55 claim 26's shape on data's own engine: 60 seeds of
+120 steps, a plain source and a backed source on one runtime, scopes made
+between commits, inside a batch and inside an effect, up to three deep;
+each makes filters, maps, sums with links, root links, path links (on
+the source and on its views) and sinks, on either source or on a view it
+made, and some links are made outside every scope on its views. Scopes
+end at random points: between commits, inside a batch, inside an effect,
+inside a take (after a notice) and inside their own function, which then
+makes more. Every function data is given counts its calls: 41,732 calls,
+0 after their scope's end (ends: 452 between commits, 489 inside a
+batch, 428 inside an effect, 458 inside a take, 175 inside their own
+function). While a scope lives, its sums read what the rows give. Then
+`scope(fn)` by hand, seven tests. Each plant, alone in a copy of this
+tree:
+
+| plant | red in |
+|---|---|
+| the frame's: a view that does not join its scope (E-55's `viewleak`; 85,528 calls after the end, of 127,265) | the seeded check; three tests by hand |
+| one dedup cache on the node, not the scope's | the seeded check (a live scope's sum stopped); the two-scopes test |
+| an end that does not let its parent go of the scope | the nested-scopes test |
+
+Found on the way, the owner's: today's handle keeps its dedup cache on
+the handle, so two scopes (two components, say) that each make
+`sum('n')` on one shared handle get one view, made in the first; the
+first one's end ends it, and the second reads it frozen at that end. The
+lens does not (above); the handle goes at B6, so it is left as it is.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -4978,9 +5061,10 @@ which fero copies or keeps out until its shape rule.
   decided before the code", above), and of its plan B1, B2 and B5 are
   built (2026-12-25: the readings, the lens beside the handle, and a
   lens told apart where a handle is). The owner answered the frame's
-  L1 to L11 on 2026-12-25, every pick (fero's V5-85), and B3 is built
-  (the read verbs); B4 comes next, with the speed work on m7's lines
-  that miss at 10^5 rows (the B2 section); then B6 and B7.
+  L1 to L11 on 2026-12-25, every pick (fero's V5-85), and B3 and B4
+  are built (the read verbs; views owned, with `scope(fn)`); the speed
+  work on m7's lines that miss at 10^5 rows (the B2 section) comes next;
+  then B6 and B7.
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -5660,3 +5744,13 @@ million rows read at fero's batch line or over it.
   below a string field. Now the row itself is vivified clean too. The
   clause's words already say so (`SCHEDULE_VERSION` 6); schedule.test.ts'
   clause 10c test gains the row case, red before the fix. Suite 833/833.
+- 2026-12-25 — VIEWS OWNED (D2's B4; see "the lens, B4" above): data
+  exports `scope(fn)`, which runs `fn` in a new scope and gives back its
+  end, so an app ends the views, links and sinks it made with one call
+  (its name is the owner's to give). The lens's dedup cache is the
+  scope's inside one, so two scopes never share a view. Its shipped
+  types, twin and fixtures with biting negatives. No clause changed
+  (`SCHEDULE_VERSION` 6), no name reserved. conformance/lens-scopes.test.ts
+  is E-55 claim 26's shape: 41,732 calls, 0 after their scope's end; red
+  with the frame's plant (a view that does not join its scope). Suite
+  841/841, the four type programs clean.
