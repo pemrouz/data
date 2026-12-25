@@ -165,17 +165,15 @@ delta's key may need `String(key)`, as for `get()`).
 plain source keeps a row, so an app can judge how much memory more rows
 will take before it asks for them: each live row as it is held (its
 texts, numbers, objects, arrays and bytes, the parts nested in them), its
-key and the store's own tables, divided by the live rows. Past 1,024 rows
-it reads 1,024 of them, drawn evenly through the store, so a call stays
-small: a few tenths of a millisecond at a thousand rows, and 0.4 to 3.5
-ms at a million by the shape of the rows, the first call more (measured
-on one box; STATUS.md has the readings). It gives `undefined` for a
-source with no row. The sizes are V8's on 64-bit Node, for values made
-as data's own decoder makes them; under Chrome's pointer compression
-the count is high, and a text built by `s += c` is bigger than counted.
-A view, a `backed()` source and a child handle are refused: a view
-keeps no rows of its own, and a backed source's rows live in its
-backing.
+key and the store's own tables, divided by the live rows. A store of
+1,024 rows or fewer is walked whole; past that a call reads 256 rows,
+drawn evenly through the store, and walks at most 131,072 values, so a
+call stays small: a few tenths of a millisecond at a thousand rows, and
+0.1 to 1.6 ms at a million by the shape of the rows, the first call 1.2
+to 11 ms (measured on one box; STATUS.md has the readings). It gives
+`undefined` for a source with no row. A view, a `backed()` source and a
+child handle are refused: a view keeps no rows of its own, and a backed
+source's rows live in its backing.
 
 ```js
 import { $, lane, HOT, bytesPerRow } from 'data'
@@ -187,6 +185,31 @@ apply(Array.from({ length: 1000 }, (_, i) =>
 bytesPerRow(rows)                           // 154: bytes a row, rounded up
 bytesPerRow($({}))                          // undefined: no row
 ```
+
+The sizes are V8's on 64-bit Node, for values made as data's own decoder
+makes them. What the count cannot see, each read on 100,000 rows (the
+count over the heap measured):
+
+- rows in a run of slots that no draw meets: the draws fall on the same
+  slots at every call, and the widest run between two of them is about
+  0.76 % of the slots;
+- a field that holds a fraction in too few rows to be drawn: V8 then
+  keeps that field's integers boxed in every row of the same shape (one
+  fractional row, the first: 0.70), rows of that shape made elsewhere
+  in the program too;
+- texts made at run time that V8 keeps as more than their characters: a
+  slice keeps the text it was cut from (20 characters of 2,000: 0.08),
+  `padStart` (0.67), a join by `+` (0.71), a slice of a two-byte text
+  (0.49);
+- texts built by `s += c`, which V8 keeps as a chain of pieces (rows
+  decoded by a codec that builds its texts so: 0.72; keys of 24
+  characters made so: 0.30);
+- a key set of a row's own, such as `{ by: { ['user' + i]: true } }`
+  (0.57);
+- another engine: under Chrome's pointer compression the count is high.
+
+A sparse array, a value reached twice and an object literal are counted
+over, the safe side.
 
 **A backed source** keeps its rows outside JavaScript, in a *backing*: on a
 fero server, the kernel's row store. `backed(backing, { runtime, name })`

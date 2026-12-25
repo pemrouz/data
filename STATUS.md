@@ -4050,7 +4050,9 @@ collections, 50,000 to 100,000 values each) *(measured)*.
      them all: 13 to 14 ms at 10^5 small rows and 126 to 140 ms at 10^6
      (scratch). Rejected: an open would pay it.
    - **Picked: a sample.** At most 1,024 live rows are walked, each with
-     its key (every row when there are 1,024 or fewer). The store's
+     its key (every row when there are 1,024 or fewer) *(changed after
+     the review: past 1,024 live rows 256 are drawn, in 256 runs, and a
+     call walks 2^17 parts at most, below)*. The store's
      slots (removed ones among them) are cut into 1,024 equal runs, and
      one slot is drawn in each run, at a place given by a fixed-seed
      generator (xorshift32, its seed in the code, the same at every
@@ -4186,6 +4188,11 @@ collections, 50,000 to 100,000 values each) *(measured)*.
    above.
 
 ### fero's slice 4, part 2: a store's bytes a row, as built
+
+*(The step as first built. A review then found six cases where the count
+is off; the two sections after this one, "the review's fixes", change the
+walk, the draws, the cost line's runs, the limits and the open points
+below.)*
 
 Built on 8e86153 after the frame (7c057d1), in 050488e (the call, the
 store's two counters, the test and the types), aba90dc (the bench),
@@ -4584,6 +4591,229 @@ What does not change: the call, its types, its refusals, `undefined` for
 no row, the line and its method, the write line, the counters, and
 SCHEDULE (`SCHEDULE_VERSION` 6). `BUILD_ID` moves with node.ts and
 bytes.ts.
+
+### fero's slice 4, part 2: a store's bytes a row, the review's fixes, as built
+
+Built on 6529b7a after the frame above (8d390d2), in 4efdc84 (a field
+remove), c84ac3d (the heap check in a module of its own), 073575e (a
+removed draw), e8ab68a (arrays that cannot grow), f202a86 (index keys),
+989950f (a field boxed by its class), bca7a1c (the parts a call walks),
+5ed29c4 (the room counters' tests), 66d8a91 (256 draws), a542242 (the
+site's engine) and the docs commit after it. Every reading below is from
+this box: 4 cores, 16 GB, Node 22.23 (V8 12.4), the timed ones under the
+box's perf lock *(measured)*.
+
+**As framed.** Items 1 to 10 are built as the frame says. Where the
+build went past it, each a `Decided:` line in its commit or below:
+
+- Item 2's fallback case has 102,400 rows (100 times the 1,024 a call
+  walks whole), its 256 drawn slots removed. At 3,072 rows, the size it
+  had at 1,024 draws, the heap read -4.6 B a row once in four runs: too
+  small a store to read steady. The pick (every draw removed) and the
+  line are the same. The fallback reads the first live rows of the key
+  Map, as many as the draws.
+- Item 5's case as the frame named it (one row in 50 with a fraction, in
+  one field among four) reads 0.916 with the rule planted out, inside
+  the line, so a case that bites is added beside it: four integer
+  fields, all fractional in one row in 50 (0.701 planted out).
+- Item 4 walks an object apart only when its first key starts with a
+  digit, since V8 lists index keys first; every other object is walked
+  as before. Index keys are taken as added in ascending order, as data's
+  and fero's codecs make an object.
+- Item 6: the last call's rows and parts walked are kept in
+  `last` (kernel/bytes.ts), which the bench's count line reads.
+- Item 8: the bench's write reading adds 100,000 removes of one field a
+  row, recorded with no line.
+
+**Each finding, its fix and its test** (the report over the heap
+measured, bytes a row; "red" is the test on the code before the fix, or
+with the fix planted out):
+
+| finding | fix | test | red | now |
+|---|---|---|---|---|
+| 1. a field remove left the row a dictionary | pathDelete makes the container without the field (kernel/node.ts, `copyWithout`) | kernel.test.ts: pathDelete against the old spread and delete on eleven cases, and V8 says the container keeps fast properties; bytes.test.ts: one field removed from every small row, 10^5 | the container is a dictionary; 0.541 | 1.001 |
+| 2. a removed slot passed its draw on | a removed draw is skipped, the mean over the live draws; none live: the first rows of the key Map | bytes-draws.test.ts: the oldest 49,000 of 100,000 mixed rows removed, twelve seeds; every drawn slot removed | 0.645 to 1.530 (seeds 2 and 6 at 0.640 and 1.519 with the old way planted back at 256 draws); NaN with the fallback planted out | 0.921 to 1.106; 0.967 |
+| 3. frozen arrays of doubles counted unboxed | an array that is not extensible counts its boxes | bytes.test.ts: 32 doubles a row, frozen and not, and 32 small integers frozen, 10^4 | 0.517 | 1.000 to 1.002, 1.046 to 1.050, 1.000 to 1.007 |
+| 4. index keys not counted | an object's index keys count as V8's elements store, a FixedArray grown as push grows one or a dictionary | bytes.test.ts: '2021' and '2022'; String(i); ten dense keys of doubles; forty keys three apart; index keys beside named fields | 0.585, 0.494, 0.829, 1.155, 0.529 (three off the line) | 1.001, 1.016 to 1.062, 1.001, 1.000, 1.001 |
+| 5. integers in a field V8 boxes | a field name seen holding a boxed number counts every number under it boxed, the rows before the last new name walked again | bytes.test.ts: four integer fields fractional in one row in 50; one such field among four, 10^5 | 0.701, 0.916 (the rule planted out) | 1.002, 1.002 |
+| 6. long or sparse arrays stalled a call | a call walks at most PARTS = 131,072 parts, each row read an equal share, long arrays walked in part and scaled, rows walked in a spread order | bytes.test.ts: 100 rows, each one item at index 10^7, three calls each under 250 ms, the count at or above the heap | the first call 30,743 ms | 4.5 to 10.1 ms; 118,849,127 B against 276 to 299 |
+| 7. the room counters' one-pass paths had no test | (tests only) | bytes.test.ts: one number a row, array-born after one remove; an adopted object after one new key, 10^5 | 0.452 and 0.544, each with its `roomOf` planted out (the other stays green) | 1.049, 1.012 |
+
+By hand, one process each, three calls *(measured)*: 1,024 rows of
+50,000 integers took 130 to 215 ms a call before the parts and 7 to 10
+ms after; 300 rows of 20,000 fields 866 to 1,220 ms before and 24 to 53
+ms after; rows nested 60 deep, each an array of three of the one below,
+did not end in 120 s before (3^60 values to walk) and take 4.5 to 10 ms
+after, counted at 3.9e30 B a row (a value reached twice is counted each
+time). The fix of finding 1 also speeds the kernel: 100,000 removes of
+one field a row read 125 to 139 ms on the base and 88 to 96 on the tip
+(the bench, six runs below), and five reads of one field of every row
+17.70 ms against 5.01 (one process, 20 pairs, before the fix and after).
+
+**The frame's five plants still turn the test red** with the fixes in
+(each in a scratch copy of kernel/bytes.ts, put back after): texts one
+byte a character, the long texts 0.612 and 0.614; nested parts not
+walked, 0.148 to 0.611 across six tests (the sparse test too, its count
+below the heap); the key index left out, 0.117 to 0.743 (and the
+empty-source test); the first rows drawn only, the small-first rows
+0.121 and 0.113 (and the one index key a row, 4.616); the Map's room
+from its live count, the quarter case 0.593.
+
+**The review's cases, on the tip** (the reviewer's file, pointed at
+this tree; the line 25 %):
+
+| case | report / measured | ratio |
+|---|---|---|
+| R1 small rows made by fero's client codec (`readValue`) | 466 / 645.6 | 0.722 (a limit, below) |
+| R2 24-character keys made by fero's codec | 162 / 536.7 | 0.302 (a limit) |
+| R3 four integer fields, the first row fractional | 146 / 209.5 | 0.697 (a limit) |
+| R4 32 doubles a row, decoded | 1,060 / 1,060.0 | 1.000 |
+| R5 index keys '2021' and '2022' | 346 / 345.6 | 1.001 |
+| R6 a field removed from each row | 442 / 441.5 | 1.001 |
+| R7 mixed rows, the oldest 49 % removed | 988 / 973.8 | 1.015 |
+| R8 texts sliced from a longer text | 186 / 2,177.6 | 0.085 (a limit) |
+| R9a, R9b, R9c the room counters | 65 / 61.9, 80 / 79.1, 164 / 163.8 | 1.049, 1.012, 1.001 |
+| R10 a sub-object with a key of its own each row | 202 / 356.7 | 0.566 (a limit) |
+
+**The cost line: met in all six runs at 256 draws.** `npm run
+bench:bytes`, one call on the small row, five calls and then the median
+of 21, ms (runs 1 to 3 on the tree of 66d8a91 before it was committed,
+4 to 6 on it):
+
+| run | 10^3 | 10^5 | 10^6 | 10^6 over 10^3 | the line | the count line |
+|---|---|---|---|---|---|---|
+| 1 | 0.244 | 0.200 | 0.323 | 1.32 | met | met |
+| 2 | 0.242 | 0.229 | 0.754 | 3.12 | met | met |
+| 3 | 0.204 | 0.237 | 0.249 | 1.22 | met | met |
+| 4 | 0.428 | 0.088 | 0.323 | 0.76 | met | met |
+| 5 | 0.190 | 0.241 | 0.462 | 2.43 | met | met |
+| 6 | 0.227 | 0.237 | 0.326 | 1.44 | met | met |
+
+As built (1,024 draws) the same medians at 10^6 read 1.251 to 2.204 and
+the line was met in three runs of five. Every shape across the six runs:
+bytes a row, rows and parts walked (the same in every run), the
+median's range, and after the semicolon the first call's, ms:
+
+| shape | 10^3 | 10^5 | 10^6 |
+|---|---|---|---|
+| small flat rows | 442, 1,000 rows, 17,000 parts: 0.190 to 0.428; 2.33 to 3.25 | 466, 256, 4,352: 0.088 to 0.241; 1.45 to 2.20 | 459, 256, 4,352: 0.249 to 0.754; 1.62 to 2.54 |
+| long texts | 1,464, 1,000, 7,000: 0.142 to 0.228; 1.58 to 3.63 | 1,431, 256, 1,792: 0.125 to 0.394; 1.27 to 4.87 | 1,487, 256, 1,792: 0.196 to 0.376; 1.31 to 3.03 |
+| nested rows | 971, 1,000, 47,747: 0.454 to 0.572; 4.10 to 5.83 | 987, 256, 12,433: 0.184 to 0.765; 2.16 to 5.10 | 964, 256, 12,125: 0.840 to 1.610; 2.38 to 11.07 |
+| bytes | 840, 1,000, 5,000: 0.136 to 0.208; 1.45 to 2.16 | 837, 256, 1,280: 0.116 to 0.158; 1.35 to 4.76 | 841, 256, 1,280: 0.144 to 0.388; 1.46 to 2.80 |
+| mixed sizes | 850, 1,000, 15,559: 0.261 to 0.392; 2.54 to 2.96 | 871, 256, 4,452: 0.343 to 0.472; 3.00 to 4.44 | 885, 256, 4,654: 0.386 to 0.792; 1.88 to 3.73 |
+| small first | 1,496, 1,000, 5,000: 0.114 to 0.232; 1.32 to 2.42 | 1,507, 256, 1,280: 0.110 to 0.189; 1.19 to 3.21 | 1,500, 256, 1,280: 0.143 to 0.277; 2.60 to 4.06 |
+
+**The first call** (frame item 9), after the cuts: 1.62 to 2.54 ms at
+10^6 small rows (3.5 to 5.0 as built, 3.67 to 7.90 in the review's five
+processes), 1.31 to 11.07 across the shapes at 10^6, the nested rows the
+most. At 10^3 the first call (2.33 to 3.25 ms on the small rows) is
+slower than at 10^6, since it walks four times the rows before V8 has
+optimized the walk. No line is on it.
+
+**The write line: met in five of six runs, missed in one.** `npm run
+bench:bytes -- --base <a checkout of 8e86153>`, 21 pairs, the median of
+tip over base; the field removes recorded with no line:
+
+| run | 100,000 inserts of new keys | 100,000 removes | 100,000 removes of one field a row (base, tip ms) |
+|---|---|---|---|
+| 1 | 0.933 | 1.005 | 0.671 (132.2, 87.8) |
+| 2 | 1.028 | 0.967 | 0.723 (136.0, 89.9) |
+| 3 | 0.969 | 1.025 | 0.684 (139.3, 95.4) |
+| 4 | 1.040 | 1.024 | 0.675 (138.1, 90.9) |
+| 5 | 1.096 (missed) | 0.992 | 0.718 (125.5, 88.5) |
+| 6 | 1.026 | 0.988 | 0.744 (130.2, 95.6) |
+
+The fixes do not touch an insert or a whole-row remove: those paths are
+the step's as built, which missed the line in two runs of eight. Single
+pairs range from 0.51 to 1.82 on the inserts, so one run's median of 21
+moves by about 5 % here.
+
+**`npm run perf`, base 8e86153 against the tip (66d8a91's code), two
+rounds, each gate alone, taking turns:** m1 chain/bare 1.587 and 1.663
+against 1.603 and 1.404; m2 brush 0.174 and 0.239 ms against 0.184 and
+0.189, batch 0.058 and 0.041 against 0.041 and 0.035; m3 frame-16 best
+0.402 and 0.391 µs against 0.412 and 0.448, with versions 0.556 and
+0.514 against 0.517 and 0.550, at 10^6 keys 1.617 and 1.610 against
+1.628 and 1.610; m4 B1 133.1 / 128.4 and 133.0 / 128.7 B against 133.1 /
+128.5 and 133.0 / 128.9, B2 to B5 within their gates; m5 D1 141.4 and
+144.9 ms against 155.8 and 160.4, D2 83.1 and 104.5 against 95.0 and
+110.0, D3 150.5 and 139.5 against 144.8 and 160.1, D4 34.1 and 36.7
+against 31.7 and 36.6, every copy count exact. m1 to m5 pass in every
+run. m6's timed line: tip 1.832 (fail) and 1.143 (pass), base 1.213
+(pass) and 1.430 (fail); m6 alone three more times each, taking turns,
+base 0.968, 1.075, 0.711 and tip 0.912, 1.089, 0.921 (all pass). m6
+writes fields of rows already there, which a field remove's fix and the
+count do not touch; its count line read 0.0248 in every run. A full `npm
+run perf` at the tip, just before the docs commit, passed all six gates
+(m6 1.075). No ceiling moved.
+
+**The gates.** `npm test` 806/806 (about 39 s); `npm run typecheck`
+clean (four programs); `node contract/build-id.mjs --check` ok; `npm run
+build` 41 modules and its smoke ok; `npm run pack:check` 48 files, 41 of
+them `dist` modules. fero's TypeScript suites, in the copy of fero's
+tree the step's build used (dae45160), `data` linked to this tree built:
+client 515/515, world 233/233, server 279/279, the same as with `data`
+linked to the base. The site's engine is made again (no module added, so
+the page does not change); its honesty audit was not run (no Playwright
+here).
+
+**What the count cannot see** (frame items 9 and 10; README has the
+same list). Each reading is one case of 10^5 rows, the count over the
+heap measured; rows written by the app, each an object made empty and
+given its one text field, so the text is the difference:
+
+- **What a sample of a fixed size cannot see.** Past 1,024 rows a call
+  reads 256, the same slots at every call, so rows in a run of slots no
+  draw meets are not seen: at 256 draws the widest such run is about
+  0.76 % of the slots (759 at 100,000). A number V8 boxes, held by too
+  few rows to be drawn, boxes the integers of its field in every row of
+  its hidden class: one fractional row of 100,000, the first, reads
+  0.697 (R3). And hidden classes are the whole process's: rows of the
+  same shape made elsewhere (another source, a row since removed) decide
+  how this store's fields are held, which no walk of it sees.
+- **Texts made at run time that V8 keeps as more than their
+  characters.** A slice of a longer text keeps the longer text: 20
+  characters of 2,000 read 0.084. `padStart` to 20 characters reads
+  0.666. A join by `+` (three numbers and two dashes, about 20
+  characters) reads 0.709. A slice of a two-byte text (20 characters of
+  about 105) reads 0.493. The same row with a flat text of 20 reads
+  1.002.
+- **Texts built by `+=`**, which V8 keeps as a chain of pieces: fero's
+  client codec builds its texts so (`utf8()` in its
+  client/src/codec/text.ts). A small row made by fero's `readValue`
+  reads 0.722, keys of 24 characters made by its codec 0.302. fero
+  fixes its codec in its own step.
+- **A key set of a row's own** (a sub-object keyed by the row, as `{ by:
+  { ['user' + i]: true } }`): a hidden class and key texts a row, which
+  the count does not see: 0.566 (R10).
+- **The model is V8's on 64-bit Node.** Under Chrome's pointer
+  compression most sizes are smaller (the count is high); on another
+  engine they are unknown.
+- On the safe side, far over: a sparse array is counted as if dense (an
+  array of one item at index 10^7 counts 118,849,127 B a row against
+  about 290), a value reached twice is counted each time, and an object
+  literal (made at its size) or a dictionary-mode object's numbers
+  count more than V8 keeps.
+
+**Open for the owner** (each kept as built until the owner decides):
+
+- **The write line**, missed in one run of six here on the inserts
+  (1.096), a path the fixes do not touch; with the step's eight runs, in
+  three of fourteen. The method cannot tell 5 % apart on this box; a
+  finer one, or the runs as they are, is yours.
+- **The limits above**: the texts made at run time and the key sets of a
+  row's own are counted low, the unsafe side for a guard. A margin in
+  the guard, or a walk of V8's own string forms (it has no public way to
+  tell a slice or a chain from a flat text), is yours and fero's.
+- **The draw count, 256**, and the parts a call, 2^17: the frame's
+  picks, kept. A store whose large rows sit in a run of slots no draw
+  meets is read low (the 189-slot case of the review read 0.229 at 1,024
+  draws; the widest run at 256 is 759 slots at 100,000).
+
+**Decided by the builder**, beside the lines in each commit: this
+section sits after its frame and before the wishlist ledger, as the
+step's own two sections do, and the log at the file's end gets no line
+for it.
 
 ## Wishlist ledger
 
