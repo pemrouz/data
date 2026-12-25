@@ -4072,6 +4072,9 @@ does, L7; `at` comes), and both `Reserved` unions with it.
 their cost and a pick. The build takes the pick unless the owner
 answers otherwise.
 
+*Answered 2026-12-25: the owner took every pick, L1 to L11 (fero's
+decision V5-85). The build goes on with B3 and B4 as the picks say.*
+
 - **L1. What `get()` gives in data.** The record has `await
   lens.get()` (V5-12 pick 11), for fero, where a read may take a trip;
   data has none. (a) The value now, as `[value]` gives it. `await
@@ -4846,9 +4849,10 @@ which fero copies or keeps out until its shape rule.
   connect through D1's `connectKey`. Its frame is written ("the lens,
   decided before the code", above), and of its plan B1, B2 and B5 are
   built (2026-12-25: the readings, the lens beside the handle, and a
-  lens told apart where a handle is). B3, B4, B6 and B7 wait on the
-  owner's answers to the frame's L1 to L11; so do m7's two lines that
-  miss at 10^5 rows (the B2 section).
+  lens told apart where a handle is). The owner answered the frame's
+  L1 to L11 on 2026-12-25, every pick (fero's V5-85), so B3 and B4
+  come next, with the speed work on m7's lines that miss at 10^5 rows
+  (the B2 section); then B6 and B7.
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
