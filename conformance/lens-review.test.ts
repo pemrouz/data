@@ -15,7 +15,7 @@ import { installMockDom, type El } from '../render/mock-dom.ts'
 
 const dom = installMockDom() // must precede any render() call
 
-import { $, value, node, rowOf, Runtime, render, text, bind, el } from '../api/index.ts'
+import { $, value, node, rowOf, Runtime, render, text, bind, el, list, component } from '../api/index.ts'
 import { reactiveArg } from '../ops/reactive.ts'
 import { signalLinks } from '../api/lens.ts'
 import { Rand, sameValue, show } from './value-kit.ts'
@@ -374,4 +374,35 @@ test("a reactive argument's identity is its path's exact steps: at('a', 'b') and
   const L = $([{ t: 5 }, { t: 60 }], { runtime: rt })
   assert.equal(S.gt('n', L.at(1, 't'))[node], S.gt('n', L.at('1', 't'))[node])
   assert.notEqual(S.gt('n', L.at(1, 't'))[node], S.gt('n', L.at(0, 't'))[node])
+})
+
+// ── render compares lenses by node and path ──────────────────────────────────
+
+test("a list row's component whose lens prop moves from one path to another is made again, showing the new path (render's sameView reads every step)", () => {
+  const rt = new Runtime()
+  const data = $({ a: { n: 'A', m: { k: 1 } }, b: { n: 'B', m: { k: 2 } } }, { runtime: rt })
+  const sel = $({ r1: { which: 'a', deep: 'k' } }, { runtime: rt })
+  let made = 0
+  const Show = (p: { v: any }) => {
+    made++
+    return el('i', null, text(p.v))
+  }
+  const h = host()
+  render(h, list(sel, (r: any) => el('li', null, component(Show, { v: data.at(r.which, 'n') }), component(Show, { v: data.at(r.which, 'm', r.deep) }))))
+  assert.equal(h.text, 'A1')
+  assert.equal(made, 2)
+  // a write of the row that leaves both props at their addresses: the instances stand
+  sel.at('r1', 'which').set('a')
+  sel.at('r1', 'note').set('x')
+  assert.equal(made, 2, 'the same addresses: no instance made again')
+  // the first step moves
+  sel.at('r1', 'which').set('b')
+  assert.equal(h.text, 'B2')
+  assert.equal(made, 4)
+  // the last step moves, the first stays
+  data.at('b', 'm', 'j').set(3)
+  sel.at('r1', 'deep').set('j')
+  assert.equal(h.text, 'B3')
+  data.at('b', 'n').set('B!')
+  assert.equal(h.text, 'B!3', 'the new instances read their own paths')
 })
