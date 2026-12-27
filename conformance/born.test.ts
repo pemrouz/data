@@ -10,7 +10,8 @@
 // a filter's dependency, and make views at random points inside them: over
 // the sources, over views made before the batch (reactive ones among them),
 // over views made earlier in the same batch, and over mirrors that move (to
-// a view made in this batch too, and back; to a mirror too). Reactive arguments include views
+// a view made in this batch too, and back; to a mirror too; and with a
+// mirror over values() of them). Reactive arguments include views
 // of reactive views (a threshold from the min of a reactive gt, a window
 // from the length of one, a between's bounds from a to() of one); set
 // operators take two views of one source, each made before the batch or in
@@ -32,7 +33,11 @@
 //
 // A mirror may be made over a mirror: when the inner
 // mirror moves from an ordered view to an unordered one, or back, the outer
-// one reads what a mirror made then over it reads, rows and order. A
+// one reads what a mirror made then over it reads, rows and order. A mirror
+// may be made over values() of a mirror too, a view whose rows are its
+// parent's between the two: when the inner mirror moves, values() takes
+// the move's batch, and the outer one reads what a mirror made then over
+// it reads (before the switch a tap of a mirror stood there). A
 // dispose takes the view and every node below it, as a scope's end does,
 // or the view alone (and each mirror pointed at a node it takes, which the
 // run disposes too): then every view whose rows come from a node it
@@ -177,6 +182,8 @@ interface View {
 
 // a mirror: it keeps its parent's order
 const keepsOrder = (v: View | null): boolean => v !== null && v.spec !== null && v.spec.name === 'mirror'
+// values() of a mirror: its rows are the mirror's, and move with it
+const valuesOfMirror = (v: View | null): boolean => v !== null && v.spec !== null && v.spec.name === 'values' && keepsOrder(v.base)
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v ?? null))
 // distinct's row for a value is the first to come: compared by its values
 const readOf = (v: View) => (v.spec?.name === 'distinct' ? Object.keys(plain(v.h[value])).sort() : plain(v.h[value]))
@@ -207,7 +214,7 @@ test('views made at random points inside batches each take the batch once (seede
   const counts = {
     made: 0, born: 0, reactiveBase: 0, argView: 0, two: 0, queued: 0, queued2: 0, queued3: 0, nested: 0,
     moved: 0, movedToBorn: 0, movedBack: 0, arrMoves: 0, dedupBorn: 0, disposed: 0, compared: 0, outputOnly: 0,
-    overMirror: 0, movedToMirror: 0, turned: 0, keptBelow: 0, cut: 0, cutBorn: 0, cutCopied: 0, cutCompared: 0,
+    overMirror: 0, valuesOfMirror: 0, overValues: 0, movedUnderValues: 0, movedToMirror: 0, turned: 0, keptBelow: 0, cut: 0, cutBorn: 0, cutCopied: 0, cutCompared: 0,
     kept2: 0, kept2Compared: 0, gone: 0, goneCopied: 0, goneCompared: 0, goneInBatch: 0, goneSinks: 0,
   }
   // the kinds whose rows are their parents' met disposed and read after
@@ -273,7 +280,8 @@ test('views made at random points inside batches each take the batch once (seede
     let batchNo = 0
     const backs: { m: View; prev: View }[] = [] // mirrors moved to a view made in this batch
     const live = (h: any) => [...h[node].snapshot().keys()]
-    const bases = () => [...roots, ...views.filter((v) => !v.dead && !v.cut && v.spec !== null && v.spec.base)]
+    // values() of a mirror is a base too: a mirror is made over it
+    const bases = () => [...roots, ...views.filter((v) => !v.dead && !v.cut && v.spec !== null && (v.spec.base || valuesOfMirror(v)))]
     // an n no other row of the source holds
     const uniqN = (h: any): number => {
       const used = new Set([...h[node].snapshot().values()].map((r: any) => r.n))
@@ -387,7 +395,8 @@ test('views made at random points inside batches each take the batch once (seede
         lastMade !== null && lastMade.batch === batchNo && !lastMade.base.dead && !lastMade.base.cut && R.chance(0.25)
       const base = again ? (lastMade as { base: View }).base : R.pick(bases())
       let spec = again ? (lastMade as { spec: Spec }).spec : R.pick(KINDS)
-      if (!again && keepsOrder(base) && R.chance(0.3)) spec = kind('mirror') // a mirror over a mirror
+      if (!again && keepsOrder(base) && R.chance(0.3)) spec = kind(R.chance(0.3) ? 'values' : 'mirror') // over a mirror: a mirror, or values() of it
+      else if (!again && valuesOfMirror(base) && R.chance(0.6)) spec = kind('mirror') // a mirror over values() of a mirror
       let base2: View | null = null
       if (spec.two === true) {
         const others = bases().filter((b) => b.root === base.root && b !== base)
@@ -411,6 +420,8 @@ test('views made at random points inside batches each take the batch once (seede
       views.push({ h, spec, base, base2, root: base.root, dead: false, cut: false, frozen: undefined, other: null, inBatch: batchNo, own, path })
       counts.made++
       if (spec.name === 'mirror' && keepsOrder(base)) counts.overMirror++
+      if (spec.name === 'values' && keepsOrder(base)) counts.valuesOfMirror++
+      if (spec.name === 'mirror' && valuesOfMirror(base)) counts.overValues++
       if (base.spec !== null && /reactive|by /.test(base.spec.name)) counts.reactiveBase++
       if (/ by /.test(spec.name)) counts.argView++
       if (spec.two === true) counts.two++
@@ -442,9 +453,11 @@ test('views made at random points inside batches each take the batch once (seede
         const turns =
           (m.h[node].currentOrder() === null) !== (to.h[node].currentOrder() === null) &&
           views.some((o) => !o.dead && o.base === m && keepsOrder(o))
+        const underValues = views.some((o) => !o.dead && o.spec?.name === 'mirror' && valuesOfMirror(o.base) && o.base?.base === m)
         m.h.set(to.h)
         m.base = to
         counts.moved++
+        if (underValues) counts.movedUnderValues++
         if (keepsOrder(to)) counts.movedToMirror++
         if (turns) counts.turned++
         if (to.inBatch === batchNo && to.h[node].birth !== null) {
@@ -679,7 +692,7 @@ test('views made at random points inside batches each take the batch once (seede
   const floors: Record<keyof typeof counts, number> = {
     made: 2200, born: 1200, reactiveBase: 800, argView: 300, two: 120, queued: 350, queued2: 200, queued3: 110,
     nested: 190, moved: 650, movedToBorn: 25, movedBack: 12, arrMoves: 250, dedupBorn: 50, disposed: 200,
-    compared: 40000, outputOnly: 130, overMirror: 60, movedToMirror: 40, turned: 20, keptBelow: 35, cut: 75,
+    compared: 40000, outputOnly: 130, overMirror: 60, valuesOfMirror: 25, overValues: 14, movedUnderValues: 8, movedToMirror: 40, turned: 20, keptBelow: 35, cut: 75,
     cutBorn: 25, cutCopied: 10, cutCompared: 1000, kept2: 8, kept2Compared: 30, gone: 340, goneCopied: 150,
     goneCompared: 4600, goneInBatch: 1600, goneSinks: 280,
   }
