@@ -1629,9 +1629,21 @@ export class SourceNode<T> extends DataNode<T> {
   // a sink's commit object reads it: the column's for a live row; for a row
   // a whole-row remove took out in this commit, the version that remove
   // named (undefined if it named none). Not read on any write or settle.
+  // Read on every link call and diff entry, so it looks up as little as it
+  // can: with no column, nothing unless a remove of this commit named a
+  // version; with one, the row's slot once (a live row has one; a store
+  // with a column is never an adopted object's, keepVersions).
   versionAt(key: RowKey): number | undefined {
-    if (this.store.has(key)) return this.store.verOf(key)
+    const st = this.store
+    const v = st.vers
     const r = this.removed
+    if (v !== null) {
+      const s = st.slotOf(key)
+      if (s !== undefined) {
+        const x = v[s]
+        return x === x ? x : undefined // NaN = no version
+      }
+    } else if (r === null || st.has(key)) return undefined
     return r !== null ? r.get(key) : undefined
   }
 
