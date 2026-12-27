@@ -406,3 +406,49 @@ test("a list row's component whose lens prop moves from one path to another is m
   data.at('b', 'n').set('B!')
   assert.equal(h.text, 'B!3', 'the new instances read their own paths')
 })
+
+// ── a loop's turn merges by clause 8 ─────────────────────────────────────────
+
+test("a loop's turn merges by clause 8: a row, a path's value or a scalar put back as the last turn gave it is no change, and the turn still comes", async () => {
+  const rt = new Runtime()
+  const A = { n: 1 }
+  const B = { n: 2 }
+  const d = $({ k: A, j: { x: { y: 1 } }, m: 5, w: { a: 1, b: 1 } }, { runtime: rt })
+  const s = d.sum('n')
+  const loops = { root: d.connect(), k: d.at('k').connect(), x: d.at('j', 'x').connect(), sum: s.connect() }
+  const its = Object.fromEntries(Object.entries(loops).map(([name, l]) => [name, (l as any)[Symbol.asyncIterator]()]))
+  const turn = async (name: string): Promise<[unknown, any]> => (await its[name].next()).value
+  for (const name of Object.keys(its)) assert.equal((await turn(name))[1].first, true, name)
+
+  // a whole row A, B, A; a leaf 1, 2, 1 at one path; a sum 1, 5, 1
+  d.k.set(B)
+  d.k.set(A)
+  d.j.x.y.set(2)
+  d.j.x.y.set(1)
+  for (const name of Object.keys(its)) {
+    const [v, c] = await turn(name)
+    assert.equal(c.first, false, name)
+    assert.deepEqual(c.diff, [], `${name}: ${show(c.diff)}`)
+    if (name === 'x') assert.deepEqual(v, { y: 1 })
+  }
+  d.k.n.set(5)
+  d.k.n.set(1)
+  for (const name of ['root', 'k', 'sum']) assert.deepEqual((await turn(name))[1].diff, [], name)
+
+  // what does not read as before stays a change: two paths, a leaf put back
+  // beside another (whole row); a parent made on the way (5 to {} through
+  // { a: 1 }); a field set and deleted that the row never held is none
+  d.w.a.set(2)
+  d.w.b.set(2)
+  d.w.a.set(1)
+  d.m.a.set(1)
+  d.m.a.remove()
+  d.j.z.set(1)
+  d.j.z.remove()
+  const [, c] = await turn('root')
+  const by = new Map<unknown, any>(c.diff.map((e: any) => [e.key, e]))
+  assert.deepEqual([...by.keys()].sort(), ['m', 'w'], show(c.diff))
+  assert.deepEqual([by.get('w').op, by.get('w').path, by.get('w').row], ['update', [], { a: 1, b: 2 }])
+  assert.deepEqual([by.get('m').op, by.get('m').prev, by.get('m').row], ['update', 5, {}])
+  for (const l of Object.values(loops)) (l as any).disconnect()
+})

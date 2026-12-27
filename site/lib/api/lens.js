@@ -63,7 +63,7 @@ import '../ops/quantile.js'
 
 import { registry,            } from '../ops/registry.js'
 import { installReactive } from '../ops/reactive.js'
-import { DataNode, SourceNode, LENS, lensAt, handOut, makeAll, attachSettled,             } from '../kernel/node.js'
+import { DataNode, SourceNode, LENS, lensAt, handOut, makeAll, attachSettled, keptAlong, leafAt,             } from '../kernel/node.js'
                                                                         
 import { currentScope, runInScope,                        } from '../kernel/scope.js'
 import { connectKey,               } from '../kernel/paths.js'
@@ -1522,6 +1522,7 @@ class Turns {
       const key = this.#key          
       const version = this.#version
       if (prev === undefined && v === undefined) diff = NONE
+      else if (prev !== undefined && v !== undefined && readsAsBefore(prev, v, this.#path)) diff = NONE
       else if (prev === undefined) diff = Object.freeze([Object.freeze({ op: 'add', key, row: v, version })])
       else if (v === undefined) diff = Object.freeze([Object.freeze({ op: 'remove', key, prev, version })])
       else
@@ -1576,7 +1577,8 @@ class Turn {
 
 // Two entries of one key merged, by delta.ts's rules: the first prev and
 // the last row; an add then a remove is nothing; a remove then an add is an
-// update (nothing when the row is the one removed).
+// update (nothing when the row is the one removed); two updates are nothing
+// when the row reads as before (clause 8, readsAsBefore).
 function mergeEntry(a                    , b                    )                            {
   const key = a.key
   const version = b.version
@@ -1592,11 +1594,28 @@ function mergeEntry(a                    , b                    )               
   if (b.op === 'add') return b
   const same = samePath(a.path, b.path)
   const path = same ? b.path : commonPrefix(a.path, b.path)
+  if (readsAsBefore(a.prev, b.row, path)) return null
   return Object.freeze(
     same && b.deleted === true
       ? { op: 'update', key, row: b.row, prev: a.prev, path, deleted: true, version }
       : { op: 'update', key, row: b.row, prev: a.prev, path, version },
   )
+}
+
+// Clause 8 over a turn, as a source's batch merges its updates (kernel
+// recordUpdate): the value reads as before when it is the one before
+// (Object.is), or when every change since was at or below path and the leaf
+// there reads as before, with every container on the way kept (keptAlong:
+// none was made on the way, which would change the value though the leaf
+// did not). A read that throws (a getter, a Proxy trap) counts as changed.
+function readsAsBefore(prev         , v         , path      )          {
+  if (Object.is(prev, v)) return true
+  if (path.length === 0) return false
+  try {
+    return keptAlong(prev, path) && Object.is(leafAt(prev, path), leafAt(v, path))
+  } catch {
+    return false
+  }
 }
 
 function samePath(a      , b      )          {

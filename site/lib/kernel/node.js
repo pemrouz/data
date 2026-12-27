@@ -1315,7 +1315,7 @@ function freezeDeep(o        )       {
 // null, a number, a text, bytes, a class instance) is replaced by a new
 // object, so a write there changes the row even if its leaf later reads
 // the same. recordUpdate's same-path annihilation asks this (clause 8).
-function keptAlong(row         , path      )          {
+export function keptAlong(row         , path      )          {
   let cur      = row
   for (let i = 0; i < path.length; i++) {
     if (cur === null || typeof cur !== 'object') return false

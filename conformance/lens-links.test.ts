@@ -590,6 +590,7 @@ test('connect() is a loop: each turn the newest value, c.diff merged since the l
             if (e.op !== 'add' && !sameValue(e.prev, model.get(e.key)))
               bad.push(`seed ${seed} step ${s}: row ${show(e.key)}'s prev ${show(e.prev)} is not the last turn's ${show(model.get(e.key))}`)
             if (e.op === 'add' && model.has(e.key)) bad.push(`seed ${seed} step ${s}: an add of row ${show(e.key)}, which the turns hold`)
+            if (e.op === 'update' && Object.is(e.prev, e.row)) bad.push(`seed ${seed} step ${s}: an update of row ${show(e.key)} whose row is its prev (clause 8)`)
           }
           foldRows(model, t[1].diff)
           assert.throws(() => t[1].recs(), /a loop's turn merges the commits since the last turn, so it has no records/)
@@ -612,7 +613,10 @@ test('connect() is a loop: each turn the newest value, c.diff merged since the l
           if (e !== undefined && e.op !== 'add' && !sameValue(e.prev, last))
             bad.push(`seed ${seed} step ${s}: a path turn's prev ${show(e.prev)}, the last turn's value ${show(last)}`)
           if (e !== undefined && e.op !== 'remove' && e.row !== v) bad.push(`seed ${seed} step ${s}: a path turn's row is not its value`)
-          if (e === undefined && !(c.first && v === undefined)) bad.push(`seed ${seed} step ${s}: a path turn with no change`)
+          if (e !== undefined && e.op === 'update' && Object.is(e.prev, e.row)) bad.push(`seed ${seed} step ${s}: a path turn's update whose row is its prev (clause 8)`)
+          // no change: the first turn of no value, or a value put back as the
+          // last turn gave it (clause 8)
+          if (e === undefined && !(c.first ? v === undefined : sameValue(v, last))) bad.push(`seed ${seed} step ${s}: a path turn with no change`)
           last = v
           firstPath = false
         }
