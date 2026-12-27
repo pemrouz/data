@@ -17,6 +17,7 @@ const dom = installMockDom() // must precede any render() call
 
 import { $, value, node, rowOf, Runtime, render, text, bind, el } from '../api/index.ts'
 import { reactiveArg } from '../ops/reactive.ts'
+import { signalLinks } from '../api/lens.ts'
 
 function host(): El {
   return dom.document.createElement('host')
@@ -147,4 +148,70 @@ test('own fields only: an own __proto__ is a key like any (L11 (a)), as a field 
   assert.deepEqual(rowOf(d, '__proto__'), { n: 5 })
   assert.deepEqual(Object.keys(d.get() as object).sort(), ['__proto__', 'r'])
   assert.deepEqual(protosFrozen(), [])
+})
+
+// ── a first call that throws makes no link, inside a batch too ──────────────
+
+test('a first call that throws makes no link, outside a batch and inside one, for every connect form', () => {
+  const boom = new Error('boom')
+  type Form = { name: string; make(d: any, sig: AbortSignal, count: () => void): any }
+  const thrower = (count: () => void) => () => {
+    count()
+    throw boom
+  }
+  const frozenArr = (count: () => void) =>
+    new Proxy(Object.freeze([]) as unknown[], {
+      get(t, k) {
+        if (k === 'push') count()
+        return Reflect.get(t, k)
+      },
+    })
+  const frozenObj = (count: () => void) =>
+    new Proxy(Object.freeze({}), {
+      set() {
+        count()
+        return false // a refused assignment throws in a module
+      },
+    })
+  const forms: Form[] = [
+    { name: 'root connect(fn)', make: (d, signal, count) => d.connect(thrower(count), { signal }) },
+    { name: 'path connect(fn)', make: (d, signal, count) => d.r.connect(thrower(count), { signal }) },
+    { name: 'scalar connect(fn)', make: (d, signal, count) => d.sum('n').connect(thrower(count), { signal }) },
+    { name: 'root connect(records)', make: (d, signal, count) => d.connect(frozenArr(count), { signal }) },
+    { name: 'path connect(records)', make: (d, signal, count) => d.r.connect(frozenArr(count), { signal }) },
+    { name: 'root connect(obj, prop)', make: (d, signal, count) => d.connect(frozenObj(count), 'p', { signal }) },
+    { name: 'path connect(obj, prop)', make: (d, signal, count) => d.r.connect(frozenObj(count), 'p', { signal }) },
+  ]
+  const ended = /this link has ended/
+  for (const form of forms) {
+    for (const inBatch of [false, true]) {
+      const why = `${form.name}${inBatch ? ' inside a batch' : ''}`
+      const rt = new Runtime()
+      const d = $({ r: { n: 1 } }, { runtime: rt })
+      const ac = new AbortController()
+      let calls = 0
+      let h: any = null
+      let threw: unknown = null
+      try {
+        if (inBatch)
+          rt.batch(() => {
+            d.r.n.set(2)
+            h = form.make(d, ac.signal, () => calls++)
+          })
+        else h = form.make(d, ac.signal, () => calls++)
+      } catch (e) {
+        threw = e
+      }
+      assert.ok(threw !== null, `${why}: the throw goes on`)
+      const errs = threw instanceof AggregateError ? threw.errors : [threw]
+      assert.ok(errs.some((e: unknown) => e === boom || e instanceof TypeError), `${why}: its own throw`)
+      assert.equal(calls, 1, `${why}: the first call ran once`)
+      assert.equal(signalLinks(ac.signal), 0, `${why}: the signal is let go`)
+      if (h !== null) assert.throws(() => h.value, ended, `${why}: the link has ended`)
+      d.r.n.set(3)
+      d.at('q').set({ n: 4 })
+      assert.equal(calls, 1, `${why}: never called after`)
+      if (h !== null) h.disconnect() // safe on an ended link
+    }
+  }
 })

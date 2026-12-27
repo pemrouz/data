@@ -954,16 +954,20 @@ function begin(core: Core, sig: AbortSignal | null): boolean {
 // The link's subscription, made as data's sinks are (clause 7): at once
 // between commits, at the batch's commit inside a batch. The link holds it
 // (its scope holds the link, not it). A first call that throws ends the link
-// and throws out of connect().
+// and throws on: out of connect() between commits, and inside a batch out of
+// the deferred attach, into the flush's errors that batch() throws.
 function attachLink(core: Core, n: DataNode<any>, attach: () => SubscriptionHandle): void {
-  try {
-    const sub = attachSettled(n.runtime, attach, false)
-    if (core.ended) sub.dispose()
-    else core.sub = sub
-  } catch (e) {
-    core.end()
-    throw e
+  const first = (): SubscriptionHandle => {
+    try {
+      return attach()
+    } catch (e) {
+      core.end()
+      throw e
+    }
   }
+  const sub = attachSettled(n.runtime, first, false)
+  if (core.ended) sub.dispose()
+  else core.sub = sub
 }
 
 // the kernel's subscription, which joins no scope: the link's scope holds
