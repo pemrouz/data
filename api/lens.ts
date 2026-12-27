@@ -63,7 +63,7 @@ import '../ops/quantile.ts'
 
 import { registry, type OpDef } from '../ops/registry.ts'
 import { installReactive } from '../ops/reactive.ts'
-import { DataNode, SourceNode, LENS, lensAt, handOut, makeAll, attachSettled, keptAlong, leafAt, type LensAt } from '../kernel/node.ts'
+import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, type LensAt } from '../kernel/node.ts'
 import type { EffectEntry, SubscriptionHandle } from '../kernel/node.ts'
 import { currentScope, runInScope, type Owned, type Scope } from '../kernel/scope.ts'
 import { connectKey, type KeyEntry } from '../kernel/paths.ts'
@@ -1237,6 +1237,7 @@ function pathLink(on: Target, root: Root, fn: LinkFn | null, opts: LinkOpts): Li
   attachLink(core, n, () => {
     const v = readOn(on) // the value now, handed out (frozen), as get() gives it
     core.value = v
+    if (entry.plain) entry.deep = handOutDeep(v, undefined, LOOKS_ATTACH)
     const key = keyNow(root, k) // the row get() read
     if (fn !== null) fn(v, new PathCommit(true, null, key, v, undefined, null, rest, versionOfRow(n, key)))
     else turns!.one(key, undefined, v, EMPTY_PATH, false, versionOfRow(n, key))
@@ -1254,11 +1255,21 @@ class PathLink implements KeyEntry<any> {
   readonly node: DataNode<any>
   readonly rest: Path
   readonly fn: LinkFn | null
+  // on a plain source (its writes copy only the containers along their
+  // path, kernel pathCopy): whether the value the link last handed out
+  // (core.value) is frozen deeply, so the next write below it is handed out
+  // along its path (kernel handOutAlong); false only costs speed
+  readonly plain: boolean
+  deep = false
+  // whether core.value is a container a write made (an update below the
+  // lens on a plain source made it), so plain data
+  made = false
   constructor(core: Core, node: DataNode<any>, rest: Path, fn: LinkFn | null) {
     this.core = core
     this.node = node
     this.rest = rest
     this.fn = fn
+    this.plain = node.kind === 'source' && node.domain === null
   }
 
   apply(d: RowDelta<any>, origin: OriginToken): void {
@@ -1281,8 +1292,25 @@ class PathLink implements KeyEntry<any> {
     // path), save when the row was no object (a write below a string or a
     // number makes the row an object, and a read through the string read its
     // own length or a character): then the value is kept, uncalled.
-    if (d.op === 'update' && beside(d.path, rest)) return
-    handOut(v)
+    if (d.op === 'update' && beside(d.path, rest)) {
+      this.deep = this.made = false // core.value moved with no hand-out
+      return
+    }
+    if (!this.plain) handOut(v)
+    else {
+      const below = d.op === 'update' && d.path.length > rest.length
+      // a write below the lens on a plain source copies only the containers
+      // along its path, the rest the value handed out before: when that was
+      // frozen deeply, freezing along the path freezes what handOut would
+      if (this.deep && below && leafAt(d.prev, rest) === prev && keptPlain(prev, d.path, rest.length, !this.made))
+        this.deep = handOutAlong(v, d.path, rest.length)
+      // a new value at or above the lens (or a row added): the whole walk,
+      // and whether it leaves the value frozen deeply; a write below a value
+      // not known so leaves it unknown, walked whole as handOut walks it
+      else if (this.deep || !below) this.deep = handOutDeep(v, this.deep ? prev : undefined)
+      else handOut(v)
+      this.made = below
+    }
     const ver = versionOfRow(this.node, d.key)
     if (this.fn !== null) this.fn(v, new PathCommit(false, origin, d.key, v, prev, d, rest, ver))
     else {

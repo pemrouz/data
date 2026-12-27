@@ -1268,6 +1268,200 @@ export function handOut<V>(v: V): V {
   return v
 }
 
+// A path link's hand-out (data 5, D2's review, m7's line 10): handOut(v)
+// walks every field of every unfrozen container, and a write below a value
+// handed out before makes new only the containers along its path. So a
+// link that knows the value it last handed out was frozen deeply hands the
+// next one out along the write's path alone (handOutAlong), and freezes
+// exactly what handOut would. "Frozen deeply" is what handOut's walk would
+// find frozen: every part of plain data reachable from the value through
+// parts of plain data (by Object.keys, as handOut walks) is frozen. handOut
+// takes a part found frozen as frozen deeply and does not look; these look,
+// and only to say: never to freeze more, and a read that throws in a look
+// gives false. A look reads at most `looks` parts, past which it says
+// false. False only costs speed (the link's next write is handed out by the
+// whole walk again), so every answer here may be false where true would be
+// right, never the other way. Exact for rows of data fields: a getter or a
+// Proxy in a row may give another object at each read, so handOut's walk
+// and this one may meet different objects there (neither hands the app a
+// frozen value there anyway). conformance/handout-along.test.ts compares
+// both with handOut on seeded rows and writes.
+const LOOKS_WRITE = 32 // a write's looks inside parts found frozen
+export const LOOKS_ATTACH = 4096 // a link's first value, once
+let looks = 0
+
+// handOut(v), and whether v is now frozen deeply. ref, when given, is a value
+// known to be frozen deeply (the link's last one): a part of v found frozen
+// that is the part of ref at the same place (a row made by spreading the
+// last one) is frozen deeply with no look.
+export function handOutDeep(v: unknown, ref?: unknown, budget: number = LOOKS_WRITE): boolean {
+  if (v === null || typeof v !== 'object') return true
+  looks = budget
+  if (Object.isFrozen(v)) return v === ref || frozenDeep(v)
+  try {
+    if (!plainData(v)) return true // an opaque leaf: handOut leaves it, and walks nothing below
+    return freezeDeepSaying(v, ref !== null && typeof ref === 'object' && plainData(ref) ? ref : undefined)
+  } finally {
+    walking.length = 0
+  }
+}
+
+// handOut(v) for v written at path below prev (pathCopy or pathDelete:
+// each container along path[from ..] new, every other part prev's), where
+// prev was frozen deeply and keptPlain(prev, path, from) holds (so each
+// container the write copied was plain data, and its other fields are
+// parts of prev reachable through plain data: all frozen). handOut's walk
+// would meet each of those frozen and leave it, so this walks the path
+// only: the containers top down while they are unfrozen, then the value at
+// the end as handOut's walk takes a child, then the containers frozen
+// bottom up, children before their parent as handOut freezes them. Gives
+// whether v is now frozen deeply. v is the write's own container there
+// (plain data a write made), so it is not asked.
+export function handOutAlong(v: unknown, path: Path, from = 0): boolean {
+  const last = path.length - 1
+  if (last < from) return handOutDeep(v)
+  if (v === null || typeof v !== 'object') return true
+  // one step below v, a value no object written (a field set): v alone
+  if (last === from && !Object.isFrozen(v)) {
+    const k = path[from]
+    const x = Array.isArray(v) && !isItem(v, k) ? undefined : Object.hasOwn(v, k) ? (v as Record<PropertyKey, unknown>)[k] : undefined
+    if (x === null || typeof x !== 'object') {
+      Object.freeze(v)
+      return true
+    }
+  }
+  looks = LOOKS_WRITE
+  let cur: object = v
+  let deep = true
+  let frozen = false // a container found frozen (another reader handed v out): handOut walks nothing below it
+  try {
+    for (let i = from; ; i++) {
+      if (Object.isFrozen(cur)) frozen = true
+      else if (frozen) {
+        deep = false // unfrozen below a frozen container: left unfrozen, as handOut leaves it
+        break
+      } else walking.push(cur)
+      const k = path[i]
+      // handOut walks an array by its items only: a field of another name
+      // (pathCopy sets one, and slice() drops it again) it never reaches
+      if (Array.isArray(cur) && !isItem(cur, k)) break
+      const x = Object.hasOwn(cur, k) ? (cur as Record<PropertyKey, unknown>)[k] : undefined
+      if (x === null || typeof x !== 'object') break
+      if (i === last) {
+        // the value written, as handOut's walk takes a child
+        if (Object.isFrozen(x)) deep = frozenDeep(x)
+        else if (!plainData(x) || walking.indexOf(x) >= 0) {
+          // an opaque leaf, or a cycle onto the walk: left, as handOut leaves it
+        } else if (frozen) deep = false
+        else deep = freezeDeepSaying(x, undefined)
+        break
+      }
+      if (!plainData(x) || walking.indexOf(x) >= 0) break
+      cur = x
+    }
+    for (let j = walking.length - 1; j >= 0; j--) Object.freeze(walking[j])
+    return deep
+  } finally {
+    walking.length = 0
+  }
+}
+
+// Is k one of a's items, as handOut's walk reads them (a[0] to a[length - 1])?
+function isItem(a: unknown[], k: string | number): boolean {
+  const t = typeof k === 'number' ? String(k) : k
+  const i = Number(t)
+  return Number.isInteger(i) && i >= 0 && i < a.length && String(i) === t
+}
+
+// Would a write at path[from ..] below v copy each container it meets as
+// plain data (so the copy's other fields are v's parts, reachable through
+// plain data)? A container that is no object is made new and empty, and so
+// is every one below it: nothing of v is copied there. One that is an
+// object but no plain data (a class instance, bytes, a Date) is spread into
+// the copy, its insides with it: no. top false: v is known to be plain data
+// (a container a write made), so it is not asked.
+export function keptPlain(v: unknown, path: Path, from = 0, top = true): boolean {
+  let cur: any = v
+  let i = from
+  if (!top && i < path.length - 1 && cur !== null && typeof cur === 'object') {
+    cur = Object.hasOwn(cur, path[i]) ? cur[path[i]] : undefined
+    i++
+  }
+  for (; i < path.length; i++) {
+    if (cur === null || typeof cur !== 'object') return true
+    if (!plainData(cur)) return false
+    if (i < path.length - 1) cur = Object.hasOwn(cur, path[i]) ? cur[path[i]] : undefined
+  }
+  return true
+}
+
+// freezeDeep, in the same order, and whether every part of plain data it
+// met frozen is frozen deeply (frozenDeep, or the part of ref at its place)
+function freezeDeepSaying(o: object, ref: object | undefined): boolean {
+  walking.push(o)
+  let deep = true
+  if (Array.isArray(o)) {
+    for (let i = 0; i < o.length; i++) {
+      const x = o[i]
+      if (x !== null && typeof x === 'object') {
+        if (!Object.isFrozen(x)) {
+          if (plainData(x) && walking.indexOf(x) < 0 && !freezeDeepSaying(x, below(ref, i))) deep = false
+        } else if (deep && !(ref !== undefined && Object.hasOwn(ref, i) && (ref as unknown[])[i] === x) && !frozenDeep(x)) deep = false
+      }
+    }
+  } else {
+    const ks = Object.keys(o)
+    for (let i = 0; i < ks.length; i++) {
+      const x = (o as Record<string, unknown>)[ks[i]]
+      if (x !== null && typeof x === 'object') {
+        if (!Object.isFrozen(x)) {
+          if (plainData(x) && walking.indexOf(x) < 0 && !freezeDeepSaying(x, below(ref, ks[i]))) deep = false
+        } else if (deep && !(ref !== undefined && Object.hasOwn(ref, ks[i]) && (ref as Record<string, unknown>)[ks[i]] === x) && !frozenDeep(x)) deep = false
+      }
+    }
+  }
+  walking.pop()
+  Object.freeze(o)
+  return deep
+}
+
+// the part of ref at k, when it is plain data (so frozen deeply as ref is)
+function below(ref: object | undefined, k: PropertyKey): object | undefined {
+  if (ref === undefined || !Object.hasOwn(ref, k)) return undefined
+  const r = (ref as Record<PropertyKey, unknown>)[k]
+  return r !== null && typeof r === 'object' && plainData(r) ? r : undefined
+}
+
+// Whether o, frozen, is no plain data or holds only frozen parts of plain
+// data, deeply: a look, which reads and never freezes; a read that throws,
+// or more than `looks` parts, give false. A part on the walk's path is a
+// cycle, and counts as its own level does.
+function frozenDeep(o: object): boolean {
+  const at = walking.length
+  try {
+    return !plainData(o) || frozenDeepIn(o)
+  } catch {
+    return false
+  } finally {
+    walking.length = at
+  }
+}
+
+function frozenDeepIn(o: object): boolean {
+  if (walking.indexOf(o) >= 0) return true
+  if (--looks < 0) return false
+  walking.push(o)
+  const ks = Array.isArray(o) ? null : Object.keys(o)
+  const n = ks === null ? (o as unknown[]).length : ks.length
+  for (let i = 0; i < n; i++) {
+    const x = ks === null ? (o as unknown[])[i] : (o as Record<string, unknown>)[ks[i]]
+    if (x === null || typeof x !== 'object' || !plainData(x)) continue
+    if (!Object.isFrozen(x) || !frozenDeepIn(x)) return false
+  }
+  walking.pop()
+  return true
+}
+
 // Plain data: an array, or an object whose prototype is Object.prototype or
 // null, that is no prototype itself (data 5, D2's review: a row may hold
 // Object.prototype, Array.prototype or a class's prototype as a value, and
