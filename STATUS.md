@@ -5577,6 +5577,183 @@ the row comes back. Speed: m7's line 12, 10,000 DOM bindings
 method (m6's), read on today's code before the change and five times at
 the tip; m7's other lines read again.
 
+### fero's slice 4, part 2: the lens, B7: DOM bindings on a path, as built
+
+Built 2026-12-25 (abf0d7d), as decided above, with one line corrected
+(the disposed source, below). A lens's `LensAt` (kernel/node.ts) gains
+`follow(last, tell)`, at a path below the root: a reader of the lens's
+row in its node's path index (D1's `connectKey`), keyed as a path link
+keys it (`linkKey`), its handle owned by no scope (the caller's holds
+it). Its reader, `Follow` in api/lens.ts, states the rule a path link
+follows: it walks the delta's row to the path, returns if the value is
+the one it holds (`Object.is`), holds the new one, returns for an
+update beside the path, and else calls `tell` with the value, frozen
+(`handOut`). `PathLink` is left as it was, so no code that m6 and m7's
+lines 9 to 11 time moved. Inside an open batch the attach waits for the
+batch's commit (`attachWhenSettled`): the reader is filed, the value read
+again, and `tell` called if it moved. render (render/index.ts) asks
+`lensAt` at its two places that bind, an `rtext`'s text and `bindAttr`,
+and for a lens at a path takes `textAt` or `bindAttrAt`: the value read
+at the mount, the text or the attribute written as before (the text
+when its string changed, the attribute when its normal form changed),
+and `follow` added to the scope render gives the binding; a boundary
+around it gets its throw (`guardedAt`). Everything that reaches the two
+places (`text()`, `bind()`, a prop, a child, `HTML`/`SVG`, `h`, `jsx`)
+moves with them. A root lens, a node and the tests' model handle bind
+as before.
+
+- Decided (with the code; it corrects the line above that first said a
+  binding made before a source's dispose runs on): a binding made before
+  its source's dispose is told nothing more, and one mounted after it is
+  told as on any source. The dispose drops the source's effects and its
+  path index with its readers (D1), so today's binding (an effect) and a
+  path link made before it are not told either; a probe of today's code
+  showed it.
+
+**Tests**: 859 *(counted)*, from 851, all in
+conformance/lens-binds.test.ts, under render's mock DOM (about 0.7 s):
+
+- Seeded, 100 seeds of an object-born and of an array-born source, 80
+  steps each (16,000 steps): a filter, a map, a map below the filter, a
+  mirror moved between the source, the filter and the map, a map below
+  the mirror, and a filter made in `scope(fn)` that ends. Writes at
+  random paths one to four deep (at, beside, above and below every
+  binding), removes, patches, inserts, string rows written below
+  (bindings at a string row's `length` or first character), batches.
+  Bindings made between commits, inside a batch and inside an effect, as
+  a `render()` of their own or as a list row, as `text()`, `text()`
+  with no function, `bind()` as a prop, a bare lens prop, `HTML.i`, `h`
+  and `jsx`; ended (the mount's dispose, the row's remove) at the same
+  moments as views are disposed and the mirror moved. The model is an
+  effect on the binding's node in the binding's own scope that walks
+  each commit's batch for its key and states the rule outright (D1's old
+  walk), reading again at the commit for a binding mounted in a batch.
+  After each step every counted binding has been given exactly the
+  model's values (the mount's by value, every later one the same
+  object, all frozen), and its DOM shows the model's value. The run
+  reached 7,089 bindings, 9,877 calls, 2,013 ends, 2,244 list rows,
+  1,980 moves, 560 disposes, 3,308 actions inside a batch and 3,453
+  inside an effect, 110 values moved beside a path (a string row written
+  below), 1,167 rows removed under a binding and 1,148 back; the test
+  asserts each count's floor.
+- Over a backed source (the reference backing, 20 seeds, 30 takes each,
+  both numberings, `reuse` at random): bindings on the source, a filter
+  and a map of it, made and ended between takes, against a path link at
+  each address: the same calls, the same objects after the first, the
+  DOM what the lens reads.
+- By hand: the rule over one binding (at, below, above, beside, another
+  row, clause 8's dropped write, the row removed and back, a batch that
+  ends where it began, a remove and an add in one batch, a root lens
+  still told every commit); a path below a scalar view refused at the
+  mount; a mount inside a batch (the batch so far shown, a run at the
+  commit only if the value moved, a run that throws there leaving the
+  binding live); beside a path below a string row (no run, the DOM keeps
+  `2`, `get()` reads `undefined`); a disposed view, a mount on one, a
+  `scope(fn)`'s end, a disposed source; the bare forms through `h()`,
+  `jsx()`, a prop and `bind()` with no function.
+
+**Plants**, each alone in its own copy of the tree, the B7 tests run
+there:
+
+| plant | red | the seeded run's first failure |
+|---|---|---|
+| told in every commit (render's two lens checks off: a path lens bound as before) | seeded, backed, 3 by hand | seed 1 step 0: an attribute on the mirror at `b.sub`, a list row, 1 call where the rule gives 0 |
+| told on a write beside it (the beside rule out) | seeded, 1 by hand | seed 3 (array-born) step 15: text on the source at `4.sub.length`, 1 call where the rule gives 0 |
+| told on every delta of its row (no `Object.is`, no beside rule) | seeded, backed, 2 by hand | seed 1 step 1: a builder on the mirror at `a.length.tags`, 1 call where the rule gives 0 |
+| not told when its row is removed | seeded, backed, 2 by hand | seed 1 step 6: a builder on the scoped filter at `0`, 0 calls where the rule gives 1 (`undefined`) |
+| not told when its row comes back (an add) | seeded, backed, 2 by hand | seed 1 step 24: the same binding, 0 calls where the rule gives 1 (`{ n: 1 }`) |
+
+**m7's line 12**, 10,000 DOM bindings `text(L[k].n, fn)` on 100,000
+rows over none (bar ≤ 1.3): on today's code before the change (2c5e9f4)
+1,729.172 (K = 0 1,366.5 ns a write, K = 10,000 2,333,624.7 ns; 110
+million calls where 1,100 were due). At the tip, alone (`M7_ONLY=12`)
+1.206, and in five full runs of m7, taking turns with nothing else of
+this step: 1.139, 1.024, 1.276, 1.098, 1.175 (K = 10,000 medians 1,396
+to 1,512 ns a write, K = 0 1,168 to 1,452). It passes in every run. No
+cut was made on the binding's path: a told binding is about a tenth of
+the writes, and line 12 reads as line 11 (10,000 path links) does in
+the same runs, so what is left is D1's index, the cost the two lines
+share.
+
+**m7's other lines**, the same five runs, against B6's (min to max,
+median; over its bar):
+
+| line (bar) | rows | B7 | B6's median | over its bar |
+|---|---|---|---|---|
+| 1. bytes kept a key, one deep (≤ 16 B) | 10^5 | 0.0 to 0.1 (0.1) | 0.1 | 0 of 5 |
+| 1. bytes kept a key, two deep (≤ 16 B) | 10^5 | 0.0 (0.0) | 0.0 | 0 of 5 |
+| 2. a step's share, one key (≤ 150) | 10^3 | 59.8 to 60.6 (60.0) | 61.8 | 0 of 5 |
+| | 10^5 | 62.9 to 64.9 (64.4) | 66.1 | 0 of 5 |
+| | 10^6 | 68.7 to 88.9 (70.6) | 69.0 | 0 of 5 |
+| 3, 4. a step's share, keys spread (≤ 150) | 10^3 | 70.0 to 72.1 (71.1) | 72.5 | 0 of 5 |
+| | 10^5 | 171.2 to 187.7 (173.7) | 172.5 | 5 of 5 |
+| | 10^6 (recorded) | 214.6 to 289.4 (282.0) | 296.5 | |
+| 5. `at(k, 'n').get()` over the direct read (≤ 300) | 10^3 | 143.9 to 148.1 (145.9) | 150.1 | 0 of 5 |
+| | 10^5 | 374.8 to 397.2 (385.6) | 387.4 | 5 of 5 |
+| | 10^6 (recorded) | 609.6 to 753.4 (701.5) | 785.0 | |
+| 6. a kept lens's `get()` over the direct read (≤ 200) | 10^3 | 53.8 to 57.2 (55.9) | 55.9 | 0 of 5 |
+| | 10^5 | 49.0 to 61.1 (56.5) | 59.9 | 0 of 5 |
+| | 10^6 | 59.0 to 65.7 (62.9) | 65.9 | 0 of 5 |
+| 6. a kept lens's `set(v)` over the direct write (≤ 200), and 8. (≤ 300) | 10^3 | 72.3 to 95.0 (73.1) | 82.5 | 0 of 5 |
+| | 10^5 | 18.7 to 119.7 (79.3) | 90.0 | 0 of 5 |
+| | 10^6 (recorded) | 82.6 to 108.0 (89.1) | 90.9 | |
+| 7. a write through two steps over the direct write (≤ 1,000) | 10^3 | 168.7 to 182.1 (174.4) | 189.5 | 0 of 5 |
+| | 10^5 | 196.7 to 313.9 (225.4) | 176.0 | 0 of 5 |
+| | 10^6 | 99.8 to 188.4 (170.1) | 131.5 | 0 of 5 |
+| 9. `connect(fn)` on a root over part 1's `sink(fn)` (≤ 1.10) | 10^3 | 0.945 to 1.031 (0.957) | 1.012 | 0 of 5 |
+| | 10^5 | 1.000 to 1.023 (1.008) | 0.998 | 0 of 5 |
+| 9. over no listener (recorded) | 10^3 | 125.0 to 173.9 (153.6) | 150.1 | |
+| | 10^5 | 157.4 to 179.0 (168.0) | 167.4 | |
+| 10. a link at a path over D1's reader of the row (≤ 198) | 10^3 | 261.9 to 304.3 (295.9) | 291.5 | 5 of 5 |
+| | 10^5 | 306.2 to 360.7 (325.5) | 318.9 | 5 of 5 |
+| 11. 10,000 path links on 100,000 rows over none (≤ 1.3) | 10^5 | 1.152 to 1.322 (1.219) | 1.251 | 1 of 5 |
+
+The lines read as at B6, as they should: this step changed no code they
+run. **So m7 stays out of `npm run perf`**: lines 3 and 4, 5 and 10
+miss in every run, and 11 in one, as at B6 (the owner's, above).
+
+**m1 to m6** were not read base against tip: the frame's rule asks for
+them only where a change touches code they run, and none does. m1 to m4
+import the kernel, the operators and the seam, whose only change is a
+member and a comment on the `LensAt` interface (no code); m5 and m6
+load the api, where a new method on the lens's inspector and a class
+only `follow` makes are reached by no write, read or link they time,
+and render, which they do not use. `npm run perf` passes at the tip
+(the gate's run, below).
+
+**User-facing texts added**: one, an inner guard no app can reach
+(`lensAt` and the `LENS` symbol are not exported): `data: follow() reads
+a path below the root`. A binding below a scalar view throws at the
+mount with the text it threw before, `get()`'s (`data: scalar views have
+no children (reading .x)`).
+
+**The rest**: render/index.ts's header states the new promise; README
+shows no binding on a path and is unchanged; the site's argument card
+binds on a path (`render(host, text(trades.t3.qty))`) and its writes are
+at that path, so its words and its figures hold (the binding is no
+longer told a commit of `trades` that leaves `t3.qty` as it was); `site/lib` and
+`site/gen` were made again (46 modules), and the site's audit reads 0
+problems (256 attested elements, 30 proofs). examples/first-app binds
+only scalar views and lists, so the surface it uses did not move, and
+its check was not run. BUILD_ID moved.
+
+**Open for the owner** (each kept as built until the owner decides):
+
+- **The DOM beside a path below a value that is no object.** A write
+  below a string or a number row makes the row an object (clause 10c);
+  for a binding beside that write, at the string's `length` say, the
+  value there moves while the rule gives no run, so the DOM keeps the
+  old text while `get()` reads the new value, as a path link keeps its
+  last value with no call (B3). A run there would follow the value and
+  be looser than the rule as stated (beside never); the choice is the
+  owner's, for links and bindings together.
+- **A mirror moved between views keyed by text and views keyed by
+  number** (an object-born and an array-born source's): a binding, as a
+  path link, stays on the key it was made with (`linkKey` reads the
+  view's key kind when it is made), so after such a move it reads the
+  row under the old kind of key. A gap shared with B3's links; the seeded
+  run moves mirrors only among views of one source.
+
 ### fero's slice 4, part 2: sources in two levels, decided before the code
 
 Sources in two levels are D3 (fero's LENS 4.5; TRANSFORMS 9.1: "two-level
@@ -6201,7 +6378,9 @@ which fero copies or keeps out until its shape rule.
   speed work on m7's lines ("B3 and B4: m7's speed work": two lines pass
   now, five still miss, for the owner), and B6, the switch (2026-12-25,
   "B6: the switch, as built": every source and view a lens, the handle
-  gone to the tests' model); then B7.
+  gone to the tests' model), and B7 (2026-12-25, "B7: DOM bindings on a
+  path, as built": a binding on a path runs only when the value there
+  changes; m7's line 12 from about 1,730 to 1.02 to 1.28).
 - **The split key index** (data-store.1, planned for fero's slice 3) now
   matters only where data holds the rows itself: a client that holds a very
   large resource. On a server the backing keeps the index. Its slice is to
@@ -7794,3 +7973,16 @@ for it.
   sets. Suite 851/851, the four type programs clean, the site's audit 0
   problems, `npm run pack:check` 49 files. fero's suites pass against it
   with three of fero's files moved, not committed in fero.
+- 2026-12-25 — DOM BINDINGS ON A PATH (D2's B7; see "the lens, B7:
+  DOM bindings on a path, as built" above; the owner's pick L10 (a)):
+  `text()`, `bind()`, props and children given a lens at a path read
+  through the path's link (`LensAt.follow`, a reader of its row in the
+  path index), so a binding's function runs at the mount and then only
+  in a commit that changes the value there, by a path link's rule; a root
+  lens binds as before. No clause changed (`SCHEDULE_VERSION` 6), no
+  public verb. conformance/lens-binds.test.ts: seeded against a model of
+  the rule, over a backed source against links, six cases by hand; red
+  with each of five plants. m7's line 12 from 1,729 to 1.02 to 1.28 in
+  five runs, passing in each; m7 stays out of `npm run perf` (lines 3
+  and 4, 5, 10 and 11 as at B6). Suite 859/859, the four type programs
+  clean, the site's audit 0 problems. fero's suites were not run.
