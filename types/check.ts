@@ -20,6 +20,12 @@ import type {
   Reactive,
   PathCommit,
   Probe,
+  OrderedMirror,
+  ScalarCommit,
+  ScalarEntry,
+  ScalarLoop,
+  ScalarTurn,
+  AbortSignalOf,
   ReadonlyLens,
   ReadonlyData,
   Reserved,
@@ -128,7 +134,8 @@ const lr = d.connect((v, c) => { // expect: connect(fn) on a root: the lens and 
 })
 const lrv: typeof d = lr.value // expect: a root link's value is the lens
 lr.disconnect()
-declare const signal: { readonly aborted: boolean } // an AbortSignal (no DOM lib in this program)
+declare const signal: AbortSignal // Node's types declare it in this program
+const sig: AbortSignalOf = signal // expect: a link's signal is the AbortSignal the program's types declare
 d.a.val.connect((v, c) => { const n: number = v; const pc: PathCommit<number> = c; void n; void pc }, { signal }) // expect: a path link: the value there, frozen, and its c
 const pl: Link<number> = d.a.val.connect(recs) // expect: records relative to the path
 d.sum('val').connect((v) => { const n: number = v; void n }) // expect: a scalar link is handed its value
@@ -141,12 +148,37 @@ async function turns(): Promise<void> {
   for await (const [v] of d.a.val.connect()) { const n: number = v; void n; break } // expect: a path loop gives the value
 }
 void turns
+// a scalar's c, turn and loop: its entry has no key
+d.sum('val').connect((v, c) => { const k: undefined = c.diff[0].key; const sc: ScalarCommit<number> = c; const se: ScalarEntry<number> | undefined = c.diff[0]; void k; void sc; void se }) // expect: a scalar's entry key is undefined
+const sloop: ScalarLoop<number> = d.sum('val').connect() // expect: a scalar's loop
+async function scalarTurns(): Promise<void> {
+  for await (const [v, t] of sloop) { const n: number = v; const st: ScalarTurn<number> = t; const k: undefined = t.diff[0]?.key; void n; void st; void k; break }
+}
+void scalarTurns; void sig
+// the probe names read undefined on an index-signature, a Record and an any source
+const probeR: undefined = d.then // expect: Rows is a Record: then is no step
+declare const anyD: Data<any> // a source of any type
+const probeA: undefined = anyD.toJSON // expect: an any source: toJSON is no step
+const probeI: undefined = $({} as { [k: string]: Row }).subscribe // expect: an index signature: subscribe is no step
+const stepA: Lens<any> = anyD.foo // expect: any other name is a step
+void probeR; void probeA; void probeI; void stepA
 d.sink({ apply: (b) => void b }) // expect: sink(obj) stays: the object form
 void pl; void lrv
 
 // ── ordered / keyed materialization ──────────────────────────────────────────
 const paged: OrderedData<Rows> = d.az('val', 10) // expect: OrderedData is nameable
 const pagedRows: Row[] = paged[value] // expect: bounded az materializes an array
+// an ordered view steps by the keys of the view it orders, never a position
+const lit = $({ a: rows.a, b: rows.b })
+const byKey: ReadonlyLens<Row> = lit.az('val').a // expect: an object-born source's ordered view steps by its keys
+const byAt: ReadonlyLens<Row> = lit.za('val').at('b') // expect: at(k) by key too
+const topKey: ReadonlyLens<Row> = lit.az('val').top(1).a // expect: an ordered view of an ordered view keeps the keys
+const filtKey: ReadonlyLens<Row> = lit.az('val').filter(() => true).b // expect: a filter of one too
+const om: OrderedMirror<typeof rows.a extends Row ? { a: Row; b: Row } : never> = lit.az('val').mirror() // expect: a mirror of an ordered view is ordered
+const omRows: Row[] = om[value] // expect: its rows in rank order
+om.set(lit.za('val')) // expect: moved to another view of its rows
+const arrKey: ReadonlyLens<number> = prices.az((x, y) => x - y)[0] // expect: an array-born source's keys are its minted numbers
+void byKey; void byAt; void topKey; void filtKey; void omRows; void arrKey
 const keyedFilter: Record<string, number> = prices.filter((n) => n > 1)[value] // expect: array-born row ops materialize KEYED
 
 // ── set algebra over keyed views ─────────────────────────────────────────────

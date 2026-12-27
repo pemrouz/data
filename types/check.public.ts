@@ -21,12 +21,21 @@ import type {
   Data, ReadonlyData, OrderedData, Mirror, Scalar, View, Reactive,
   RowOf, ColOf, Lens, ReadonlyLens, Steps, Probe, Reserved, RafWriter, SubscriptionHandle,
   Link, Loop, Turn, PathCommit, LinkOpts,
+  ScalarCommit, ScalarEntry, ScalarTurn, ScalarLoop, OrderedMirror, AbortSignalOf,
   Element, VNodeLike, BindLike, CountBucket,
   AsyncSourceHandle, ContractManifest,
   IngestReport, IngestReject, HotLane, MountHandle,
   RowBacking, RowRead, RowNumber, Teller, BackedOpts, SourceOpts,
   Commit, DiffEntry, OrderDelta,
 } from 'data'
+
+// No lib in this program declares AbortSignal (no DOM lib, no @types): one
+// is declared here as the DOM lib and Node's types declare it, so a link's
+// { signal } is typed by it (AbortSignalOf), as in a consumer's program.
+declare global {
+  interface AbortSignal { readonly aborted: boolean; readonly reason: unknown; throwIfAborted(): void }
+  var AbortSignal: { readonly prototype: AbortSignal; new (): AbortSignal }
+}
 
 type Row = { region: string; val: number; nested: { deep: number } }
 type Rows = Record<string, Row>
@@ -87,8 +96,9 @@ const recs: ChangeRecordV2[] = []
 const sub: Link<Data<Rows>> = d.connect(recs) // expect: connect(records) gives a link
 sub.disconnect()
 for (const r of recs) { const t: 'update' | 'insert' | 'remove' | 'move' = r.type; void t }
-declare const signal: { readonly aborted: boolean } // an AbortSignal
+declare const signal: AbortSignal // what the runtime takes (instanceof AbortSignal)
 const lopts: LinkOpts = { signal }
+const sigOf: AbortSignalOf = signal // expect: a link's signal is the AbortSignal the program's types declare
 const pathLink: Link<number> = d.a.val.connect((v, c) => { // expect: a path link: the value there and its c
   const n: number = v
   const pc: PathCommit<number> = c
@@ -98,6 +108,30 @@ const pathLink: Link<number> = d.a.val.connect((v, c) => { // expect: a path lin
 const nowVal: number = pathLink.value // expect: a path link's value is the value there
 pathLink.disconnect()
 d.sum('val').connect((v) => void v.toFixed(0)) // expect: a scalar link is handed its value
+d.sum('val').connect((_v, c) => { const k: undefined = c.diff[0].key; const sc: ScalarCommit<number> = c; const se: ScalarEntry<number> | undefined = c.diff[0]; void k; void sc; void se }) // expect: a scalar's entry has no key
+const sloop: ScalarLoop<number> = d.sum('val').connect() // expect: a scalar's loop
+async function scalarTurns(): Promise<void> {
+  for await (const [v, t] of sloop) { const n: number = v; const st: ScalarTurn<number> = t; const k: undefined = t.diff[0]?.key; void n; void st; void k; break }
+}
+void scalarTurns; void sigOf
+// the probe names read undefined on a Record, an index-signature and an any source
+declare const anyD: Data<any>
+const probeR: undefined = d.then // expect: Rows is a Record: then is no step
+const probeA: undefined = anyD.toJSON // expect: an any source: toJSON is no step
+const probeI: undefined = $({} as { [k: string]: Row }).constructor // expect: an index signature: constructor is no step
+const stepA: Lens<any> = anyD.foo // expect: any other name is a step
+void probeR; void probeA; void probeI; void stepA
+// an ordered view steps by the keys of the view it orders, never a position
+const lit = $({ a: rows.a, b: rows.b })
+const byKey: ReadonlyLens<Row> = lit.az('val').a // expect: an object-born source's ordered view steps by its keys
+const byAt: ReadonlyLens<Row> = lit.za('val').at('b') // expect: at(k) by key too
+const topKey: ReadonlyLens<Row> = lit.az('val').top(1).a // expect: an ordered view of an ordered view keeps them
+const filtKey: ReadonlyLens<Row> = lit.az('val').filter(() => true).b // expect: a filter of one too
+const om: OrderedMirror<{ a: Row; b: Row }> = lit.az('val').mirror() // expect: a mirror of an ordered view is ordered
+const omRows: Row[] = om[value] // expect: its rows in rank order
+om.set(lit.za('val')) // expect: moved to another view of its rows
+const arrKey: ReadonlyLens<number> = prices.az((x, y) => x - y)[0] // expect: an array-born source's keys are its minted numbers
+void byKey; void byAt; void topKey; void filtKey; void omRows; void arrKey
 const box = { total: 0 }
 d.sum('val').connect(box, 'total') // expect: connect(obj, prop) keeps box.total set
 const loop: Loop<ReadonlyData<Rows>, Row> = north.connect() // expect: connect() with no function is a loop
@@ -248,6 +282,16 @@ const awaitedNum: number = await d.a.val
 thenRow.then.get()
 // @ts-expect-error — a link's options are { signal }
 d.connect(() => {}, { until: 1 })
+// @ts-expect-error — a link's signal is an AbortSignal, not any object with aborted
+d.connect(() => {}, { signal: { aborted: false } })
+// @ts-expect-error — a scalar's entry has no key: it is undefined, never a RowKey
+d.sum('val').connect((_v, c) => { const k: RowKey = c.diff[0].key; void k })
+// @ts-expect-error — a probe name is no step on a Record source either (it reads undefined)
+d.then.get()
+// @ts-expect-error — nor on an any source
+anyD.toJSON.get()
+// @ts-expect-error — an ordered view of an object-born source has no position steps: its steps are its keys
+lit.az('val')[0]
 // @ts-expect-error — onCleanup registers a FUNCTION
 onCleanup(123)
 // @ts-expect-error — scope runs a FUNCTION

@@ -38,7 +38,8 @@
 //   sum → number (0 on empty); avg → number|undefined; length → number;
 //   max/min → column-element-typed |undefined; some/every → boolean.
 // - Ordered views MATERIALIZE AS ARRAYS in rank order (STATUS decision):
-//   az/za/top/limit return `OrderedData<T> = ReadonlyData<RowOf<T>[]>`.
+//   az/za/top/limit/reverse return `OrderedData<T>`: [value] an array of
+//   RowOf<T>, its steps by the keys of the view it orders.
 // - Keyed materialization: row/set/bucket ops have NO order channel, so
 //   over an ARRAY-born source their [value] is the keyed object
 //   `Record<string, Row>` (minted integer keys, stringified) — `KeyedOf<T>`
@@ -181,11 +182,24 @@ export interface Turn<T = unknown> {
   readonly diff: readonly DiffEntry<T>[]
 }
 export interface Loop<out V, T = unknown> extends Link<V>, AsyncIterable<readonly [V, Turn<T>]> {}
+// A scalar view's diff entry: a scalar has no rows, so its entry has no
+// key (undefined, as the runtime gives it); a scalar's c, turn and loop.
+export type ScalarEntry<V = unknown> = Unkeyed<DiffEntry<V>>
+type Unkeyed<E> = E extends unknown ? { readonly [P in keyof E]: P extends 'key' ? undefined : E[P] } : never
+export interface ScalarTurn<V = unknown> {
+  readonly first: boolean
+  readonly diff: readonly ScalarEntry<V>[]
+}
+export interface ScalarLoop<out V> extends Link<V>, AsyncIterable<readonly [V, ScalarTurn<V>]> {}
 
-// An end a link takes besides disconnect() and its scope's: an AbortSignal
-// (structural: no DOM lib here).
+// An end a link takes besides disconnect() and its scope's: an AbortSignal,
+// which is what the runtime takes (it checks instanceof AbortSignal). It is
+// the AbortSignal the program's types declare (the DOM lib's, or Node's),
+// named through globalThis so these types need no DOM lib; where no lib
+// declares one, no signal can be passed (never).
+export type AbortSignalOf = typeof globalThis extends { readonly AbortSignal: { readonly prototype: infer S } } ? S : never
 export interface LinkOpts {
-  readonly signal?: { readonly aborted: boolean }
+  readonly signal?: AbortSignalOf
 }
 // The records form's options: the signal and today's { origin, clone, initial }.
 export interface RecordsOpts extends LinkOpts, SinkOpts {}
@@ -200,6 +214,16 @@ export interface PathCommit<V = unknown> {
   recs(): readonly ChangeRecordV2[]
   text(): string
 }
+// What a scalar view's link hands fn as c: a PathCommit whose one entry has
+// no key (a scalar has no rows).
+export interface ScalarCommit<V = unknown> {
+  readonly first: boolean
+  readonly origin: symbol | null
+  readonly diff: readonly ScalarEntry<V>[]
+  readonly order: undefined
+  recs(): readonly ChangeRecordV2[]
+  text(): string
+}
 
 // ── scalars (aggregate results) ──────────────────────────────────────────────
 
@@ -207,10 +231,10 @@ export interface PathCommit<V = unknown> {
 export interface Scalar<out V> extends View<V> {
   get(): V
   snapshot(): V
-  connect(fn: (value: V, c: PathCommit<V>) => void, opts?: LinkOpts): Link<V>
+  connect(fn: (value: V, c: ScalarCommit<V>) => void, opts?: LinkOpts): Link<V>
   connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<this>
   connect(obj: object, prop: string, opts?: LinkOpts): Link<this>
-  connect(opts?: LinkOpts): Loop<V, V>
+  connect(opts?: LinkOpts): ScalarLoop<V>
   // NB deliberately ABSENT (runtime throws on scalars): sink() / each() /
   // rowCount() / first() / last() — collection-view surface only.
   dispose(): void
@@ -256,20 +280,25 @@ export type ReadonlyLens<V> = PathReads<V> & {
 // name is a key until it is called); the probe names are not steps. An
 // `any` value steps anywhere; a primitive has no steps.
 export type Steps<T> = 0 extends 1 & T
-  ? { readonly [key: string]: Lens<any> }
+  ? ProbeReads<any> & { readonly [key: string]: Lens<any> }
   : T extends readonly (infer R)[]
     ? { readonly [i: number]: Lens<R> }
     : T extends object
-      ? { readonly [K in Exclude<Extract<keyof T, string>, Probe>]-?: Lens<T[K]> }
+      ? ProbeReads<T> & { readonly [K in Exclude<Extract<keyof T, string>, Probe>]-?: Lens<T[K]> }
       : {}
 
 export type ReadonlySteps<T> = 0 extends 1 & T
-  ? { readonly [key: string]: ReadonlyLens<any> }
+  ? ProbeReads<any> & { readonly [key: string]: ReadonlyLens<any> }
   : T extends readonly (infer R)[]
     ? { readonly [i: number]: ReadonlyLens<R> }
     : T extends object
-      ? { readonly [K in Exclude<Extract<keyof T, string>, Probe>]-?: ReadonlyLens<T[K]> }
+      ? ProbeReads<T> & { readonly [K in Exclude<Extract<keyof T, string>, Probe>]-?: ReadonlyLens<T[K]> }
       : {}
+
+// The probe names read undefined on every lens: where T's keys take one (an
+// `any` value, an index signature, a Record, a key of that name), the name
+// is typed undefined, never a step.
+type ProbeReads<T> = { readonly [K in Probe as K extends keyof T ? K : never]?: undefined }
 
 // ── operators (generated-from-registry is the end state; hand-mirrored) ──────
 
@@ -280,7 +309,7 @@ export type CmpFn<T> = (a: RowOf<T>, b: RowOf<T>) => number
 // R — a source's root lens, a derived view's, an ordered view's).
 export type KeyedView<R> = View<Record<string, R>> | View<readonly R[]>
 
-export interface Ops<T> {
+export interface Ops<T, O extends boolean = false> {
   // row ops (keyed output — no order channel)
   filter(pred: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<KeyedOf<T>>
   map<U>(fn: (row: RowOf<T>, key: RowKey) => U): ReadonlyData<Record<string, U>>
@@ -330,7 +359,7 @@ export interface Ops<T> {
     remove: (acc: A, row: RowOf<T>, key: RowKey) => A,
     init: A,
   ): Scalar<A>
-  to<U>(fn: (plain: SnapshotOf<T>, prev: U | undefined) => U): Scalar<U>
+  to<U>(fn: (plain: SnapshotOf<Rows<T, O>>, prev: U | undefined) => U): Scalar<U>
 
   // set algebra (operands are any keyed views of the same row type)
   intersect(...others: readonly KeyedView<RowOf<T>>[]): ReadonlyData<KeyedOf<T>>
@@ -382,11 +411,11 @@ export interface Commit<T = unknown> {
 
 // What every collection view's root lens reads and links; W: whether its
 // steps write (a $() source's) or only read (a view's).
-interface RootReads<T, W extends boolean> {
-  readonly [value]: SnapshotOf<T>
+interface RootReads<T, W extends boolean, O extends boolean = false> {
+  readonly [value]: SnapshotOf<Rows<T, O>>
   readonly [node]: object
-  get(): SnapshotOf<T>
-  snapshot(): SnapshotOf<T>
+  get(): SnapshotOf<Rows<T, O>>
+  snapshot(): SnapshotOf<Rows<T, O>>
   snapshot(opts?: { freeze?: boolean }): unknown // rows always frozen when handed out (data 5); { freeze: true }: the container too
   // connect(fn): fn(value, c) at once (at the batch's commit inside a
   // batch) and in each commit that changes the view; value is this lens
@@ -405,7 +434,7 @@ interface RootReads<T, W extends boolean> {
   at<K extends KeyOf<T>>(key: K): W extends true ? Lens<MemberOf<T, K>> : ReadonlyLens<MemberOf<T, K>>
   at(...keys: readonly (string | number)[]): W extends true ? Lens<any> : ReadonlyLens<any>
   dispose(): void
-  mirror(): Mirror<T>
+  mirror(): O extends true ? OrderedMirror<T> : Mirror<T>
 }
 
 // The root writes of a $() source (the owner's L3: set(k, v) and update(v)
@@ -437,12 +466,20 @@ export type Data<T> = RootReads<T, true> & Ops<T> & Writes<T> & Steps<T>
 // A view's root lens (an operator's, a backed source's): read-only.
 export type ReadonlyData<T> = RootReads<T, false> & Ops<T> & ReadonlySteps<T>
 
-// An ordered view (az/za/top/limit): rows as an ARRAY in rank order.
-export type OrderedData<T> = ReadonlyData<RowOf<T>[]>
+// An ordered view (az/za/top/limit/reverse): [value], get() and to() give
+// its rows as an ARRAY in rank order, and its steps, at() and its rows'
+// keys are the keys of the view it orders (an object-born source's texts,
+// an array-born one's minted numbers), never a position. Its operators and
+// its mirror keep those keys.
+export type OrderedData<T> = RootReads<T, false, true> & Ops<T, true> & ReadonlySteps<T>
+// What an ordered view's [value] is (O): its rows in rank order; else T.
+type Rows<T, O extends boolean> = O extends true ? RowOf<T>[] : T
 
 // A mirror (the explicit $(view)-swap replacement): a read view plus the
 // single repoint verb — set(view) repoints it as one consolidated diff.
 export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
+// A mirror of an ordered view: ordered as it is, moved to any view of its rows.
+export type OrderedMirror<T> = OrderedData<T> & { set(view: View<RowOf<T>[]>): void }
 
 // ── the typed facade over the runtime $ ──────────────────────────────────────
 //
@@ -544,6 +581,7 @@ export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts)
 export function typedRowOf<H>(target: 0 extends 1 & H ? H : never, key: RowKey): any
 export function typedRowOf<T extends object, K extends KeyOf<T>>(target: Data<T>, key: K): MemberOf<T, K> | undefined
 export function typedRowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
+export function typedRowOf<T>(target: OrderedData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export function typedRowOf<T>(target: SurfaceDataNode<T>, key: RowKey): T | undefined
 export function typedRowOf(target: object, key: RowKey): unknown {
   return runtimeRowOf(target, key)

@@ -177,6 +177,17 @@ d.join(north)
 d.page(2)
 // @ts-expect-error — a link's options are { signal } (no until: data's links end at disconnect, a signal, a break or a scope)
 d.connect(() => {}, { until: 1 })
+// @ts-expect-error — a link's signal is an AbortSignal, not any object with aborted
+d.connect(() => {}, { signal: { aborted: false } })
+// @ts-expect-error — a scalar's entry has no key: it is undefined, never a RowKey
+d.sum('val').connect((_v, c) => { const k: string | number = c.diff[0].key; void k })
+// @ts-expect-error — a probe name is no step on a Record source either (it reads undefined)
+d.then.get()
+declare const anyD: import('./surface.ts').Data<any>
+// @ts-expect-error — nor on an any source
+anyD.toJSON.get()
+// @ts-expect-error — an ordered view of an object-born source has no position steps: its steps are its keys
+$({ a: { region: 'n', val: 1, nested: { deep: 1 } } }).az('val')[0]
 
 // ── backed (data 5): every write verb is absent (the runtime throws on each) ──
 const bk = backed<Row>(null as unknown as RowBacking)
