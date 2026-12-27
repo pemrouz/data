@@ -1106,11 +1106,6 @@ export function parentKeysThen(n               , i        )                   {
   return b !== null ? (b[i].rows                        ).keys() : keysThen(n.parents[i])
 }
 
-export function parentOrderThen(n               , i        )                           {
-  const b = n.birth
-  return b !== null ? b[i].order : orderThen(n.parents[i])
-}
-
 // Cut n off as it is made over a held node (DataNode's constructor): held,
 // out of each parent's children, told nothing. No backed source was told it
 // came (the constructor decides this first), so none is told it left. Its
