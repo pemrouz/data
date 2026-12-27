@@ -1210,17 +1210,24 @@ export function setOwn(o        , k             , v         )       {
   else (o       )[k] = v
 }
 
-// o[k] for a write's walk down a path: a field '__proto__' that is not o's
-// own is not there (o[k] would give o's prototype, and a write would copy
-// it). Every other key is a plain read.
-function fieldOf(o     , k             )          {
-  return k === '__proto__' && !Object.hasOwn(o, k) ? undefined : o[k]
+// A walk of a row reads own fields only (data 5, D2's review): a name the
+// value does not hold as its own field is not there, whatever its prototype
+// gives (an absent '__proto__' would give the prototype itself, which a
+// read then froze; 'constructor', 'toString', an array's or a string's
+// methods a function). A string's own length and characters, an array's
+// length and items, and an own field named '__proto__' read as any field.
+// o may be any value but null or undefined.
+export function ownField(o     , k             )          {
+  return Object.hasOwn(o, k) ? o[k] : undefined
 }
 
+// The value at path below v, by own fields only (ownField): undefined
+// below a null or undefined, or at a name a value does not hold.
 export function leafAt(v         , path      )          {
   let cur      = v
-  for (const p of path) {
-    if (cur == null) return undefined
+  for (let i = 0; i < path.length; i++) {
+    const p = path[i]
+    if (cur == null || !Object.hasOwn(cur, p)) return undefined
     cur = cur[p]
   }
   return cur
@@ -1234,7 +1241,8 @@ export function leafAt(v         , path      )          {
 // row is never unfrozen.
 //
 // Only plain data is walked and frozen: an array, or an object whose
-// prototype is Object.prototype or null. Anything else in a row is an
+// prototype is Object.prototype or null, that is no prototype itself
+// (plainData). Anything else in a row is an
 // opaque leaf, handed out as it is, neither walked nor frozen: a class
 // instance, a Date, a Map, a Set, bytes (a typed array, a DataView, an
 // ArrayBuffer, which cannot be frozen anyway), a function, and a data
@@ -1265,10 +1273,22 @@ export function handOut   (v   )    {
   return v
 }
 
+// Plain data: an array, or an object whose prototype is Object.prototype or
+// null, that is no prototype itself (data 5, D2's review: a row may hold
+// Object.prototype, Array.prototype or a class's prototype as a value, and
+// freezing one froze it for the process). A prototype object is one that is
+// its constructor's prototype; it is an opaque leaf, as a class instance is.
+const ARRAY_PROTO = Array.prototype
 function plainData(o        )          {
-  if (Array.isArray(o)) return true
+  if (Array.isArray(o)) return o !== ARRAY_PROTO
   const p = Object.getPrototypeOf(o)
-  return p === OBJECT_PROTO || (p === null && (o                           )[NODE_KEY] === undefined)
+  if (p === OBJECT_PROTO) return !isPrototype(o)
+  return p === null && (o                           )[NODE_KEY] === undefined && !isPrototype(o)
+}
+
+function isPrototype(o        )          {
+  const c = (o                             ).constructor
+  return typeof c === 'function' && (c                           ).prototype === o
 }
 
 function freezeDeep(o        )       {
@@ -1303,7 +1323,7 @@ function keptAlong(row         , path      )          {
       const proto = Object.getPrototypeOf(cur)
       if (proto !== Object.prototype && proto !== null) return false
     }
-    if (i < path.length - 1) cur = cur[path[i]]
+    if (i < path.length - 1) cur = Object.hasOwn(cur, path[i]) ? cur[path[i]] : undefined
   }
   return true
 }
@@ -1321,7 +1341,7 @@ export function pathDelete   (row   , path      )           {
   let probe      = row
   for (let i = 0; i < path.length - 1; i++) {
     if (probe === null || typeof probe !== 'object') return null
-    probe = fieldOf(probe, path[i])
+    probe = ownField(probe, path[i])
   }
   const last = path[path.length - 1]
   if (probe === null || typeof probe !== 'object' || !Object.hasOwn(probe, last)) return null
@@ -1383,7 +1403,7 @@ export function pathCopy   (row   , path      , value         )    {
     // a scalar happens to be {} for numbers/booleans, but a STRING spreads its
     // index characters into the vivified object ({'0':'a','1':'b',...}) — junk
     // that would replicate to every peer.
-    const cur = src == null ? undefined : fieldOf(src, p)
+    const cur = src == null ? undefined : ownField(src, p)
     const next = cur === null || typeof cur !== 'object' ? {} : shallowCopy(cur)
     setOwn(dst, p, next) // a field named __proto__ is a field, not the prototype
     src = cur

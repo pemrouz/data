@@ -364,7 +364,8 @@ function body(w: World, b: Bind): unknown {
         if (String(d.key) !== b.at.p[0]) continue
         let v: any = d.op === 'remove' ? undefined : d.row
         for (const k of rest) {
-          if (v == null) {
+          // own fields only, as every walk of a row reads
+          if (v == null || !Object.hasOwn(v, k)) {
             v = undefined
             break
           }

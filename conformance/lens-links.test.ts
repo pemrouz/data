@@ -242,7 +242,7 @@ interface Pair {
   seenRecs: number
   seenH: number
   before: unknown // the handle's read at its path before the step
-  through: boolean // that read went through a value that is no object (a string row's own methods)
+  through: boolean // that read went through a value that is no object (a string row's own length or a character)
   fresh: boolean // made in this step
   live: boolean
 }

@@ -517,8 +517,10 @@ function readRoot(n               )          {
   return v
 }
 
-// The value at a target below the root (leafAt's walk: undefined below a
-// null or undefined). `at`: the lens read, for a scalar view's error.
+// The value at a target below the root (leafAt's walk, by own fields only:
+// undefined below a null or undefined, or at a name a value does not hold
+// as its own field, whatever its prototype gives). `at`: the lens read,
+// for a scalar view's error.
 function leafOf(t        , at        )          {
   const up = t[UP]          
   const key = t[KEY]               
@@ -527,15 +529,16 @@ function leafOf(t        , at        )          {
   if (typeof key !== 'object') {
     if (up[UP] === null) return rowIn(up[KEY]        , key, at)
     cur = leafOf(up, at)
-    return cur == null ? undefined : cur[key]
+    return cur == null || !Object.hasOwn(cur, key) ? undefined : cur[key]
   }
   if (up[UP] === null) {
     cur = rowIn(up[KEY]        , key[0], at)
     i = 1
   } else cur = leafOf(up, at)
   for (; i < key.length; i++) {
-    if (cur == null) return undefined
-    cur = cur[key[i]]
+    const k = key[i]
+    if (cur == null || !Object.hasOwn(cur, k)) return undefined
+    cur = cur[k]
   }
   return cur
 }
@@ -1182,11 +1185,12 @@ class PathLink                          {
     const rest = this.rest
     let v      = d.op === 'remove' ? undefined : d.row
     for (let i = 0; i < rest.length; i++) {
-      if (v == null) {
+      const k = rest[i]
+      if (v == null || !Object.hasOwn(v, k)) {
         v = undefined
         break
       }
-      v = v[rest[i]]
+      v = v[k]
     }
     const core = this.core
     const prev = core.value
@@ -1195,8 +1199,8 @@ class PathLink                          {
     // data's rule, outright: a write beside the path never calls. Its value
     // is the same object there (a write copies only the objects on its own
     // path), save when the row was no object (a write below a string or a
-    // number makes the row an object, and a read through the string read
-    // the string's own methods): then the value is kept, uncalled.
+    // number makes the row an object, and a read through the string read its
+    // own length or a character): then the value is kept, uncalled.
     if (d.op === 'update' && beside(d.path, rest)) return
     handOut(v)
     const ver = versionOfRow(this.node, d.key)
@@ -1229,11 +1233,12 @@ class Follow                          {
     const rest = this.rest
     let v      = d.op === 'remove' ? undefined : d.row
     for (let i = 0; i < rest.length; i++) {
-      if (v == null) {
+      const k = rest[i]
+      if (v == null || !Object.hasOwn(v, k)) {
         v = undefined
         break
       }
-      v = v[rest[i]]
+      v = v[k]
     }
     if (Object.is(v, this.last)) return
     this.last = v
