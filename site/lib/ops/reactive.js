@@ -76,9 +76,9 @@ const PKEY = 'p' // the single key inside every hidden param SourceNode
                               
                               
                                      
-                                                                             
+                                                                            
                                                                            
-                                               
+          
                                   
                     
  
@@ -96,15 +96,17 @@ function materializeNode(n               )          {
 export function reactiveArg(arg         )              {
   // data 5, D2: a lens (api/lens.ts) is a function, told apart by data's
   // private symbol before anything takes it for the user's; it reads as its
-  // get() does, and keys as a child handle at its path does (its text is
-  // the handle's: `[data <op>#<id> .<path>]`)
+  // get() does. Its identity is its node and its path's exact steps, as JSON
+  // gives them (each key with its type), so two paths are one argument only
+  // when every step is the same: at('a', 'b') and at('a.b') are two (its
+  // printed text joins the steps with '.', and made them one).
   const lens = lensAt(arg)
   if (lens !== null) {
     const n = lens.node
     return {
       isReactive: true,
       node: n,
-      identity: `@${n.id}:${String(arg)}`,
+      identity: `@${n.id}:${JSON.stringify(lens.path)}`,
       current: () => lens.read(),
     }
   }

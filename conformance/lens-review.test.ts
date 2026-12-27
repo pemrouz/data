@@ -343,3 +343,35 @@ test('a link and a DOM binding at a path of a view follow the row get() reads th
   assert.ok(moves > 400, `moves ${moves}`)
   assert.ok(mixed > 200, `mixed ${mixed}`)
 })
+
+// ── a reactive argument's identity is its path's exact steps ───────────────
+
+test("a reactive argument's identity is its path's exact steps: at('a', 'b') and at('a.b') are two views, and steps that hold JSON's separators are too", () => {
+  const rt = new Runtime()
+  const S = $({ x: { n: 5 }, y: { n: 50 }, z: { n: 500 } }, { runtime: rt })
+  const cfg = $({ a: { b: 10, 'b","c': 100 }, 'a.b': 0, 'a","b': 1000, '["a"': { 'b"]': 40 } }, { runtime: rt })
+  const keys = (v: any): string[] => Object.keys(v.get()).sort()
+  const V1 = S.gt('n', cfg.at('a', 'b'))
+  const V2 = S.gt('n', cfg.at('a.b'))
+  const V3 = S.gt('n', cfg.at('a","b'))
+  const V4 = S.gt('n', cfg.at('a', 'b","c'))
+  const V5 = S.gt('n', cfg.at('["a"', 'b"]'))
+  const all = [V1, V2, V3, V4, V5]
+  for (let i = 0; i < all.length; i++)
+    for (let j = i + 1; j < all.length; j++) assert.notEqual(all[i][node], all[j][node], `views ${i + 1} and ${j + 1}`)
+  assert.deepEqual(keys(V1), ['y', 'z'])
+  assert.deepEqual(keys(V2), ['x', 'y', 'z'])
+  assert.deepEqual(keys(V3), [])
+  assert.deepEqual(keys(V4), ['z'])
+  assert.deepEqual(keys(V5), ['y', 'z'])
+  // one address is one argument: the same view, by steps or by at()
+  assert.equal(S.gt('n', cfg.a.b)[node], V1[node])
+  assert.equal(S.gt('n', cfg.at('a.b'))[node], V2[node])
+  cfg.at('a.b').set(100)
+  assert.deepEqual(keys(V2), ['z'])
+  assert.deepEqual(keys(V1), ['y', 'z'])
+  // on an array-born source a number and its text are one address
+  const L = $([{ t: 5 }, { t: 60 }], { runtime: rt })
+  assert.equal(S.gt('n', L.at(1, 't'))[node], S.gt('n', L.at('1', 't'))[node])
+  assert.notEqual(S.gt('n', L.at(1, 't'))[node], S.gt('n', L.at(0, 't'))[node])
+})
