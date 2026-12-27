@@ -1054,7 +1054,9 @@ test('a path link on a view: by its rows\' keys (an array-born source\'s numbers
   d[0].s.q.set(2)
   d[0].n.set(0) // the row leaves the filter
   assert.deepEqual(seen, [{ q: 1 }, { q: 2 }, undefined])
-  assert.equal((f[node] as any).paths.readers, 1)
+  // filed under the key's text and its number: get() reads the text's row
+  // while the view holds one, else the number's (the review's fixes)
+  assert.equal((f[node] as any).paths.readers, 2)
 })
 
 // ── the other forms ───────────────────────────────────────────────────────────

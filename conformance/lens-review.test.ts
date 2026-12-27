@@ -18,6 +18,7 @@ const dom = installMockDom() // must precede any render() call
 import { $, value, node, rowOf, Runtime, render, text, bind, el } from '../api/index.ts'
 import { reactiveArg } from '../ops/reactive.ts'
 import { signalLinks } from '../api/lens.ts'
+import { Rand, sameValue, show } from './value-kit.ts'
 
 function host(): El {
   return dom.document.createElement('host')
@@ -214,4 +215,131 @@ test('a first call that throws makes no link, outside a batch and inside one, fo
       if (h !== null) h.disconnect() // safe on an ended link
     }
   }
+})
+
+// ── a link and a binding at a view's path follow the row get() reads ────────
+
+// Records relative to a path folded into the value there (connect(records)
+// at a path, cloned): an update at [] is the value, below it a field set.
+function fold(v: unknown, r: { type: string; key: readonly string[]; value?: unknown }): unknown {
+  if (r.key.length === 0) return r.type === 'remove' ? undefined : r.value
+  const root: any = v !== null && typeof v === 'object' ? structuredClone(v) : {}
+  let cur = root
+  for (let i = 0; i < r.key.length - 1; i++) {
+    const k = r.key[i]
+    if (cur[k] === null || typeof cur[k] !== 'object') cur[k] = {}
+    cur = cur[k]
+  }
+  const last = r.key[r.key.length - 1]
+  if (r.type === 'remove') delete cur[last]
+  else cur[last] = r.value
+  return root
+}
+
+test('a link and a DOM binding at a path of a view follow the row get() reads there, through mirror moves across key kinds and unions of both kinds (seeded)', () => {
+  const KEYS = ['0', '1', '2', '3', 'a', '01', '']
+  const RESTS: string[][] = [[], ['n'], ['sub'], ['sub', 'x']]
+  const fmt = (v: unknown): string => JSON.stringify(v) ?? 'u'
+  let checks = 0
+  let moves = 0
+  let mixed = 0 // checks of a key both kinds of row hold at once (a union's)
+  for (let seed = 1; seed <= 40; seed++) {
+    const rand = new Rand(seed)
+    const rt = new Runtime()
+    const row = (): unknown => (rand.chance(0.6) ? { n: rand.int(5), sub: { x: rand.int(3) } } : { n: rand.int(5) })
+    const A = $([row(), row(), row()], { runtime: rt })
+    const B = $({ '0': row(), '1': row(), a: row() }, { runtime: rt })
+    const FA = A.filter((r: any) => r.n !== 0)
+    const FB = B.filter((r: any) => r.n !== 1)
+    const U = FA.union(FB)
+    const UU = A.union(B)
+    const M = A.mirror()
+    const MM = M.map((r: any) => r)
+    const targets: [string, any][] = [['A', A], ['B', B], ['FA', FA], ['FB', FB], ['U', U], ['UU', UU]]
+    const views: [string, any][] = [...targets, ['M', M], ['MM', MM]]
+    type Reader = { what: string; lens: any; calls: unknown[]; host: El; recs: unknown; h: any; hr: any }
+    const readers: Reader[] = []
+    const make = (): void => {
+      const [vn, v] = rand.pick(views)
+      const path = [rand.pick(KEYS), ...rand.pick(RESTS)]
+      const lens = v.at(...path)
+      const r: Reader = { what: `${vn} at ${JSON.stringify(path)}`, lens, calls: [], host: host(), recs: undefined, h: null, hr: null }
+      r.h = lens.connect((x: unknown) => r.calls.push(x))
+      const arr: any[] = []
+      arr.push = (rec: any) => {
+        r.recs = fold(r.recs, rec)
+        return 0
+      }
+      r.hr = lens.connect(arr)
+      render(r.host, text(lens, fmt))
+      readers.push(r)
+    }
+    const check = (step: number): void => {
+      for (const r of readers) {
+        const now = r.lens.get()
+        const why = `seed ${seed} step ${step}: ${r.what}`
+        assert.ok(sameValue(r.calls[r.calls.length - 1], now), `${why}: the link's value ${show(r.calls[r.calls.length - 1])} against get() ${show(now)}`)
+        for (let i = 1; i < r.calls.length; i++) assert.ok(!Object.is(r.calls[i], r.calls[i - 1]), `${why}: called with the value it had`)
+        assert.ok(sameValue(r.recs, now, false), `${why}: the records fold to ${show(r.recs)} against get() ${show(now)}`)
+        assert.equal(r.host.text, fmt(now), `${why}: the DOM`)
+        checks++
+      }
+      for (const [, v] of [['U', U], ['UU', UU]] as const) {
+        const keys = [...(v[node] as any).snapshot().keys()]
+        if (keys.some((k: unknown) => typeof k === 'number' && keys.includes(String(k)))) mixed++
+      }
+    }
+    for (let i = 0; i < 6; i++) make()
+    check(0)
+    const write = (): void => {
+      const onA = rand.chance(0.5)
+      const src = onA ? A : B
+      const k = onA ? String(rand.int(5)) : rand.pick(KEYS)
+      const has = (onA ? A : B)[node].hasRow(onA ? Number(k) : k)
+      switch (rand.int(5)) {
+        case 0:
+          src.at(k).set(row())
+          break
+        case 1:
+          if (has) src.at(k).remove()
+          break
+        case 2:
+          if (has) src.at(k, 'n').set(rand.int(5))
+          break
+        case 3:
+          if (has) src.at(k, 'sub', 'x').set(rand.int(3))
+          break
+        case 4:
+          if (onA) A.insert(row())
+          else B.at(rand.pick(KEYS)).set(row())
+          break
+      }
+    }
+    for (let step = 1; step <= 60; step++) {
+      const what = rand.int(10)
+      if (what < 2) {
+        M.set(rand.pick(targets)[1])
+        moves++
+      } else if (what < 3) make()
+      else if (what < 5)
+        rt.batch(() => {
+          for (let j = 0, n = 1 + rand.int(4); j < n; j++) {
+            if (rand.chance(0.2)) {
+              M.set(rand.pick(targets)[1])
+              moves++
+            } else if (rand.chance(0.15)) make() // its first call at the batch's commit (clause 7)
+            else write()
+          }
+        })
+      else write()
+      check(step)
+    }
+    for (const r of readers) {
+      r.h.disconnect()
+      r.hr.disconnect()
+    }
+  }
+  assert.ok(checks > 15000, `checks ${checks}`)
+  assert.ok(moves > 400, `moves ${moves}`)
+  assert.ok(mixed > 200, `mixed ${mixed}`)
 })

@@ -5530,7 +5530,9 @@ rule as a path link follows it, never looser:
   is made), so a mirror moved between views keyed by text and views keyed
   by number (an object-born source's and an array-born source's) leaves
   it on the key it was made with, as it leaves a link: the owner's
-  (below).
+  (below). (A bug, not the owner's, since a link and `get()` must agree:
+  since the review's fixes, a binding and a link follow the row `get()`
+  reads.)
 - Decided: a disposed view. A view disposed (by its owner, a scope's end,
   or data, clause 4) or cut off with one is told nothing more: it settles
   in no later commit (clauses 2b, 4 and 7), a disposed one's readers going
@@ -5747,12 +5749,6 @@ its check was not run. BUILD_ID moved.
   last value with no call (B3). A run there would follow the value and
   be looser than the rule as stated (beside never); the choice is the
   owner's, for links and bindings together.
-- **A mirror moved between views keyed by text and views keyed by
-  number** (an object-born and an array-born source's): a binding, as a
-  path link, stays on the key it was made with (`linkKey` reads the
-  view's key kind when it is made), so after such a move it reads the
-  row under the old kind of key. A gap shared with B3's links; the seeded
-  run moves mirrors only among views of one source.
 
 ### fero's slice 4, part 2: the lens, the review's fixes
 

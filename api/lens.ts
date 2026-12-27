@@ -206,15 +206,15 @@ class At implements LensAt {
     const root = rootOf(t)
     const n = root.node
     if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(t).join('.')})`)
-    const key = linkKey(root, firstKey(t))
+    const key = firstKey(t)
     const entry = new Follow(subOf(t), last, tell)
     const rt = n.runtime
-    if (!rt.midBatch) return unowned(() => connectKey(n, key, entry))
+    if (!rt.midBatch) return fileReader(n, root, key, entry)
     let sub: SubscriptionHandle | null = null
     let dead = false
     rt.attachWhenSettled(() => {
       if (dead) return
-      sub = unowned(() => connectKey(n, key, entry))
+      sub = fileReader(n, root, key, entry)
       const v = readOn(t)
       if (Object.is(v, entry.last)) return
       entry.last = v
@@ -1124,27 +1124,101 @@ class ScalarLink implements EffectEntry<any> {
   }
 }
 
-// The key a link at a path names in the node's index: a source's as its
-// lens keys it (rowKey: an array-born source's minted number); a numbered
-// view's as text; any other view's as its rows are keyed, read off the
-// view's first parents as wireSink's keyDomain is (an int-keyed view takes
-// digits as their number).
-function linkKey(root: Root, k: RowKey): RowKey {
-  if (root.source !== null) return k
-  const n = root.node
-  if (n.domain !== null) return String(k)
-  return typeof k === 'string' && DIGITS.test(k) && intKeyed(n) ? Number(k) : k
+// The keys a reader at a path files in its node's index: those of the row
+// get() reads there (rowIn). A source's lens names one key, as its lens
+// keys it (rowKey: an array-born source's minted number); a numbered view's
+// one, its text. Any other view's rows may be keyed by text or by number
+// (an array-born and an object-born source's rows meet under a union, or a
+// mirror moves between them), and get() reads the row under the key's text
+// while the view holds one, else the row under the number the text gives:
+// such a reader is filed under both (Either). numOf gives that number, or
+// null when the reader names one key.
+function textKey(root: Root, k: RowKey): RowKey {
+  return root.source !== null ? k : String(k)
 }
 
-function intKeyed(node: DataNode<any>): boolean {
-  let n = node
-  while (!(n instanceof SourceNode)) {
-    if (registry.get(n.opName)?.kind === 'bucket') return false
-    const p = n.parents[0]
-    if (p === undefined) return false
-    n = p
+function numOf(root: Root, k: RowKey): number | null {
+  if (root.source !== null || root.node.domain !== null) return null
+  const num = Number(k)
+  return Number.isNaN(num) ? null : num
+}
+
+// The key whose row get() reads now (rowIn's rule), for a first call.
+function keyNow(root: Root, k: RowKey): RowKey {
+  const num = numOf(root, k)
+  if (num === null) return textKey(root, k)
+  const text = String(k)
+  return root.node.hasRow(text) ? text : num
+}
+
+// A reader of the row get() reads at key k of n, filed in n's index under
+// k's text and, for a view that may key it by number, its number too. Its
+// handle joins no scope (the caller's holds it).
+function fileReader(n: DataNode<any>, root: Root, k: RowKey, entry: KeyEntry<any>): SubscriptionHandle {
+  const num = numOf(root, k)
+  if (num === null) return unowned(() => connectKey(n, textKey(root, k), entry))
+  const either = new Either(n, String(k), num, entry)
+  const a = unowned(() => connectKey(n, either.text, either))
+  const b = unowned(() => connectKey(n, num, either))
+  return {
+    dispose() {
+      a.dispose()
+      b.dispose()
+    },
   }
-  return n.ordered
+}
+
+// A reader filed under a key's text and its number: it hands its entry the
+// change of the row get() reads (the text's row while the view holds one,
+// else the number's). A delta of that row that follows the row the entry
+// last saw is handed on as the view made it; when get() moved to the other
+// key's row (a mirror moved, a union's operand gained or lost a row), or a
+// second delta in one commit, the entry is handed the change from the row
+// it last saw to the row get() reads now, as a write above the path: an
+// update of the whole row, an add or a remove (nothing when they are the
+// same object). Told every commit, so what it last saw is kept even for a
+// commit its entry's origin leaves out (clause 6).
+class Either implements KeyEntry<any> {
+  readonly origin = null
+  readonly node: DataNode<any>
+  readonly text: string
+  readonly num: number
+  readonly entry: KeyEntry<any>
+  key: RowKey // the key whose row the entry last saw
+  row: unknown // that row (undefined: none)
+  constructor(n: DataNode<any>, text: string, num: number, entry: KeyEntry<any>) {
+    this.node = n
+    this.text = text
+    this.num = num
+    this.entry = entry
+    const now = n.hasRow(text) ? text : num
+    this.key = now
+    this.row = n.hasRow(now) ? n.rowAt(now) : undefined
+  }
+
+  apply(d: RowDelta<any>, origin: OriginToken): void {
+    const n = this.node
+    const now: RowKey = n.hasRow(this.text) ? this.text : this.num
+    const row = d.key === now ? (d.op === 'remove' ? undefined : d.row) : n.hasRow(now) ? n.rowAt(now) : undefined
+    const was = this.row
+    const wasKey = this.key
+    this.key = now
+    this.row = row
+    const mine = this.entry.origin
+    if (mine !== null && mine === origin) return
+    if (d.key === now && wasKey === now && (d.op === 'add' ? was === undefined : Object.is(d.prev, was))) {
+      this.entry.apply(d, origin)
+      return
+    }
+    if (Object.is(was, row)) return
+    const moved: RowDelta<any> =
+      was === undefined
+        ? { op: 'add', key: now, row }
+        : row === undefined
+          ? { op: 'remove', key: wasKey, prev: was }
+          : { op: 'update', key: now, row, prev: was, path: EMPTY_PATH }
+    this.entry.apply(moved, origin)
+  }
 }
 
 // A link at a path (fn null: a loop).
@@ -1152,7 +1226,7 @@ function pathLink(on: Target, root: Root, fn: LinkFn | null, opts: LinkOpts): Li
   const n = root.node
   if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(on).join('.')})`)
   n.assertUsable()
-  const key = linkKey(root, firstKey(on))
+  const k = firstKey(on)
   const rest = subOf(on)
   const core = new Core(undefined, null)
   const turns = fn === null ? (core.turns = new Turns(core, false)) : null
@@ -1162,9 +1236,10 @@ function pathLink(on: Target, root: Root, fn: LinkFn | null, opts: LinkOpts): Li
   attachLink(core, n, () => {
     const v = readOn(on) // the value now, handed out (frozen), as get() gives it
     core.value = v
+    const key = keyNow(root, k) // the row get() read
     if (fn !== null) fn(v, new PathCommit(true, null, key, v, undefined, null, rest, versionOfRow(n, key)))
     else turns!.one(key, undefined, v, EMPTY_PATH, false, versionOfRow(n, key))
-    return core.ended ? NO_SUB : unowned(() => connectKey(n, key, entry))
+    return core.ended ? NO_SUB : fileReader(n, root, k, entry)
   })
   return h
 }
@@ -1559,7 +1634,7 @@ function connectRecords(on: Target, self: unknown, arr: ChangeRecordV2[], opts: 
   }
   if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(on).join('.')})`)
   n.assertUsable()
-  const key = linkKey(root, firstKey(on))
+  const key = firstKey(on)
   const rest = subOf(on)
   const clone = opts.clone ? cloned : asIs
   const core = new Core(undefined, on)
@@ -1567,7 +1642,7 @@ function connectRecords(on: Target, self: unknown, arr: ChangeRecordV2[], opts: 
   if (!begin(core, opts.signal)) return h
   attachLink(core, n, () => {
     if (opts.initial) push({ type: 'update', key: [], value: clone(readOn(on)) })
-    return unowned(() => connectKey(n, key, new PathRecords(push, rest, clone, opts.origin)))
+    return fileReader(n, root, key, new PathRecords(push, rest, clone, opts.origin))
   })
   return h
 }
