@@ -452,3 +452,25 @@ test("a loop's turn merges by clause 8: a row, a path's value or a scalar put ba
   assert.deepEqual([by.get('m').op, by.get('m').prev, by.get('m').row], ['update', 5, {}])
   for (const l of Object.values(loops)) (l as any).disconnect()
 })
+
+// ── connect(anchor, fn)'s refusal ────────────────────────────────────────────
+
+test('connect(anchor, fn) is refused in its words for any anchor that is not a function, on a root, a path and a scalar', () => {
+  const d = $({ k: { n: 1 } }, { runtime: new Runtime() })
+  const fn = (): void => {}
+  for (const on of [d, d.k, d.k.n, d.sum('n')] as any[])
+    for (const anchor of [[], {}, { el: 1 }, 'x', null, undefined, 5, true])
+      assert.throws(
+        () => on.connect(anchor, fn),
+        (e: Error) =>
+          e.message === "data: connect(anchor, fn) is gone from the lens — connect(fn) calls fn(value, c), and c.recs() gives the commit's records",
+        show(anchor),
+      )
+  assert.throws(() => d.connect(d.k, fn), /connect\(\) takes a function \(value, c\) => …, not a lens/)
+  // the records form and connect(obj, prop) stay as they were
+  const recs: unknown[] = []
+  d.connect(recs).disconnect()
+  const o: Record<string, unknown> = {}
+  d.k.n.connect(o, 'n').disconnect()
+  assert.equal(o.n, 1)
+})

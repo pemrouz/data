@@ -1040,17 +1040,18 @@ function connectVerb(on        , self         , args           )          {
     if (args.length > 2) throw new Error('data: connect(fn, opts?) takes a function and its options')
     return connectFn(on, self, a          , optsOf(b, false))
   }
+  // any anchor that is not a function, followed by a function: an array, an
+  // object, a text, null
+  if (typeof b === 'function')
+    throw new Error(
+      "data: connect(anchor, fn) is gone from the lens — connect(fn) calls fn(value, c), and c.recs() gives the commit's records",
+    )
   if (Array.isArray(a)) {
     if (args.length > 2) throw new Error('data: connect(records, opts?) takes an array and its options')
     return connectRecords(on, self, a                    , optsOf(b, true))
   }
-  if (a !== null && typeof a === 'object') {
-    if (typeof b === 'string') return connectProp(on, self, a                           , b, optsOf(args[2], false))
-    if (typeof b === 'function')
-      throw new Error(
-        "data: connect(anchor, fn) is gone from the lens — connect(fn) calls fn(value, c), and c.recs() gives the commit's records",
-      )
-  }
+  if (a !== null && typeof a === 'object' && typeof b === 'string')
+    return connectProp(on, self, a                           , b, optsOf(args[2], false))
   throw new Error(
     'data: connect() takes a function (value, c) => …, nothing (a loop), an array for records, or (obj, prop) to keep obj[prop] set',
   )
