@@ -4827,8 +4827,12 @@ a lens's path link makes its `c.recs()` with the same code; seam's
   ended, never called. `until`, `once`, `from`, `ready` and `closed` are
   refused, naming the ends data has.
 - `connect(records)` and `connect(obj, prop)` stay, at a root and at a
-  path, giving what the handle gives (L7 (a)); the records form keeps its
-  `origin`, `clone` and `initial`. `connect(anchor, fn)` is refused,
+  path (L7 (a)). The records form gives the records the handle gives
+  and keeps its `origin`, `clone` and `initial`. `connect(obj, prop)`
+  sets `obj[prop]` to the view's value at the attach and in each commit
+  of the view on a root; at a path it is a path link under data's rule:
+  set at the attach, then only when the value there is not the one it
+  last set (the owner's list has the point). `connect(anchor, fn)` is refused,
   naming `connect(fn)` and `c.recs()`. `sink(obj)` stays on a root lens,
   the object form, until part 1's open point is answered; `sink(fn)` is
   refused, naming `connect(fn)`.
