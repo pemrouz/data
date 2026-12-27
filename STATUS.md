@@ -5754,6 +5754,78 @@ its check was not run. BUILD_ID moved.
   row under the old kind of key. A gap shared with B3's links; the seeded
   run moves mirrors only among views of one source.
 
+### fero's slice 4, part 2: the lens, the review's fixes
+
+A review read the lens through B6 (the switch) and found seven bugs, six
+tests missing, types out of step with the runtime, pages that say what is
+no longer so, and speed left on the table. This section is in two parts:
+the rules the fixes need that the frame and the owner's picks do not
+state, written before the code (below), and what was built (after them).
+Each rule is data's, and none is looser than the frame or a pick.
+
+**Decided before the code.**
+
+- Decided: a walk of a row reads own fields only. At every step of a path
+  below a row, a name the value there does not hold as its own field reads
+  `undefined`, whatever its prototype gives: `__proto__` (when absent),
+  `constructor`, `toString`, `hasOwnProperty`, an array's methods, a
+  string's methods. A string's own `length` and characters, an array's
+  `length` and items, and an own field named `__proto__` read as before
+  (L11 (a): `__proto__` is a key like any). Every read form follows it:
+  `get()` and `[value]`, a link's first call and every call after, the
+  records at a path (`connect(records)`) and `connect(obj, prop)` at one,
+  a DOM binding on a path, a lens at a path given as a reactive argument,
+  `rowOf`, and the read a write makes before it (clause 8's compare of the
+  leaf before and after: a write of a value equal to an inherited one is
+  now a write, where it was dropped). So a link at an inherited name is
+  told nothing by a write beside it, as at any absent field. Where B3 and
+  B7 say a read through a string gives its own `length` and methods, it
+  now gives its own `length` and characters only. No numbered clause
+  changes: clauses 8 and 10 speak of the row's leaf, and an inherited
+  value is none.
+- Decided: `handOut` (every read that gives rows to the app freezes them)
+  never walks or freezes a prototype object: an object that is its
+  constructor's `prototype` (`Object.prototype`, `Array.prototype`, a
+  class's or a built-in's prototype) is an opaque leaf, as a class
+  instance is, wherever it sits in a row.
+- Decided: a first call that throws makes no link inside a batch too
+  (B3's rule). The deferred attach ends the link before its throw goes on,
+  to the flush's errors that `batch()` throws, for every `connect` form: a
+  root's `connect(fn)` and loop, a scalar's, a path's, `connect(records)`
+  and `connect(obj, prop)`, at a root or a path. A DOM binding (B7) keeps
+  its own rule: its first run is at the mount, outside the deferred
+  attach, and its run at the batch's commit is a later run, so a throw
+  there leaves it live, as B7 decided.
+- Decided: a link and a DOM binding at a path of a view follow the row
+  `get()` reads there. `get()` reads a view's row by its key's text while
+  the view holds a row under that text, else the row under the number the
+  text gives, if it gives one (`Number(text)`; api/lens.ts `rowIn`). So a
+  link at such a key is a reader of both keys in the view's path index,
+  and is told the change of the row `get()` reads: that row's delta as
+  the view gives it, or, when `get()` moves from one key's row to the
+  other's (a mirror moved between a view keyed by text and one keyed by
+  number, a union of both kinds gaining or losing a row), the change from
+  the row it read to the row it reads now, as a write above the path (a
+  whole-row update, an add or a remove). Data's rule then decides the
+  call, as for any write above the path. `c.diff[0].key` and the version
+  are the row's it reads now. A source's lens, and a numbered view's (keys
+  by text), follow one key, as before.
+- Decided: a reactive argument's identity, which the dedup cache keys
+  views by, is its node and its path's exact steps (the path's keys, each
+  with its type, as JSON gives them), so two paths are one argument only
+  when every step is the same: `at('a', 'b')` and `at('a.b')` are two.
+- Decided: a loop's turn merges by clause 8, as a source's batch merges
+  its deltas (kernel `recordUpdate`). On a root, two updates of one row
+  whose last row is the first prev (`Object.is`), or whose one path's leaf
+  reads as before with every container on the way kept, merge to nothing,
+  as a remove and an add of the same row do. At a path and on a scalar, a
+  turn whose value is the one the last turn gave has an empty diff. A
+  turn still comes for the commits that merged to nothing, with an empty
+  diff, as it did for a remove and an add.
+- Decided: `connect(anchor, fn)`'s refusal names the form for any first
+  argument that is not a function followed by a function (an array, an
+  object, a text, `null`), in its words as they are.
+
 ### fero's slice 4, part 2: sources in two levels, decided before the code
 
 Sources in two levels are D3 (fero's LENS 4.5; TRANSFORMS 9.1: "two-level
