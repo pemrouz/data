@@ -8,6 +8,15 @@
 //   constructor, toString, hasOwnProperty) reads undefined through every
 //   read form, a link there is told nothing, and no read freezes a
 //   prototype object; an own __proto__ is a key like any (L11 (a)).
+// - a link whose first call throws makes no link, inside a batch too;
+// - a link and a binding at a path of a view follow the row get() reads;
+// - a lens argument's identity is its path's exact steps;
+// - render's sameView reads every step of a lens prop's path (plant P21);
+// - a loop's turn merges by clause 8;
+// - connect(anchor, fn)'s words for any anchor;
+// - the missing tests, each red on its plant: P03 (paths frozen), P04 (a
+//   remove and an add of one row), P05 (a link's value at a path), P12 (a
+//   turn's deleted flag), P15 (the first call's version).
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -473,4 +482,100 @@ test('connect(anchor, fn) is refused in its words for any anchor that is not a f
   const o: Record<string, unknown> = {}
   d.k.n.connect(o, 'n').disconnect()
   assert.equal(o.n, 1)
+})
+
+// ── the missing tests (each red on its plant: STATUS names them) ─────────────
+
+test("c.diff's path at a path and a loop turn's path are frozen, as every path data hands out (P03)", async () => {
+  const rt = new Runtime()
+  const d = $({ r: { a: { b: 1 }, c: 1 } }, { runtime: rt })
+  const cs: any[] = []
+  d.at('r').connect((_v: unknown, c: any) => cs.push(c))
+  const loop = d.at('r').connect()
+  const it = (loop as any)[Symbol.asyncIterator]()
+  await it.next()
+  d.r.a.b.set(2)
+  const e = cs[1].diff[0]
+  assert.deepEqual(e.path, ['a', 'b'])
+  assert.ok(Object.isFrozen(e.path), 'a link at a path')
+  const t = (await it.next()).value[1].diff[0]
+  assert.deepEqual(t.path, ['a', 'b'])
+  assert.ok(Object.isFrozen(t.path), "a loop's turn")
+  // two paths in one turn: their common part, frozen too
+  d.r.a.b.set(3)
+  d.r.a.x.set(1)
+  const t2 = (await it.next()).value[1].diff[0]
+  assert.deepEqual(t2.path, ['a'])
+  assert.ok(Object.isFrozen(t2.path), "a loop's turn over two paths")
+  loop.disconnect()
+})
+
+test('a remove and an add of the same row in one turn is nothing; of another row, an update (P04)', async () => {
+  const rt = new Runtime()
+  const d = $({ k: { n: 1 }, j: { n: 1 } }, { runtime: rt })
+  const loop = d.connect()
+  const it = (loop as any)[Symbol.asyncIterator]()
+  await it.next()
+  const k = d.k.get()
+  const j = d.j.get()
+  d.k.remove()
+  d.k.set(k) // the row removed, put back
+  d.j.remove()
+  d.j.set({ n: 1 }) // a row of the same content: another row
+  const [, c] = (await it.next()).value
+  assert.equal(c.diff.length, 1, show(c.diff))
+  assert.deepEqual([c.diff[0].op, c.diff[0].key, c.diff[0].path], ['update', 'j', []])
+  assert.equal(c.diff[0].prev, j)
+  loop.disconnect()
+})
+
+test("a link's value at a path is the value there now, for the records form and connect(obj, prop) too (P05)", () => {
+  const rt = new Runtime()
+  const d = $({ r: { n: 1 } }, { runtime: rt })
+  const recs: unknown[] = []
+  const o: Record<string, unknown> = {}
+  const links = { records: d.at('r', 'n').connect(recs), prop: d.at('r', 'n').connect(o, 'v'), fn: d.at('r', 'n').connect(() => {}) }
+  for (const [name, l] of Object.entries(links)) assert.equal((l as any).value, 1, name)
+  d.r.n.set(2)
+  for (const [name, l] of Object.entries(links)) assert.equal((l as any).value, 2, name)
+  assert.equal(o.v, 2)
+  const rl = d.at('r').connect([])
+  assert.deepEqual(rl.value, { n: 2 })
+  for (const l of [...Object.values(links), rl]) (l as any).disconnect()
+})
+
+test("a loop turn's deleted flag: kept for one path deleted, dropped when two paths merge (P12)", async () => {
+  const rt = new Runtime()
+  const d = $({ r: { a: 1, b: 1, c: 1 } }, { runtime: rt })
+  const loop = d.at('r').connect()
+  const it = (loop as any)[Symbol.asyncIterator]()
+  await it.next()
+  d.r.b.remove()
+  const one = (await it.next()).value[1].diff[0]
+  assert.deepEqual([one.op, one.path, one.deleted], ['update', ['b'], true])
+  d.r.a.set(2)
+  d.r.c.remove()
+  const two = (await it.next()).value[1].diff[0]
+  assert.deepEqual([two.op, two.path, 'deleted' in two], ['update', [], false], show(two))
+  // a set then a delete of one path stays a delete; a delete then a set, a write
+  d.r.a.set(3)
+  d.r.a.remove()
+  const sd = (await it.next()).value[1].diff[0]
+  assert.deepEqual([sd.path, sd.deleted], [['a'], true])
+  loop.disconnect()
+})
+
+test("a path link's first call and a loop's first turn carry the row's version (P15)", async () => {
+  const rt = new Runtime()
+  const h = $({ r: { n: 1 } }, { runtime: rt })
+  h[node].write('r', ['n'], 2, undefined, 41)
+  const cs: any[] = []
+  h.r.n.connect((_v: unknown, c: any) => cs.push(c))
+  assert.deepEqual(cs[0].diff, [{ op: 'add', key: 'r', row: 2, version: 41 }])
+  h.at('r').connect((_v: unknown, c: any) => cs.push(c))
+  assert.equal(cs[1].diff[0].version, 41)
+  const loop = h.r.n.connect()
+  const t = (await (loop as any)[Symbol.asyncIterator]().next()).value[1]
+  assert.equal(t.diff[0].version, 41)
+  loop.disconnect()
 })
