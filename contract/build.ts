@@ -3,4 +3,4 @@
 // the main entry's run-time import cone, this one left out. It moves
 // whenever the fold could change; see contract/build-id.mjs.
 
-export const BUILD_ID: string = 'sha256:44398d2494192d9e16048cf84d9b3cfdfc40389c63352c915c94db3fef974b2c'
+export const BUILD_ID: string = 'sha256:d95833b1370f931fed573f1fcd5a5c2cfd75cbef8af98596b0e2eddeb0f6f104'

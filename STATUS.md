@@ -8014,6 +8014,30 @@ code):
 - **fero's pin move**: as before, the patch is fero's to take when the
   owner says.
 
+### fero's slice 4, part 2: bytes' length in a walk of a row, a fix
+
+Found by fero's codec guard when fero moved its pin to 110d9c6: 30 of
+its 10,000 seeded batches gave the client a row the server did not
+hold. Each was a field write of `undefined` at bytes' `length`, at a
+row's root or below a field. Since the own-fields walk (c5a8434) a byte
+view's `length` read `undefined`, because it is the view's prototype's,
+not its own (a text's and an array's are their own). So the write read
+as a write of what was there and was dropped (clause 8), and the bytes
+stayed; fero's kernel spreads them into fields `0`, `1`, ... and
+`length`, as data did before, since its rule takes bytes' length as
+there (its SURFACE 5.6 pick 2).
+
+- Decided: every walk of a row finds bytes' `length` as their part, as
+  an array's: `holds(v, k)` in kernel/node.ts is `Object.hasOwn`, or
+  `length` on a byte view, and `leafAt`, `ownField` and the lens's walks
+  (`get()`, a path link) ask it. Any other name bytes hold on their
+  prototype (`buffer`, `subarray`) stays not there, and a remove at
+  bytes' `length` still leaves them as they are (`pathDelete` keeps
+  asking `Object.hasOwn`), as before c5a8434 and as fero's kernel does.
+  No numbered clause changes.
+- The test: conformance/lens-review.test.ts, "bytes' length is the
+  bytes' part", red on 110d9c6. fero's codec guard is green again on it.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):

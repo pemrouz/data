@@ -63,7 +63,7 @@ import '../ops/quantile.ts'
 
 import { registry, type OpDef } from '../ops/registry.ts'
 import { installReactive } from '../ops/reactive.ts'
-import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, setOwn, type LensAt, type PartNode } from '../kernel/node.ts'
+import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, holds, setOwn, type LensAt, type PartNode } from '../kernel/node.ts'
 import type { EffectEntry, PairKeys, RowDomain, SubscriptionHandle } from '../kernel/node.ts'
 import { joinPair } from '../kernel/pairkey.ts'
 import { currentScope, runInScope, type Owned, type Scope } from '../kernel/scope.ts'
@@ -577,7 +577,8 @@ function readRoot(n: DataNode<any>): unknown {
 
 // The value at a target below the root (leafAt's walk, by own fields only:
 // undefined below a null or undefined, or at a name a value does not hold
-// as its own field, whatever its prototype gives). `at`: the lens read,
+// as its own field, whatever its prototype gives, bytes' length aside:
+// holds()). `at`: the lens read,
 // for a scalar view's error.
 function leafOf(t: Target, at: Target): unknown {
   const up = t[UP] as Target
@@ -587,7 +588,7 @@ function leafOf(t: Target, at: Target): unknown {
   if (typeof key !== 'object') {
     if (up[UP] === null) return rowIn(up[KEY] as Root, key, at)
     cur = leafOf(up, at)
-    return cur == null || !Object.hasOwn(cur, key) ? undefined : cur[key]
+    return cur == null || !holds(cur, key) ? undefined : cur[key]
   }
   if (up[UP] === null) {
     cur = rowIn(up[KEY] as Root, key[0], at)
@@ -595,7 +596,7 @@ function leafOf(t: Target, at: Target): unknown {
   } else cur = leafOf(up, at)
   for (; i < key.length; i++) {
     const k = key[i]
-    if (cur == null || !Object.hasOwn(cur, k)) return undefined
+    if (cur == null || !holds(cur, k)) return undefined
     cur = cur[k]
   }
   return cur
@@ -1371,7 +1372,7 @@ class PathLink implements KeyEntry<any> {
     let v: any = d.op === 'remove' ? undefined : d.row
     for (let i = 0; i < rest.length; i++) {
       const k = rest[i]
-      if (v == null || !Object.hasOwn(v, k)) {
+      if (v == null || !holds(v, k)) {
         v = undefined
         break
       }
@@ -1464,7 +1465,7 @@ class Follow implements KeyEntry<any> {
     let v: any = d.op === 'remove' ? undefined : d.row
     for (let i = 0; i < rest.length; i++) {
       const k = rest[i]
-      if (v == null || !Object.hasOwn(v, k)) {
+      if (v == null || !holds(v, k)) {
         v = undefined
         break
       }
@@ -2096,7 +2097,7 @@ function readOn2(on: Target): unknown {
   let cur: any = rowOf2(n, p, String(steps[1]))
   for (let i = 2; i < steps.length; i++) {
     const k = steps[i]
-    if (cur == null || !Object.hasOwn(cur, k)) return undefined
+    if (cur == null || !holds(cur, k)) return undefined
     cur = cur[k]
   }
   return handOut(cur)

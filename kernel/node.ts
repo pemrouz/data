@@ -1289,10 +1289,21 @@ export function setOwn(o: object, k: PropertyKey, v: unknown): void {
 // gives (an absent '__proto__' would give the prototype itself, which a
 // read then froze; 'constructor', 'toString', an array's or a string's
 // methods a function). A string's own length and characters, an array's
-// length and items, and an own field named '__proto__' read as any field.
-// o may be any value but null or undefined.
+// length and items, bytes' items and length, and an own field named
+// '__proto__' read as any field (holds()). o may be any value but null or
+// undefined.
 export function ownField(o: any, k: PropertyKey): unknown {
-  return Object.hasOwn(o, k) ? o[k] : undefined
+  return holds(o, k) ? o[k] : undefined
+}
+
+// Whether a walk of a row finds k on v (v not null or undefined): v holds k
+// as its own field, or v is bytes and k is 'length'. A byte view's length
+// is its prototype's, where a text's and an array's are their own, yet it
+// is the bytes' part as an array's length is: a read there gives it, and a
+// write of undefined there changes the row (pathCopy spreads the bytes into
+// fields), as before the own-fields walk and as fero's kernel applies it.
+export function holds(v: any, k: PropertyKey): boolean {
+  return Object.hasOwn(v, k) || (k === 'length' && ArrayBuffer.isView(v))
 }
 
 // The value at path below v, by own fields only (ownField): undefined
@@ -1301,7 +1312,7 @@ export function leafAt(v: unknown, path: Path): unknown {
   let cur: any = v
   for (let i = 0; i < path.length; i++) {
     const p = path[i]
-    if (cur == null || !Object.hasOwn(cur, p)) return undefined
+    if (cur == null || !holds(cur, p)) return undefined
     cur = cur[p]
   }
   return cur

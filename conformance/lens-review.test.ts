@@ -24,7 +24,7 @@ import { installMockDom, type El } from '../render/mock-dom.ts'
 
 const dom = installMockDom() // must precede any render() call
 
-import { $, value, node, rowOf, Runtime, render, text, bind, el, list, component } from '../api/index.ts'
+import { $, value, node, rowOf, lane, Runtime, render, text, bind, el, list, component } from '../api/index.ts'
 import { reactiveArg } from '../ops/reactive.ts'
 import { signalLinks } from '../api/lens.ts'
 import { Rand, sameValue, show } from './value-kit.ts'
@@ -157,6 +157,38 @@ test('own fields only: an own __proto__ is a key like any (L11 (a)), as a field 
   assert.equal(d.at('__proto__', 'n').get(), 5)
   assert.deepEqual(rowOf(d, '__proto__'), { n: 5 })
   assert.deepEqual(Object.keys(d.get() as object).sort(), ['__proto__', 'r'])
+  assert.deepEqual(protosFrozen(), [])
+})
+
+test("own fields only: bytes' length is the bytes' part, as an array's is: a read gives it, and a write of undefined there is a change", () => {
+  // A byte view's length is its prototype's, not its own, yet fero's kernel
+  // spreads bytes into fields at a write there whatever the value, so data
+  // must too: a fold that drops it as a write that changed nothing splits
+  // the client from the server (fero's codec guard found it).
+  const rt = new Runtime()
+  const d = $({ r: new Uint8Array([17]), s: { x: new Uint8Array([15, 1]) } }, { runtime: rt })
+  assert.equal(d.at('r', 'length').get(), 1)
+  assert.equal(d.at('s', 'x', 'length').get(), 2)
+  assert.equal(d.at('r', '0').get(), 17)
+  const calls: unknown[] = []
+  d.at('r', 'length').connect((v: unknown) => calls.push(v))
+  const apply = lane(d)
+  apply([{ type: 0, key: ['r', 'length'], value: undefined }])
+  assert.deepEqual(calls, [1, undefined])
+  const r = rowOf(d, 'r') as Record<string, unknown>
+  assert.ok(!(r instanceof Uint8Array), 'the bytes spread into fields')
+  assert.deepEqual(Object.keys(r), ['0', 'length'])
+  assert.equal(r[0], 17)
+  assert.ok(Object.hasOwn(r, 'length') && r.length === undefined)
+  apply([{ type: 0, key: ['s', 'x', 'length'], value: undefined }])
+  const x = (rowOf(d, 's') as { x: Record<string, unknown> }).x
+  assert.deepEqual(Object.keys(x), ['0', '1', 'length'])
+  // a name bytes hold on their prototype but length stays not there
+  assert.equal(d.at('s', 'x', 'buffer').get(), undefined)
+  // a remove at bytes' length leaves the bytes, as before
+  const e = $({ r: new Uint8Array([3, 4]) }, { runtime: rt })
+  lane(e)([{ type: 2, key: ['r', 'length'] }])
+  assert.ok(rowOf(e, 'r') instanceof Uint8Array)
   assert.deepEqual(protosFrozen(), [])
 })
 

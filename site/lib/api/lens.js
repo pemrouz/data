@@ -63,7 +63,7 @@ import '../ops/quantile.js'
 
 import { registry,            } from '../ops/registry.js'
 import { installReactive } from '../ops/reactive.js'
-import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, setOwn,                            } from '../kernel/node.js'
+import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, holds, setOwn,                            } from '../kernel/node.js'
                                                                                              
 import { joinPair } from '../kernel/pairkey.js'
 import { currentScope, runInScope,                        } from '../kernel/scope.js'
@@ -577,7 +577,8 @@ function readRoot(n               )          {
 
 // The value at a target below the root (leafAt's walk, by own fields only:
 // undefined below a null or undefined, or at a name a value does not hold
-// as its own field, whatever its prototype gives). `at`: the lens read,
+// as its own field, whatever its prototype gives, bytes' length aside:
+// holds()). `at`: the lens read,
 // for a scalar view's error.
 function leafOf(t        , at        )          {
   const up = t[UP]          
@@ -587,7 +588,7 @@ function leafOf(t        , at        )          {
   if (typeof key !== 'object') {
     if (up[UP] === null) return rowIn(up[KEY]        , key, at)
     cur = leafOf(up, at)
-    return cur == null || !Object.hasOwn(cur, key) ? undefined : cur[key]
+    return cur == null || !holds(cur, key) ? undefined : cur[key]
   }
   if (up[UP] === null) {
     cur = rowIn(up[KEY]        , key[0], at)
@@ -595,7 +596,7 @@ function leafOf(t        , at        )          {
   } else cur = leafOf(up, at)
   for (; i < key.length; i++) {
     const k = key[i]
-    if (cur == null || !Object.hasOwn(cur, k)) return undefined
+    if (cur == null || !holds(cur, k)) return undefined
     cur = cur[k]
   }
   return cur
@@ -1371,7 +1372,7 @@ class PathLink                          {
     let v      = d.op === 'remove' ? undefined : d.row
     for (let i = 0; i < rest.length; i++) {
       const k = rest[i]
-      if (v == null || !Object.hasOwn(v, k)) {
+      if (v == null || !holds(v, k)) {
         v = undefined
         break
       }
@@ -1464,7 +1465,7 @@ class Follow                          {
     let v      = d.op === 'remove' ? undefined : d.row
     for (let i = 0; i < rest.length; i++) {
       const k = rest[i]
-      if (v == null || !Object.hasOwn(v, k)) {
+      if (v == null || !holds(v, k)) {
         v = undefined
         break
       }
@@ -2096,7 +2097,7 @@ function readOn2(on        )          {
   let cur      = rowOf2(n, p, String(steps[1]))
   for (let i = 2; i < steps.length; i++) {
     const k = steps[i]
-    if (cur == null || !Object.hasOwn(cur, k)) return undefined
+    if (cur == null || !holds(cur, k)) return undefined
     cur = cur[k]
   }
   return handOut(cur)
