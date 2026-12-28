@@ -153,17 +153,6 @@ export class GroupedSource<T> extends SourceNode<T> {
     return this.store.get(joinPair(part, row))
   }
 
-  // Each row of p, in row order (pair order inside one partition), keys as
-  // their row texts.
-  eachIn(part: string, fn: (row: string, value: T) => void): void {
-    const ks = this.keysOf(part)
-    if (ks === undefined) return
-    const keys = [...ks] as string[]
-    keys.sort()
-    const st = this.store
-    for (let i = 0; i < keys.length; i++) fn(rowOfKey(keys[i]), st.get(keys[i]) as T)
-  }
-
   // set(rows) at a partition: each row given written, every other row of
   // the partition removed, one batch (V5-15 pick 3)
   setPart(part: string, rows: unknown): void {

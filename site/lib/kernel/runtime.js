@@ -738,11 +738,11 @@ export class Runtime {
           agenda.push(c)
         }
       }
-      // data 5, D3: a source of rows in two levels hands each of its
-      // partition nodes its partition's deltas (one check a commit when it
-      // has none)
+      // data 5, D3: a source of rows in two levels, plain or backed, hands
+      // each of its partition nodes its partition's deltas (one check a
+      // commit when it has none; null on a source of one level)
       const pn = s.partNodes
-      if (pn != null) this.toParts(s, pn, batch, seq) // (a backed source has no field)
+      if (pn != null) this.toParts(s, pn, batch, seq)
     }
     dirty.length = 0
 
