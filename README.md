@@ -306,8 +306,8 @@ import { $ } from 'data'
 const orders = $({ o1: { value: 42 } })
 const big = orders.filter(o => o.value > 10)
 big.connect((value, c) => {
-  for (const e of c.diff) {}  // { op, key, row?, prev?, path?, version }: one entry a changed row
-  c.order                     // the order deltas, or undefined when nothing moved
+  for (const e of c.diff) {}  // { op, key, partition, row?, prev?, path?, version }: one entry a changed row
+  c.order                     // the order deltas, each with its partition, or undefined when nothing moved
   c.origin                    // the commit's origin (null on the first call)
   c.recs()                    // the wire records, as wireSink gives them, made once for all sinks
   c.text()                    // JSON.stringify(c.recs()), made once too; refuses bytes
@@ -318,7 +318,9 @@ An entry's `version` is the version of its row after the commit, or
 undefined when it has none. A remove's is the version the remove named
 (undefined if it named none), not the one the row had; a row that left
 the view but stays in its source (a filter's remove) carries the version
-the source holds for it. The object form, `sink({ init, apply,
+the source holds for it. An entry's `partition` is its row's own key
+(on a source of rows in two levels, partition then row, not exported yet,
+it names the row's partition). The object form, `sink({ init, apply,
 wantsOrder, origin })`, works as before. `c.text()` loses what JSON loses
 (NaN and the infinities become null, a field holding undefined is left
 out, a Date becomes its ISO text, a Map or a Set becomes `{}`), and

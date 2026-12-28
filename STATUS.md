@@ -6844,6 +6844,316 @@ T4, views over every row:
 - Decided: a row a view's function threw on is named in the flush's
   error by its pair, `["p","r"]`.
 
+### fero's slice 4, part 2: sources in two levels, T1 to T4, as built
+
+This run built D3's T1 to T4. Nothing is exported: the maker is
+`grouped(value, { runtime?, name? })` in api/grouped.ts, which
+api/index.ts does not import, and `$()` and `backed()` refuse the option
+`rows` until T7. The calls decided before the code are in the section
+above; the ones made while building are below, each in its commit's
+body too.
+
+**What each step built.**
+
+- T1 (7dc22a9): perf/m8-two.ts, the readings on the base (in the
+  section above); e2978b6 adds the frame's recorded row
+  (perf/m8-two-way.ts, `recordedReading`).
+- T2 (f0ce577): the store and the source. kernel/pairkey.ts (the joined
+  key: each part's NUL escaped, the parts joined by two NULs, so no two
+  pairs share a key and joined keys compare as their pairs do);
+  kernel/store.ts keeps the partition index in its own add and remove of
+  a key; kernel/grouped.ts (`GroupedSource`, made by one walk;
+  `setPart` and `patch` one batch each; its key domain, `PairDomain`);
+  `numbered` and `inPart` on every node; every output of the family
+  goes out with the row's text key and its partition beside it, in pair
+  order; `partition` on every `c.diff` and `c.order` entry (at one level
+  the row's own key), `OrderEntry` in the shipped types; the lens's
+  second handler for the root of a family node over every row; the
+  forms not built at two levels refuse, saying so.
+- T3 (cdd747e): partition nodes. `PartNode`, made by a partition lens's
+  first operator or link from the store's index, kept by the source
+  apart from its children, dropped with its last child, effect and path
+  reader; `Runtime.toParts` hands each node its own partition's deltas,
+  so a commit settles only the nodes of the partitions it touched; every
+  walk meets it (a dispose or cut-off of the source, heights, births and
+  rebirth, the dedup cache). A bug found on the way: a link made at a
+  partition inside an open batch waits for the commit, and a view made
+  and disposed in the same batch dropped the node under it; a node now
+  counts the links that wait (`waiting`) and is kept while one does.
+- T4 (953a873): views over every row. Most came with T2's family (no
+  arrival order, the translator, pair order); T4 built the rest: a
+  group's bucket over every row nests its rows by partition and
+  compares two levels deep; `to()` gives the nested value in pair
+  order; `each()` on a view of one partition gives the partition after
+  the row; an intersect or an except is a view of one partition when its
+  first operand is, a union only when all its operands are.
+
+**Decided while building** (beyond the section above; none looser than
+the frame):
+
+- Decided: a scalar view's c entry has `partition: undefined`, as its key
+  is: the frame's "none", spelled the way the key is.
+- Decided: the kernel's own versionOf() on the source refuses too, so no
+  caller reads a version by a row key alone (data's reads go through
+  versionAt by the key inside).
+- Decided: the DOM's bindings refuse at the lens's read and at list(), the
+  two places a family node reaches render.
+- Decided: a bucket view (group) at a partition keys its entries by bucket,
+  so each entry's partition is its bucket key: a bucket is a level of its
+  own, as at one level.
+- Decided: a link at a partition of a disposed source is a link on a node
+  cut off as it is made: called once, from the rows the source held, with
+  no versions, and never again (a root link on a disposed source at one
+  level is still called, as before).
+- Decided: inside an open batch a partition node made for a link waits for
+  the commit, and one whose views all went before it is dropped there.
+- Decided: m8's lines 6 and 7 read 10^5 rows in 10,000 partitions of 10, a
+  link on every partition, each write a kept leaf lens's set(v) over every
+  row in turn (so every write meets a link), in one process, 9 runs, as m6
+  reads; m6's own geometry (10^5 one-row partitions, a link on every tenth)
+  is printed beside it, not judged.
+- Decided: an intersect's and an except's rows are in one partition when
+  their first operand's are (their rows are a part of its rows), so such a
+  view reads and links as a view of that partition; a union's only when
+  every operand's are.
+- Decided: limit() and reverse() over a view with an order of its own take
+  pair order, as they take arrival order at one level whatever their
+  parent's order.
+- Decided: a link's first call on an ordered view over every row lists its
+  rows in the view's order (as at one level); every later c.diff is in
+  pair order.
+- Decided: the frame's recorded row (an operator at a partition over the
+  same on a depth-1 source, a view's each() over flat's, bytes a watched
+  partition) is read in a process of its own after lines 6 and 7, 5 runs
+  (perf/m8-two-way.ts, recordedReading).
+
+**Tests, and the plants each is red on.** Each plant was put in the code,
+the tests run, and the plant taken out; the seeded test is red on every
+plant but one, named.
+
+- conformance/two.test.ts (9 tests; 40 seeds against M1, one source keyed
+  by the pair as JSON, and M2, a source a partition: every read at every
+  level and every commit's diff, after writes, inside batches and
+  effects, over keys that hold `/`, NUL, U+0001, `__proto__`, an emoji,
+  digits and the empty text). Plants: a join by `/` with no escape (2
+  tests red); a join by NUL with no escape (2); the index not kept on a
+  remove (2); set(rows) as two commits (2); a partition with no row read
+  as `{}` (3).
+- conformance/two-parts.test.ts (7 tests; 120 seeds of every operator
+  and link at a partition against the same over M2, made between
+  commits, in batches and effects, disposed, the source disposed; every
+  link's calls and every partition node counted). Plants: a node handed
+  another partition's delta (3 red); handed the whole batch (3); a node
+  not dropped (5); a commit that settles every node (2); a link whose c is
+  not cut to its partition (5); a source's dispose that leaves a view at a
+  partition live (2); a partition node that does not wait for a link made
+  in a batch (1: the batch-wait test only; the seeded run does not reach
+  it).
+- conformance/two-views.test.ts (6 tests, about 6 s; 100 seeds of 40
+  steps, every operator over every row, views over views, a partition's
+  views and set operators, links on them, made between commits, in
+  batches and effects, disposed, the source disposed, against M1,
+  outputs equal exactly and in order; XB-6's case, five partitions, one
+  an emoji, za('s', 10); the order a page after the cursor `[5, 'bob',
+  'o3']` stands on; a twin given the same rows in another order, 40
+  seeds, every output and every link's calls byte-equal; by hand, what
+  goes out and the set operators' refusals). Plants: a tie broken by the
+  row key alone (4 red); a tie broken by arrival (5); an entry going out
+  without its partition (2); keys() giving the joined key (2).
+
+The T2 and T3 plants were run again on T4's code: each still red.
+
+**The readings.** On this box (4 cores, 15 GB, Node 22.23), m8 at
+953a873, five gate runs of three runs each (one more gate run, which had
+another process running beside it, is left out); each number is the
+median of the five gate runs' medians, the lowest and the highest gate
+run in brackets. The recorded row was read at e2978b6.
+
+| rows / a partition | line 1, the fold, over flat with the index (≤ 1.10) | line 2, bytes a partition, less flat with the index (≤ 300 B) | line 4, a row write, over flat (≤ 1.2) | a row write, ns (recorded) |
+|---|---|---|---|---|
+| 10^3 / 1 | 1.003 (0.891 to 1.101) | 56.4 | 1.129 (0.914 to 1.139) | 430 (402 to 466) |
+| 10^3 / 100 | 1.001 (0.943 to 1.066) | −2,426 | 1.005 (0.928 to 1.070) | 418 (402 to 457) |
+| 10^5 / 1 | 1.032 (1.021 to 1.074) | −4.7 (−5.6 to −4.3) | 1.066 (0.985 to 1.121) | 1,485 (1,467 to 1,565) |
+| 10^5 / 100 | 1.034 (0.964 to 1.073) | −8,633 | 1.060 (0.980 to 1.095) | 1,269 (1,240 to 1,275) |
+| 10^5 / 10^4 | 0.985 (0.969 to 1.080) | −856,070 | 1.016 (0.989 to 1.242) | 1,202 (1,188 to 1,461) |
+| 10^6 / 1 | 1.003 (0.983 to 1.009) | 5.8 | 1.027 (0.981 to 1.067) | 2,348 (2,295 to 2,470) |
+| 10^6 / 100 | 1.037 (1.000 to 1.048) | −7,237 | 1.038 (0.995 to 1.056) | 2,408 (2,359 to 2,478) |
+| 10^6 / 10^4 | 1.008 (0.979 to 1.046) | −742,010 | 1.043 (0.990 to 1.057) | 2,135 (2,087 to 2,138) |
+
+Every median meets its bar on lines 1, 2 and 4. One run of the five had
+two cells over: the fold at 10^3 rows, one a partition, 1.101, and a row
+write at 10^5 rows, 10^4 a partition, 1.242. A negative
+line 2 is a source of two levels smaller than flat with the index.
+
+- Line 3, a 100-row partition's first state at 10^6 rows (≤ 0.74 ms):
+  `get()` 0.220 (0.200 to 0.227) ms, a link's first call 0.245 (0.218 to
+  0.258) ms. Passes in every run.
+- Line 5, a record's key in JSON over flat's `p/r` (≤ 8 B): +2 B in
+  every run.
+- Line 6, 10,000 partitions each with a link over none (≤ 1.3): 1.577
+  (1.461 to 1.795); a write with no link 1,886 ns (1,855 to 1,990), with
+  a link a partition 3,193 (2,776 to 3,244). Misses in every run. By
+  count, exact in every run: each link called once at its making and
+  once a write into its partition, never for another's.
+- Line 7, the partition nodes a commit settles: exact in every run (the
+  nodes settled over the single writes, 254,000 to 364,000 a run, equal
+  to the writes into a partition with a link; in 2,000 seeded batches a
+  case, the count of distinct partitions with a link each wrote).
+- Recorded, not judged: m6's own geometry (10^5 one-row partitions, a
+  link on every tenth) 1.159 (1.115 to 1.384) over none; a source of two
+  levels made of 10^6 rows 5,383 ms at one-row partitions (flat 2,000,
+  flat with the index 2,824), 2,149 at 100 a partition and 1,966 at 10^4
+  (flat 1,953 and 1,952); bytes a row over a source keyed by the row's
+  text alone 292.5 at 10^3 rows, one a partition, 240.0 and 243.2 at 10^5
+  and 10^6, and 27.0, −27.6, −21.6, −13.4 and −9.5 at 100 and 10^4 a
+  partition.
+- Recorded, not judged, the frame's last row (perf/m8-two-way.ts,
+  `recordedReading`; three processes of five runs each, the median of
+  their medians, the lowest and the highest run): a filter at a
+  partition with a link, over the same on a depth-1 source of the
+  partition's 100 rows (10^5 rows in 1,000 partitions), 1.55 (1.42 to
+  1.74), 1,178 ns a write against 737; making the view and its link
+  0.418 ms against 0.253; a view's `each()` over every row of 10^5 rows
+  in 1,000 partitions 24.7 ms a pass against flat's 4.58, 5.08 (3.92 to
+  6.43) times (each pass sorts the view's rows by pair, as `each()` of a
+  view with no arrival order does); bytes a watched partition (a link on
+  each of 10,000) 851 B (810 to 1,955).
+
+**Line 6, the speed work.** The line reads 10,000 partitions each with a
+link against none, by m6's method; before any cut it read 2.48 (1.91 to
+2.67), 1,723 ns a write with no link, 4,172 with a link a partition.
+
+- Cut 1, kept: a translator with one subscription, on a node that is not
+  numbered, no longer keeps each batch in its WeakMap (no early pass
+  reads it again): 1.684 (1.597 to 1.979), then 1.617 (1.493 to 1.839).
+- Cut 2, taken out: a partition's entries as class objects, not
+  closures: no gain by A/B (K = 10,000: 2,740 to 2,879 ns before, 2,782
+  to 3,068 after).
+- Cut 3, kept (simpler, no slower): a one-row batch of the family made
+  without the sort's wrapper, a partition node's partition read from
+  `inPart`: within the noise (2,740 against 2,758 ns).
+- Tried and taken out: a node's per-commit fields declared beside
+  `height`: within the noise.
+
+What is left is the partition node itself. A partition node with a bare
+effect, and no link work at all, costs about 900 ns a write when its
+partition's node is cold (10,000 partitions: 2,471 to 2,556 ns against
+1,573 to 1,629 with none, about 1.57 alone, over the bar); with 10
+partitions, where the nodes stay in cache, 915 to 1,095 ns raw, 1,071 to
+1,251 with links, 691 to 710 with none. At one level a root link costs
+about 330 ns a write and a path link at every row 2,234 against 1,002.
+The cost is a commit reaching a node that is not in cache, and it does
+not shrink by trimming the node's work. Line 6 misses its bar after
+this work, and the bar stays: meeting it needs a partition's links read
+without a node in the commit (a reader in the store, as D1's path index
+is), a design change, or a looser bar, both the owner's. m6's own
+geometry, where a write meets a link one time in ten, is printed beside
+it and is well under the bar.
+
+**m1 to m7, the base (bf876bc) against the tip (953a873).** Code every
+gate runs was touched (the kernel, the lens, the commit object, the
+translator), so all seven were read: three rounds taking turns, each gate
+in a fresh process; the tip's median over the base's for each judged
+number; a second set of three rounds for m1 and m7, whose numbers read
+over 1.10 in the first. Every gate passed in every round at the base and
+the tip with no ceiling moved, but m7, which is not in `npm run perf`
+and misses the same lines at both (3 and 4, 5 and 10 at 10^5 rows, 10 at
+10^3, 11 and 12 now and then).
+
+| gate | tip over base, first set | second set |
+|---|---|---|
+| m1 | chain over bare 1.189, bare 0.956, chain 1.043 | 1.130, bare 0.872, chain 1.045 |
+| m2 | brush 1.022, batch 1.061 | |
+| m3 | frame-16 1.035, with versions 0.895, at 10^6 keys 1.004 | |
+| m4 | B1 1.001 and 1.000, B2 0.991, B3 0.894 (marginal 0.980), B4 0.905, B5 0.984 | |
+| m5 | D1 0.976, D2 1.045, D3 1.010, D4 0.996 | |
+| m6 | K = 10,000 over K = 0, 1.099 (1.136 against 1.248) | |
+| m7 | every judged line 1.07 or less but four: line 6's and 8's `set(v)` at 10^5 1.129, line 7 at 10^3, 10^5 and 10^6 1.173, 1.283 and 2.744, line 10 at 10^3 1.267 | 0.950; 1.107, 2.421 and 1.622; 1.155 |
+
+m1's ratio reads over because the bare write got faster: judged by its
+own time, the chain is 1.043 and 1.045. m7's lines 7 and 10 are each a
+difference of two times, a write through two steps less the direct
+write, a link at the row less D1's reader, and each time moves by about
+10 % from round to round: the times themselves are within 1.10 in both
+sets (the two-step write 0.958 to 1.091, the direct write 0.886 to
+1.054, the link at the row 0.975 to 1.036, D1's reader 0.963 to 1.048).
+Read again alone, 10 to 12 processes each way taking turns: line 10 at
+10^3 rows 303 ns on the tip against 313; line 7 at 10^3 165 against 157
+(1.05), and at 10^5 305 against 272 (1.12), where the direct write is
+0.98 of the base's and the two-step write 1.02: over because the plain
+write got faster, so judged by its own time, 1.02. Line 1 reads 0.1 B a
+key on the tip against 0.0 (its bar 16 B). In the second set line 6's
+`set(v)` at 10^3 read 2.119 (0.705 in the first): a difference of 45 to
+108 ns between rounds, the kept lens's own `set(v)` 1.082 and 0.927.
+
+**Texts users read, added.** Each is a refusal or a fault message:
+
+- `$(value, { rows })` and `backed(b, { rows })`: "data: $(value, {
+  rows }) — a source of rows in two levels is not built yet; $(value)
+  makes a source of one level" (and the same for `backed`);
+- `grouped()`'s options: "takes opts as a plain object { runtime?,
+  name? }", "takes a Runtime", "takes the name as text"; its value: "a
+  source of rows in two levels takes a plain object { [partition]: {
+  [row]: row } } (got …)", "takes each partition as a plain object {
+  [row]: row } (partition "p" is …)";
+- the root's writes: "set() (remove(), raf()) on the root of a source
+  of rows in two levels — a write goes to a partition, d.at(p).set(rows),
+  or to a row, d.at(p, r).set(row)", the same for patch() naming
+  `d.at(p).patch([[r, row], …])`, "insert() on a source of rows in two
+  levels — a row's key is text, so none is made: set the row at its pair,
+  d.at(p, r).set(row)", "move() on a source of rows in two levels — it
+  has no order of its own (pair order is given out)", "patch() applies
+  to a partition — d.at(p).patch([[r, row], …])";
+- a partition's writes: "set(rows) at a partition takes its rows as a
+  plain object { [row]: row } (got …) — a row is set at d.at(p,
+  r).set(row)", "set(v) takes one value (got n arguments) —
+  d.at(p).set(rows), d.at(p, r).set(row)", "patch() at a partition takes
+  [row key, row] pairs — patch([[r1, row1], [r2, row2]]) (got …)", the
+  same naming TUPLE pairs, "patch() at a partition takes each row key as
+  text or a finite number (got …)";
+- the lens: "a root lens is not callable — call a verb on it (….get(),
+  .at(p), .at(p, r), .filter(fn))", "each(fn) takes a function (key,
+  row, partition) => … — it visits the rows, keys as text, each with its
+  partition", "name() at a view's partition (at a row or below it) — an
+  operator runs on a source's or a view's root lens, or on a source's
+  partition (…)";
+- views: "union() (intersect(), except()) over views of two families —
+  a source of rows in two levels keys its rows by pair, partition then
+  row, so a set operator takes views of that one source (its partitions'
+  views among them), never another source's or a view of one level";
+  "mirror.set() to a view of another family — …; point it at views of
+  the same source", "mirror.set() to a view of every row (of the
+  partition "p") — this mirror is over … of a source of rows in two
+  levels, whose keys its views keep; point it at views of the same rows";
+- not built yet, each "data: … over rows in two levels is not built
+  yet": ingest() and the lane (`ingest()`, `lane()`), `connect(records)`,
+  `connect(obj, prop)`, `sink(obj)`, `wireSink()`, `rowOf()`,
+  `versionOf()`, `bytesPerRow()`, a DOM binding, `list()`, a link at a
+  view's partition; and "c.recs() and c.text() over rows in two levels
+  are not built yet — a wire record names one key a row; read each
+  change from c.diff, which gives each row's partition beside its key";
+- a row's key in the kernel's write and remove errors and in a row
+  fault is its pair as JSON, `["p","r"]` (`data: filter threw on row
+  ["b","x"] — left out of that view until the row changes`).
+
+**For the owner.**
+
+- Line 6 misses its bar, 1.3, in every run (above), so m8 is not part
+  of `npm run perf`: it joins once every judged line passes in every one
+  of five runs or more. Meeting line 6 needs a design change or a looser
+  bar, both the owner's.
+- Found at the base, not fixed (not D3's): a versioned add outside a
+  batch gives its `c.diff` entry `version: undefined` (SourceNode's
+  `writeAdd` tells the runtime of the write before it stores the
+  version; inside a batch the entry has it). A test in two.test.ts makes
+  its versioned add inside a batch, with a note.
+- At one level each `c.diff` and `c.order` entry gains `partition` (the
+  row's own key): a consumer's test that compares whole entries sees the
+  new field. fero's suites were not run against this build.
+- Recorded: a view's `each()` over every row reads about five times
+  flat's (its rows sorted by pair on each pass, as a view with no arrival
+  order is); not judged.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
@@ -6982,7 +7292,8 @@ which fero copies or keeps out until its shape rule.
   is built in part by fero's slice 4, part 1: `sink(fn)` beside the object
   form; since the lens's switch (part 2's B6) the function form is
   `connect(fn)`, and `tap` and `tapHasParam` are gone. D3 (two-level
-  stores) is part 2's two-level sources.
+  stores) is part 2's two-level sources: T1 to T4 are built, not
+  exported yet (above, "T1 to T4, as built"); T5 to T9 come next.
 - fero's slice 4, part 2 (above, "part 1"): the lens, path
   subscriptions, two-level sources, views owned by their handle, and the
   schedule version's merge (`data-contract.2`). fero's pin moves after.
