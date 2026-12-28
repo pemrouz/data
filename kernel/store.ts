@@ -84,6 +84,12 @@ export class Store<T> {
   // until the index asks (tagsOn), and again after the slots are made anew
   // other than by compact().
   declare tags: unknown[] | null
+  // The key a source's write found live, and its slot (SourceNode.write):
+  // the path index reads the slot of the row its commit tells back from it
+  // (kernel/paths.ts partOf) with no lookup. Cleared by every remove and
+  // every move of the slots, so it never names a slot that is not the key's.
+  declare hot: RowKey | undefined
+  declare hotSlot: number
 
   constructor() {
     this.slots = []
@@ -99,6 +105,8 @@ export class Store<T> {
     this.gone = 0
     this.parts = null
     this.tags = null
+    this.hot = undefined
+    this.hotSlot = -1
   }
 
   // The tag column, made on first ask with a word for every slot.
@@ -258,6 +266,7 @@ export class Store<T> {
     this.obj = null
     this.okeys = null
     this.tags = null // the slots made anew
+    this.hot = undefined
   }
 
   get size(): number {
@@ -371,6 +380,7 @@ export class Store<T> {
     this.slots[s] = undefined // tombstone — survivors never shift
     if (this.tags !== null) this.tags[s] = undefined
     this.keySlot.delete(key)
+    this.hot = undefined
     if (this.parts !== null) this.partOut(key as string)
     this.roomLeft()
     this.holes++
@@ -395,6 +405,7 @@ export class Store<T> {
     }
     this.slots = slots
     this.slotKey = slotKey
+    this.hot = undefined
     if (tg !== null) tg.length = slots.length
     this.holes = 0
   }

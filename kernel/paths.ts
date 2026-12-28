@@ -571,7 +571,7 @@ export class PathIndex<T> {
   private partOf(d: RowDelta<T>, by: Map<string, PartSlot<T>>, pair: PairKeys): PartSlot<T> | undefined {
     const st = this.store
     if (st !== null && d.op !== 'remove') {
-      const at = st.slotOf(d.key)
+      const at = d.key === st.hot ? st.hotSlot : st.slotOf(d.key) // the row the source just wrote, found once
       if (at !== undefined) {
         const tags = st.tags ?? st.tagsOn()
         const t = tags[at]

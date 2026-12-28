@@ -1990,6 +1990,8 @@ export class SourceNode    extends DataNode    {
       }
       slot = s
       prev = st.rowAt(s)
+      st.hot = key
+      st.hotSlot = s
     }
     const before = leafAt(prev, path)
     if (Object.is(before, value)) {
