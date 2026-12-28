@@ -476,6 +476,14 @@ export abstract class DataNode<Out> {
   // all in one (a partition node and the views over it); null otherwise. A
   // row key coming in to such a node is joined with it (textkeys.ts keyIn).
   inPart: string | null = null
+  // data 5, D3: the family of a node whose rows come from a source of rows
+  // in two levels: that source's key domain. A source of two levels holds
+  // its own, every operator its first parent's, so a view whose keys are
+  // its own (group, lengthBuckets, distinct: its domain is null) still
+  // holds it. null on a node of one level. A mirror's move and a set
+  // operator's operands check it before anything that reads domain. Set
+  // once, when made.
+  family: RowDomain | null = null
   // data 5: every view this node reads from (its parents, theirs, and so
   // on) that has no arrival order, each once, reached through such views
   // only. A read of a node with no arrival order checks that neither it nor
@@ -560,6 +568,7 @@ export abstract class DataNode<Out> {
       this.noArrival = parents[0].noArrival
       this.numbered = parents[0].numbered
       this.inPart = parents[0].inPart
+      this.family = parents[0].family
     }
     if (making !== null) making.push(this) // linked next: see makeAll
     let h = 0
@@ -2386,6 +2395,7 @@ export class PartNode<T> extends DataNode<T> {
     this.noArrival = src.noArrival
     this.numbered = src.numbered
     this.inPart = part
+    this.family = src.family
     this.ups = upsOf(this.parents)
     if (this.numbered && !src.held) {
       // a backed source's: filed first, so the source listens before the

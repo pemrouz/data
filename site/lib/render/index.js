@@ -898,7 +898,9 @@ class ListBinding {
     const fam = this.view.domain?.pair !== undefined
     this.pairs = fam && this.view.inPart === null
     this.part = fam ? (this.view.inPart ?? undefined) : undefined
-    if (fam && this.view.currentOrder() === null)
+    // (a bucket view or a distinct of the family keys its rows as its own,
+    // yet has no arrival order either: DataNode.family)
+    if (this.view.family !== null && this.view.currentOrder() === null)
       throw new Error(
         'data: list() over an unordered view of rows in two levels — it has no order of its own to show its rows in; order the view (az or za, after any filter)',
       )
@@ -1324,27 +1326,44 @@ export class MirrorNode    extends DataNode    {
     // (ups) hold the backed source its rows come from.
     nextNode.assertUsable()
     for (const u of nextNode.ups) u.assertUsable()
-    // data 5: a mirror keeps its target's keys, so it stays in one key
-    // domain (BACKING.md section 5): a backed source's row numbers are its
-    // own, and the views below the mirror keep them.
-    // data 5, D3: a mirror over a partition's rows keeps their partition (a
-    // row key coming in is joined with it), so it moves only within it
-    if (nextNode.domain === this.domain && nextNode.inPart !== this.inPart)
-      throw new Error(
-        `data: mirror.set() to a view of ${nextNode.inPart === null ? 'every row' : `the partition ${JSON.stringify(nextNode.inPart)}`} — this mirror is over ${this.inPart === null ? 'every row' : `the partition ${JSON.stringify(this.inPart)}`} of a source of rows in two levels, whose keys its views keep; point it at views of the same rows`,
-      )
-    if (nextNode.domain !== this.domain && (nextNode.domain?.pair !== undefined || this.domain?.pair !== undefined))
+    // data 5: a mirror keeps its target's keys, so it stays where its keys
+    // are keyed one way, and each refusal names its own reason, checked in
+    // this order (STATUS.md, "sources in two levels, the review's fixes"):
+    // - data 5, D3: its family (a source of rows in two levels, whose views
+    //   key their rows by pair, its bucket views and distincts among them:
+    //   DataNode.family), or none for both;
+    // - inside one family, its kind: a view of rows (keyed by pair) or a
+    //   view of keys of its own (domain null);
+    // - inside one family and kind, its partition: a mirror over a
+    //   partition's rows keeps it (a row key coming in is joined with it);
+    // - between two nodes of one level, the key domain (BACKING.md section
+    //   5: a backed source's row numbers are its own, and the views below
+    //   the mirror keep them) and the arrival order.
+    // So a plain family never reaches a backed source's words, and a view
+    // of one level is never named one of rows in two levels.
+    if (nextNode.family !== this.family)
       throw new Error(
         'data: mirror.set() to a view of another family — a source of rows in two levels keys its rows by pair, partition then row, and the views below a mirror keep the keys of the views it points at; point it at views of the same source',
       )
-    if (nextNode.domain !== this.domain)
-      throw new Error(
-        'data: mirror.set() to a view of another key domain — a mirror keeps the keys of the views it points at, and a backed source keys its rows by its own row numbers; point it at views of one source kind',
-      )
-    if (nextNode.noArrival !== this.noArrival)
-      throw new Error(
-        'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
-      )
+    if (this.family !== null) {
+      if (nextNode.domain !== this.domain)
+        throw new Error(
+          'data: mirror.set() between a view of rows and a view of keys of its own (group, lengthBuckets, distinct) of one source of rows in two levels — a view of rows keys them by pair, partition then row, a bucket view by its buckets, and the views below a mirror keep the keys of the views it points at; point it at views of one kind',
+        )
+      if (nextNode.inPart !== this.inPart)
+        throw new Error(
+          `data: mirror.set() to a view of ${nextNode.inPart === null ? 'every row' : `the partition ${JSON.stringify(nextNode.inPart)}`} — this mirror is over ${this.inPart === null ? 'every row' : `the partition ${JSON.stringify(this.inPart)}`} of a source of rows in two levels, whose keys its views keep; point it at views of the same rows`,
+        )
+    } else {
+      if (nextNode.domain !== this.domain)
+        throw new Error(
+          'data: mirror.set() to a view of another key domain — a mirror keeps the keys of the views it points at, and a backed source keys its rows by its own row numbers; point it at views of one source kind',
+        )
+      if (nextNode.noArrival !== this.noArrival)
+        throw new Error(
+          'data: mirror.set() between a view with an arrival order and one whose rows came from a backed source (which has none) — the views below the mirror chose their order when made; point it at views of one source kind',
+        )
+    }
     // A DOM list over this mirror (or over a view whose order is the
     // mirror's: a mirror of it, and so on) would show its rows in the
     // order they came once the mirror points at an unordered view with no
@@ -1352,7 +1371,9 @@ export class MirrorNode    extends DataNode    {
     // (BACKING.md section 5 item 6).
     if (this.noArrival && nextNode.currentOrder() === null && listedUnder(this))
       throw new Error(
-        "data: mirror.set() to an unordered view whose rows came from a backed source, under a DOM list — the list would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
+        this.family !== null
+          ? 'data: mirror.set() to an unordered view of rows in two levels, under a DOM list — it has no order of its own to show its rows in; order the view (az or za, after any filter)'
+          : "data: mirror.set() to an unordered view whose rows came from a backed source, under a DOM list — the list would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
       )
     // Cycle check: walking the new parent's ancestry must never reach this
     // mirror (a mirror pointed at a view derived from itself would loop).

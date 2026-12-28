@@ -391,6 +391,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
       this.pair = new BackedPairs(this)
       this.texts = new Map()
       this.pairCalls = backing as unknown as PairCalls
+      this.family = this // data 5, D3: its views' family, theirs of their own keys too
     }
     this.domain = this // its keys, and its views' keys, are this backing's row numbers
     this.noArrival = true // its pass order is its row numbers' order: never given out

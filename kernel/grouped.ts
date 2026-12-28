@@ -102,6 +102,7 @@ export class GroupedSource<T> extends SourceNode<T> {
     const dom = new PairDomain(this)
     this.pairs = dom
     this.domain = dom
+    this.family = dom
     this.noArrival = true
   }
 
