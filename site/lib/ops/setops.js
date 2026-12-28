@@ -95,6 +95,14 @@ function familyRefusal(variant        )        {
   )
 }
 
+// data 5, D3: inside one family, a view of rows (keyed by pair) and a view
+// of keys of its own (a bucket view, a distinct: its domain is null)
+function kindRefusal(variant        )        {
+  return new Error(
+    `data: ${variant}() over a view of rows and a view of keys of its own (group, lengthBuckets, distinct) of one source of rows in two levels — a view of rows keys them by pair, partition then row, a bucket view by its buckets, and a set operator joins its operands by key; take views of one kind`,
+  )
+}
+
 function pathEq(a      , b      )          {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
@@ -130,14 +138,22 @@ function validatedOperands   (
   // keys are its own: their keys cannot be compared. Refused before attach,
   // after a broken source's own refusal (which names its fault); operands
   // on two runtimes are left to DataNode's refusal, which names that.
+  // data 5, D3: the family first (a source of rows in two levels, its
+  // bucket views and distincts among them: DataNode.family), then inside
+  // one the kind of keys, then between two of one level the key domain, so
+  // each refusal names its own reason and a plain family never reaches a
+  // backed source's words.
   for (const o of unique) o.assertUsable()
-  for (let i = 1; i < unique.length; i++)
-    if (unique[i].runtime === primary.runtime && unique[i].domain !== primary.domain) {
-      if (unique[i].domain?.pair !== undefined || primary.domain?.pair !== undefined) throw familyRefusal(variant)
-      throw new Error(
-        `data: ${variant}() over views of two key domains (${domainName(primary)} and ${domainName(unique[i])}) — a backed source keys its rows by its backing's row numbers, which no other source shares; set operations across two backings, or a backing and a plain source, are not supported`,
-      )
-    }
+  for (let i = 1; i < unique.length; i++) {
+    const o = unique[i]
+    if (o.runtime !== primary.runtime) continue
+    if (o.family !== primary.family) throw familyRefusal(variant)
+    if (o.domain === primary.domain) continue
+    if (primary.family !== null) throw kindRefusal(variant)
+    throw new Error(
+      `data: ${variant}() over views of two key domains (${domainName(primary)} and ${domainName(o)}) — a backed source keys its rows by its backing's row numbers, which no other source shares; set operations across two backings, or a backing and a plain source, are not supported`,
+    )
+  }
   return unique
 }
 

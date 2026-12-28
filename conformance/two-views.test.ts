@@ -825,3 +825,45 @@ test('two levels, T4: set operators take one family; a row a function threw on i
   )
   assert.deepEqual(f.get(), { a: { x: { n: 1 } } })
 })
+
+// (STATUS.md, "sources in two levels, the review's fixes, decided before the
+// code": the family's mark) A group's, a lengthBuckets' or a distinct's keys
+// are their own, yet its rows are its family's: an operand of another
+// family beside it is refused in the family's words, and inside one family
+// a view of rows beside one of keys of its own in words of their own.
+test("two levels, the review's fixes: a set operator's operands are checked by family, then by kind of keys", () => {
+  const rt = new Runtime()
+  const d: any = $({ a: { x: { n: 1 } }, b: { y: { n: 2 } } }, { rows: 'grouped', runtime: rt })
+  const other: any = $({ c: { z: { n: 3 } } }, { rows: 'grouped', runtime: rt })
+  const flat: any = $({ x: { n: 1 } }, { runtime: rt })
+  const family = (op: string) =>
+    `data: ${op}() over views of two families — a source of rows in two levels keys its rows by pair, partition then row, so a set operator takes views of that one source (its partitions' views among them), never another source's or a view of one level`
+  const kind = (op: string) =>
+    `data: ${op}() over a view of rows and a view of keys of its own (group, lengthBuckets, distinct) of one source of rows in two levels — a view of rows keys them by pair, partition then row, a bucket view by its buckets, and a set operator joins its operands by key; take views of one kind`
+  const g = (r: any) => 'g' + r.n
+  const said = (f: () => unknown): string => {
+    try {
+      f()
+    } catch (e) {
+      return (e as Error).message
+    }
+    return 'made'
+  }
+  for (const op of ['union', 'intersect', 'except']) {
+    const cases: [string, () => unknown, string][] = [
+      ['a partition group with a group of one level', () => d.at('a').group(g)[op](flat.group(g)), family(op)],
+      ['a group of one level with a partition group', () => flat.group(g)[op](d.at('a').group(g)), family(op)],
+      ['a group over every row with a group of one level', () => d.group(g)[op](flat.group(g)), family(op)],
+      ['a distinct over every row with a distinct of one level', () => d.distinct((r: any) => r.n)[op](flat.distinct((r: any) => r.n)), family(op)],
+      ['a group with a group of another source of two levels', () => d.group(g)[op](other.group(g)), family(op)],
+      ['a group over every row with a filter over every row', () => d.group(g)[op](d.filter(() => true)), kind(op)],
+      ['a filter of a partition with a group of it', () => d.at('a').filter(() => true)[op](d.at('a').group(g)), kind(op)],
+      ['a distinct with a filter over every row', () => d.distinct((r: any) => r.n)[op](d.filter(() => true)), kind(op)],
+    ]
+    assert.deepEqual(cases.map(([name, f]) => [name, said(f)]), cases.map(([name, , want]) => [name, want]))
+  }
+  // two bucket views of one family are of one kind: keyed by their buckets
+  assert.deepEqual(d.at('a').group(g).union(d.at('b').group(g)).get(), { g1: { x: { n: 1 } }, g2: { y: { n: 2 } } })
+  // and at one level a group and a filter are both keyed by text, as before
+  assert.deepEqual(flat.group(g).union(flat.filter(() => true)).get(), { g1: { x: { n: 1 } }, x: { n: 1 } })
+})
