@@ -4,18 +4,18 @@
 // among them, over its rows; a partition's lens refused, since its rows
 // share one store).
 //
-// The bytes step's own heap method (conformance/bytes-heap.ts): gc() with no
-// node flag, heapUsed + arrayBuffers with the source and with it dropped,
-// the difference over the rows the measured bytes a row, and its line,
-// fixed before any run: the report within 25 % of it, in every case. Each
-// source is made on a Runtime of its own, written through lane() with a
-// version a record as fero's client writes one (records keyed [p, r]), its
-// rows decoded from their value bytes (conformance/bytes-kit.ts), unless the
-// case says $(). The partitions are of every size, from one row each to
-// all the rows in one, skewed, with names of every kind the index keeps
-// apart (short ones its own texts, long ones slices of a joined key, wide
-// ones, and the empty one), and rows removed alone and whole partitions at
-// once.
+// The bytes step's own heap method (conformance/bytes-heap.ts): each case in
+// a Node process of its own, heapUsed + arrayBuffers read settled with the
+// source and with it dropped, the difference over the rows the measured
+// bytes a row, and its line, fixed before any run: the report within 25 %
+// of it, in every case. Each source is made on a Runtime of its own,
+// written through lane() with a version a record as fero's client writes
+// one (records keyed [p, r]), its rows decoded from their value bytes
+// (conformance/bytes-kit.ts), unless the case says $(). The partitions are
+// of every size, from one row each to all the rows in one, skewed, with
+// names of every kind the index keeps apart (short ones its own texts, long
+// ones slices of a joined key, wide ones, and the empty one), and rows
+// removed alone and whole partitions at once.
 //
 // Each of three plants (a scratch copy of kernel/bytes.ts, put back after;
 // STATUS has the readings) turns this red: the index left out (every case
@@ -25,13 +25,14 @@
 // count by hand); and the index worked out from the partitions the draws
 // meet, each counted once, times the partitions (the skewed case, 9.67).
 
-import { test } from 'node:test'
 import assert from 'node:assert'
 import { $, lane, HOT, bytesPerRow, backed, node, Runtime } from '../api/index.ts'
 import { Rand } from './value-kit.ts'
 import { RefBacking } from './backing-ref.ts'
 import { type Shape, made, small, mixed, nested, key } from './bytes-kit.ts'
-import { measure, judge } from './bytes-heap.ts'
+import { cases, judge } from './bytes-heap.ts'
+
+const { test, measure } = await cases(import.meta.url)
 
 type Rec = { type: number; key: string[]; value?: unknown }
 

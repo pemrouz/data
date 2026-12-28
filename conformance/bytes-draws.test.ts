@@ -10,12 +10,13 @@
 // 0.654 to 1.483 over twelve seeds of the mixed rows. A removed draw is
 // skipped now, and the mean is over the live draws.
 
-import { test } from 'node:test'
 import assert from 'node:assert'
 import { lane, HOT, node } from '../api/index.ts'
 import { WHOLE, DRAWS, SEED } from '../kernel/bytes.ts'
 import { key, laneSource, mixed, small } from './bytes-kit.ts'
-import { measure, judge } from './bytes-heap.ts'
+import { cases, judge } from './bytes-heap.ts'
+
+const { test, measure } = await cases(import.meta.url)
 
 test('bytesPerRow: the oldest 49,000 of 100,000 mixed rows removed, twelve seeds, each within 25 % of the measured heap', async (t) => {
   const j = judge(t)

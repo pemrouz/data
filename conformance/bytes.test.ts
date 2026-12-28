@@ -2,9 +2,10 @@
 // measures (data 5, fero's data-store.9; STATUS.md, "fero's slice 4, part 2:
 // a store's bytes a row, decided before the code", item 6).
 //
-// The measured heap (conformance/bytes-heap.ts): gc() with no node flag,
-// heapUsed + arrayBuffers with the source and with it dropped, the
-// difference over the rows the measured bytes a row. Each source is made on
+// The measured heap (conformance/bytes-heap.ts): each case in a Node
+// process of its own, heapUsed + arrayBuffers read settled with the source
+// and with it dropped, the difference over the rows the measured bytes a
+// row. Each source is made on
 // a Runtime of its own, through lane() with a version a record, as fero's
 // client writes it, its rows values decoded by decodeValue from
 // encodeValue's bytes (SHAPES section 4's form, as a client receives them),
@@ -23,13 +24,14 @@
 // count (0.59 on the case removed down to a quarter of the Map, added after
 // the frame's stages left that plant at 0.77, inside the line).
 
-import { test } from 'node:test'
 import assert from 'node:assert'
 import { $, lane, HOT, bytesPerRow, backed, node, rowOf, Runtime } from '../api/index.ts'
 import { Rand } from './value-kit.ts'
 import { RefBacking } from './backing-ref.ts'
 import { type Shape, SHAPES, key, made, laneSource, small, mixed } from './bytes-kit.ts'
-import { type Judge, settle, heap, measure, judge } from './bytes-heap.ts'
+import { type Judge, cases, judge } from './bytes-heap.ts'
+
+const { test, measure, stages } = await cases(import.meta.url)
 
 // ── the shapes, at 10^4 and 10^5 rows ────────────────────────────────────────
 
@@ -172,59 +174,57 @@ test('bytesPerRow: after a field of every row is written, half the rows removed,
 
 // ── a source that grows and shrinks ──────────────────────────────────────────
 
-// One run in a function of its own, so nothing of a run before it (its list
-// of live rows above all) is alive in the heap read as its base.
+// One run in a process of its own, its base read after its list of live
+// rows is made, so that list is not counted among the rows.
 async function growAndShrink(j: Judge, name: string, shape: Shape, seed: number): Promise<void> {
-  const r = new Rand(seed)
-  const live = new Int32Array(200_000) // the live rows' numbers, made before the base
-  let count = 0
-  let next = 0
-  await settle()
-  const base = heap()
-  let d: any = $({} as Record<string, unknown>, { runtime: new Runtime() })
-  let l: any = lane(d)
-  const add = (n: number): void => {
-    for (let s = 0; s < n; s += 1000) {
-      const recs: { type: number; key: string[]; value: unknown }[] = []
-      const vers: number[] = []
-      for (let i = s; i < Math.min(n, s + 1000); i++) {
-        recs.push({ type: HOT.insert, key: [key(next)], value: made(shape(r, next, 100_000)) })
-        vers.push(next + 1)
-        live[count++] = next++
+  const readings = await stages(async (at) => {
+    const r = new Rand(seed)
+    const live = new Int32Array(200_000) // the live rows' numbers, made before the base
+    let count = 0
+    let next = 0
+    await at.base()
+    let d: any = $({} as Record<string, unknown>, { runtime: new Runtime() })
+    let l: any = lane(d)
+    const add = (n: number): void => {
+      for (let s = 0; s < n; s += 1000) {
+        const recs: { type: number; key: string[]; value: unknown }[] = []
+        const vers: number[] = []
+        for (let i = s; i < Math.min(n, s + 1000); i++) {
+          recs.push({ type: HOT.insert, key: [key(next)], value: made(shape(r, next, 100_000)) })
+          vers.push(next + 1)
+          live[count++] = next++
+        }
+        l(recs, vers)
       }
-      l(recs, vers)
     }
-  }
-  const drop = (n: number): void => {
-    for (let s = 0; s < n; s += 1000) {
-      const recs: { type: number; key: string[] }[] = []
-      for (let i = s; i < Math.min(n, s + 1000); i++) {
-        const j = r.int(count)
-        recs.push({ type: HOT.remove, key: [key(live[j])] })
-        live[j] = live[--count]
+    const drop = (n: number): void => {
+      for (let s = 0; s < n; s += 1000) {
+        const recs: { type: number; key: string[] }[] = []
+        for (let i = s; i < Math.min(n, s + 1000); i++) {
+          const j = r.int(count)
+          recs.push({ type: HOT.remove, key: [key(live[j])] })
+          live[j] = live[--count]
+        }
+        l(recs)
       }
-      l(recs)
     }
-  }
-  const stage = async (what: string): Promise<void> => {
-    const report = bytesPerRow(d) as number
-    await settle()
-    j.within(`${name}: ${what} (${count} rows)`, { report, measured: (heap() - base) / count })
-  }
-  add(100_000)
-  await stage('100,000 rows in')
-  drop(50_000)
-  await stage('a seeded half removed')
-  add(50_000)
-  await stage('50,000 new keys')
-  for (let i = 0; i < 10; i++) {
-    drop(10_000)
-    add(10_000)
-  }
-  await stage('ten rounds of 10,000 removed and 10,000 new')
-  drop(90_000)
-  await stage('90 % removed')
-  d = l = null
+    const stage = (what: string): Promise<void> => at.stage(`${what} (${count} rows)`, bytesPerRow(d) as number, count)
+    add(100_000)
+    await stage('100,000 rows in')
+    drop(50_000)
+    await stage('a seeded half removed')
+    add(50_000)
+    await stage('50,000 new keys')
+    for (let i = 0; i < 10; i++) {
+      drop(10_000)
+      add(10_000)
+    }
+    await stage('ten rounds of 10,000 removed and 10,000 new')
+    drop(90_000)
+    await stage('90 % removed')
+    d = l = null
+  })
+  for (const x of readings) j.within(`${name}: ${x.what}`, x)
 }
 
 test('bytesPerRow: a source that grows and shrinks stays within 25 % at each stage', async (t) => {
@@ -363,6 +363,9 @@ test('bytesPerRow: rows of a sparse array of length 10^7 + 1 take one call under
     }
     return $(o, { runtime: new Runtime() })
   }
+  const x = await measure(make)
+  t.diagnostic(`report ${x.report} B, measured ${x.measured.toFixed(1)} B a row`)
+  assert.ok(x.report >= x.measured, `bytesPerRow gave ${x.report} B a row, the heap holds ${x.measured.toFixed(1)}`)
   const d = make()
   for (let r = 0; r < 3; r++) {
     const t0 = performance.now()
@@ -371,9 +374,6 @@ test('bytesPerRow: rows of a sparse array of length 10^7 + 1 take one call under
     t.diagnostic(`call ${r + 1}: ${b} B a row, ${ms.toFixed(1)} ms`)
     assert.ok(ms < 250, `call ${r + 1} took ${ms.toFixed(1)} ms, the line is 250`)
   }
-  const x = await measure(make)
-  t.diagnostic(`report ${x.report} B, measured ${x.measured.toFixed(1)} B a row`)
-  assert.ok(x.report >= x.measured, `bytesPerRow gave ${x.report} B a row, the heap holds ${x.measured.toFixed(1)}`)
 })
 
 // ── no rows, and what is refused ─────────────────────────────────────────────
