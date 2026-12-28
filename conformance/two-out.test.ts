@@ -564,3 +564,31 @@ function findTag(n: any, tag: string): any[] {
   for (const c of n.children ?? []) out.push(...findTag(c, tag))
   return out
 }
+
+test("two levels, the review's fixes: a kept lens at or below a row writes its row and path each time, its keys escaped", () => {
+  const rt = new Runtime()
+  const p = 'a\u0000b'
+  const r = '\u0000'
+  const d: any = $({ [p]: { [r]: { n: 1, deep: { x: 1 } } }, a: { ['\u0000b\u0000']: { n: 9 } } }, { rows: 'grouped', runtime: rt })
+  const leaf = d.at(p, r, 'n')
+  const deep = d.at(p, r, 'deep', 'x')
+  const whole = d.at(p, r)
+  const seen: unknown[] = []
+  d.connect((_v: unknown, c: any) => seen.push(c.diff.map((e: any) => [e.op, e.partition, e.key, e.path])))
+  for (let i = 2; i < 5; i++) {
+    leaf.set(i)
+    deep.set(i * 10)
+  }
+  assert.deepEqual(d.get(), { [p]: { [r]: { n: 4, deep: { x: 40 } } }, a: { ['\u0000b\u0000']: { n: 9 } } }, 'the other pair, whose joined key would be the same unescaped, is untouched')
+  whole.set({ n: 0 })
+  assert.deepEqual(d.at(p, r).get(), { n: 0 })
+  deep.set(1)
+  assert.deepEqual(d.at(p, r).get(), { n: 0, deep: { x: 1 } }, 'the path below made again, as at a first write (clause 10)')
+  assert.throws(() => leaf.set(1, 2), /set\(v\) takes one value \(got 2 arguments\)/)
+  whole.remove()
+  assert.throws(() => leaf.set(5), /is not live/)
+  assert.deepEqual(seen.slice(1, 3), [[['update', p, r, ['n']]], [['update', p, r, ['deep', 'x']]]])
+  // a view's kept lens is refused each time, in the same words
+  const v = d.filter(() => true).at('a', '\u0000b\u0000', 'n')
+  for (let i = 0; i < 2; i++) assert.throws(() => v.set(1), /operator views are read-only/)
+})

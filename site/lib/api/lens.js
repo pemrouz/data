@@ -104,6 +104,11 @@ const DIGITS = /^\d+$/
 const UP = Symbol('data.lens.up')
 const KEY = Symbol('data.lens.key')
 const SUB = Symbol('data.lens.sub')
+// data 5, D3: a lens at or below a row of a source of rows in two levels
+// keeps the row's joined key and the path below the row once its first
+// write made them, so each later write through it makes neither again
+const PKEY = Symbol('data.lens.pkey')
+const PSUB = Symbol('data.lens.psub')
 const TARGET = Symbol('data.lens.target') // a lens's target, for inspectLens
 // A root lens's node, null at a path: rowOf's and versionOf's one read
 // (api/index.ts), which a path lens must not pass
@@ -114,6 +119,8 @@ export const ROOT_NODE = Symbol('data.lens.rootNode')
                      
                            
               
+                 
+               
                     
  
 
@@ -2216,6 +2223,17 @@ class PartLink extends PartReader      {
 }
 
 function verb2(on        , name        , args           , self         )          {
+  // a kept lens's write after its first: by the key and the path it kept
+  if (name === 'set') {
+    const sub = on[PSUB]
+    if (sub !== undefined) {
+      const src = writable2(rootOf(on).node, name)
+      if (args.length !== 1)
+        throw new Error(`data: set(v) takes one value (got ${args.length} arguments) — d.at(p).set(rows), d.at(p, r).set(row)`)
+      src.write(on[PKEY]          , sub, args[0])
+      return undefined
+    }
+  }
   const n = rootOf(on).node
   const steps = pathOf(on)
   const L = steps.length
@@ -2236,7 +2254,13 @@ function verb2(on        , name        , args           , self         )        
       if (args.length !== 1)
         throw new Error(`data: set(v) takes one value (got ${args.length} arguments) — d.at(p).set(rows), d.at(p, r).set(row)`)
       if (L === 1) src.setPart(p, args[0])
-      else src.write(joinPair(p, String(steps[1])), below(steps), args[0])
+      else {
+        const key = joinPair(p, String(steps[1]))
+        const sub = below(steps)
+        on[PKEY] = key
+        on[PSUB] = sub
+        src.write(key, sub, args[0])
+      }
       return undefined
     }
     case 'remove': {
