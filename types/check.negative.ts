@@ -277,6 +277,10 @@ chat.set({})
 chat.insert({ text: '', at: 0 })
 // @ts-expect-error — rowOf with one key at a root of two levels
 rowOf(chat, 'general')
+// @ts-expect-error — rowOf at a view's partition takes one key
+rowOf(chat.az('at').at('general'), 'general', 'm1')
+// @ts-expect-error — a view's partition is no set operand (it has no node of its own)
+chat.filter(() => true).union(chat.az('at').at('general'))
 // @ts-expect-error — bytesPerRow counts a whole store: a partition's rows share their source's
 bytesPerRow(chat.at('general'))
 // @ts-expect-error — nor a view over every row

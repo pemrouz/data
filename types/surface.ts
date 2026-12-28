@@ -526,8 +526,12 @@ export type Plain<T, O extends boolean, F extends Fam> = F extends 'pair'
     : Grouped<RowOf<T>>
   : SnapshotOf<Rows<T, O>>
 // A set operator's operand: a view of the same rows; over rows in two
-// levels any view of the same source (a partition's, or one over every row).
-export type SetOperand<T, F extends Fam> = F extends 1 ? KeyedView<RowOf<T>> : KeyedView<RowOf<T>> | View<Grouped<RowOf<T>>>
+// levels any view of the same source (a partition's, or one over every row)
+// or a source's partition (d.at(p), its partition's node); a view's
+// partition (v.at(p)) is none.
+export type SetOperand<T, F extends Fam> = F extends 1
+  ? KeyedView<RowOf<T>>
+  : KeyedView<RowOf<T>> | View<Grouped<RowOf<T>>> | Partition<RowOf<T>> | ReadonlyPartition<RowOf<T>>
 // A group's bucket: its rows by key, over every row of two levels by
 // partition then key.
 export type Bucket<T, F extends Fam> = F extends 'pair' ? Grouped<RowOf<T>> : Record<string, RowOf<T>>
@@ -794,7 +798,8 @@ export function typedRowOf<T extends object, K extends KeyOf<T>>(target: Data<T>
 export function typedRowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export function typedRowOf<T>(target: OrderedData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export function typedRowOf<T>(target: SurfaceDataNode<T>, key: RowKey): T | undefined
-// Over rows in two levels: two keys at a root, one at a partition.
+// Over rows in two levels: two keys at a root, one at a partition (a
+// source's or a view's).
 export function typedRowOf<R>(target: GroupedData<R>, partition: string | number, key: string | number): R | undefined
 export function typedRowOf<R>(target: ReadonlyGroupedData<R, false, 'backed'>, partition: string | number, key: string | number): R | undefined
 export function typedRowOf<R>(target: ReadonlyGroupedData<R>, partition: string | number, key: string | number): R | undefined
@@ -803,6 +808,7 @@ export function typedRowOf<R>(target: Partition<R>, key: string | number): R | u
 export function typedRowOf<R>(target: ReadonlyPartition<R>, key: string | number): R | undefined
 export function typedRowOf<R>(target: InPartition<R>, key: string | number): R | undefined
 export function typedRowOf<R>(target: InPartition<R, true>, key: string | number): R | undefined
+export function typedRowOf<R>(target: ViewPartition<R>, key: string | number): R | undefined
 export function typedRowOf(target: object, key: RowKey, row?: string | number): unknown {
   return row === undefined ? runtimeRowOf(target, key) : runtimeRowOf(target, key, row)
 }

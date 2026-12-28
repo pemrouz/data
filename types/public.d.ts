@@ -599,8 +599,12 @@ export type Plain<T, O extends boolean, F extends Fam> = F extends 'pair'
     : Grouped<RowOf<T>>
   : SnapshotOf<Rows<T, O>>
 // A set operator's operand: a view of the same rows; over rows in two
-// levels any view of the same source (a partition's, or one over every row).
-export type SetOperand<T, F extends Fam> = F extends 1 ? KeyedView<RowOf<T>> : KeyedView<RowOf<T>> | View<Grouped<RowOf<T>>>
+// levels any view of the same source (a partition's, or one over every row)
+// or a source's partition (d.at(p), its partition's node); a view's
+// partition (v.at(p)) is none.
+export type SetOperand<T, F extends Fam> = F extends 1
+  ? KeyedView<RowOf<T>>
+  : KeyedView<RowOf<T>> | View<Grouped<RowOf<T>>> | Partition<RowOf<T>> | ReadonlyPartition<RowOf<T>>
 // A group's bucket: its rows by key, over every row of two levels by
 // partition then key.
 export type Bucket<T, F extends Fam> = F extends 'pair' ? Grouped<RowOf<T>> : Record<string, RowOf<T>>
@@ -1577,10 +1581,17 @@ export declare function lane(target: object, opts?: IngestOpts): HotLane
 // refused at run time, naming what to pass: versionOf(d, 'a').
 // Over rows in two levels: versionOf(d, p, r) on the source's root lens
 // and versionOf(d.at(p), r) at its partition; a partition has no version,
-// so one key at the root is refused at run time, naming the row's forms.
+// so one key at the root is refused (at run time too, naming the row's
+// forms), and so is any lens of a view of two levels (its root, its
+// partition, a view inside one partition): a view keeps no version.
 export declare function versionOf<R>(target: GroupedData<R>, partition: string | number, key: string | number): number | undefined
 export declare function versionOf<R>(target: ReadonlyGroupedData<R, false, 'backed'>, partition: string | number, key: string | number): number | undefined
-export declare function versionOf(target: object, key: RowKey): number | undefined
+export declare function versionOf<R>(target: Partition<R>, key: string | number): number | undefined
+export declare function versionOf<R>(target: ReadonlyPartition<R>, key: string | number): number | undefined
+export declare function versionOf<T extends object>(target: InTwoLevels<T> extends true ? never : T, key: RowKey): number | undefined
+// A lens of rows in two levels (a root, a partition, a view inside one
+// partition): its each() hands the partition after the row.
+type InTwoLevels<T> = T extends { each(fn: infer F): void } ? (F extends (...args: infer A) => void ? (A extends readonly [unknown, unknown, unknown] ? true : false) : false) : false
 // data 5: one row by key, as target.at(key).get() gives it at that moment,
 // or undefined when there is no such row — and no lens made: it makes no
 // node and subscribes nothing. By reference on a plain source and on a view
@@ -1605,8 +1616,9 @@ export declare function rowOf<T>(target: ReadonlyData<T> & { readonly insert?: n
 export declare function rowOf<T>(target: OrderedData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export declare function rowOf<T>(target: DataNode<T>, key: RowKey): T | undefined
 // Over rows in two levels: two keys at the root of the source or of a view
-// over every row, one at a partition (d.at(p)) or at the root of a view
-// inside one partition; any other count is refused (at run time too).
+// over every row, one at a partition (d.at(p), or a view's v.at(p)) or at
+// the root of a view inside one partition; any other count is refused (at
+// run time too).
 export declare function rowOf<R>(target: GroupedData<R>, partition: string | number, key: string | number): R | undefined
 export declare function rowOf<R>(target: ReadonlyGroupedData<R, false, 'backed'>, partition: string | number, key: string | number): R | undefined
 export declare function rowOf<R>(target: ReadonlyGroupedData<R>, partition: string | number, key: string | number): R | undefined
@@ -1615,6 +1627,7 @@ export declare function rowOf<R>(target: Partition<R>, key: string | number): R 
 export declare function rowOf<R>(target: ReadonlyPartition<R>, key: string | number): R | undefined
 export declare function rowOf<R>(target: InPartition<R>, key: string | number): R | undefined
 export declare function rowOf<R>(target: InPartition<R, true>, key: string | number): R | undefined
+export declare function rowOf<R>(target: ViewPartition<R>, key: string | number): R | undefined
 // data 5 (fero's data-store.9): the bytes a source's store keeps a row, so
 // a caller can judge a hold against its memory before it opens: each live
 // row as held (texts, numbers, objects, arrays, bytes, the parts nested in

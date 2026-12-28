@@ -302,8 +302,10 @@ const chatAll: ReadonlyGroupedData<Msg, true> = chat.az('at') // expect: an orde
 const chatLoud: ReadonlyGroupedData<Msg> = chat.filter((m, key, partition) => m.text.length > key.length + partition.length)
 const chatRow: Msg | undefined = rowOf(chat, 'general', 'm1') // expect: two keys at the root
 const chatRowIn: Msg | undefined = rowOf(chat.at('general'), 'm1') // expect: one at a partition
+const chatRowView: Msg | undefined = rowOf(chat.az('at').at('general'), 'm1') // expect: one at a view's partition
+const chatBoth: InPartition<Msg> = chat.at('general').union(chat.at('random')) // expect: a source's partition is a set operand
 const chatServed: ReadonlyGroupedData<Msg, false, 'backed'> = backed<Msg>(noRows, { rows: 'grouped' }) // expect: a backed source of two levels
 const chatPart: Partition<Msg> = chat.general // expect: a step is a partition
 const chatBytes: number | undefined = bytesPerRow(chat) // expect: a source of two levels counts its store, its index among it
 void chatBytes
-void chatRooms; void chatRoom; void chatMsg; void chatLatest; void chatAll; void chatLoud; void chatRow; void chatRowIn; void chatServed; void chatPart
+void chatRooms; void chatRoom; void chatMsg; void chatLatest; void chatAll; void chatLoud; void chatRow; void chatRowIn; void chatRowView; void chatBoth; void chatServed; void chatPart

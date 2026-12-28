@@ -622,6 +622,12 @@ const rowOfRoom: Msg | undefined = rowOf(chat.at('general'), 'm1') // expect: on
 const rowOfIn: Msg | undefined = rowOf(latest, 'm1') // expect: one at a view inside one partition
 const rowOfAll: Msg | undefined = rowOf(timeline, 'general', 'm1') // expect: two at a view over every row
 const verOf2: number | undefined = versionOf(chat, 'general', 'm1')
+const verOfRoom: number | undefined = versionOf(chat.at('general'), 'm1') // expect: one key at a source's partition
+const rowOfViewRoom: Msg | undefined = rowOf(timeline.at('general'), 'm1') // expect: one key at a view's partition
+const rowOfLoudRoom: Msg | undefined = rowOf(loud.at('general'), 'm1')
+const rooms2: InPartition<Msg> = chat.at('general').union(chat.at('random')) // expect: a source's partition is a set operand (its node)
+const allBut: ReadonlyGroupedData<Msg> = chat.filter(() => true).except(chat.at('general')) // expect: over every row too
+const inRoom: InPartition<Msg> = chat.at('general').filter(() => true).intersect(chat.at('general'))
 const msgList = list(chat.az('at'), (row, key, partition) => el('li', { id: `${partition}/${key}` }, row.text))
 const msgList2 = list(latest, (row, key, partition) => el('li', null, `${partition} ${key} ${row.text}`))
 // a backing of rows in two levels: a row by its pair, a number's partition, a pass over one partition
@@ -642,6 +648,8 @@ const servedRoom: ReadonlyPartition<Msg> = served.at('general') // expect: its p
 const servedLatest: InPartition<Msg, true> = served.at('general').za('at')
 const servedMsg: Msg | undefined = rowOf(served, 'general', 'm1')
 const servedVer: number | undefined = versionOf(served, 'general', 'm1')
+const servedRoomVer: number | undefined = versionOf(served.at('general'), 'm1') // expect: a backed source's partition too
+const servedRooms: InPartition<Msg> = served.at('general').union(served.at('random')) // expect: a backed source's partition is a set operand
 const chatBytes: number | undefined = bytesPerRow(chat) // expect: a source of two levels counts its store, its partition index among it
 // @ts-expect-error — bytesPerRow counts a whole store: a partition's rows share their source's (the runtime refuses it too)
 bytesPerRow(chat.at('general'))
@@ -671,6 +679,28 @@ rowOf(chat, 'general')
 rowOf(timeline, 'general')
 // @ts-expect-error — rowOf at a partition takes one key
 rowOf(chat.at('general'), 'general', 'm1')
+// @ts-expect-error — nor at a view's partition
+rowOf(timeline.at('general'), 'general', 'm1')
+// @ts-expect-error — versionOf with one key at a root of two levels: a partition has no version (the runtime refuses it too)
+versionOf(chat, 'general')
+// @ts-expect-error — nor at a backed source's root
+versionOf(served, 'general')
+// @ts-expect-error — versionOf at a partition takes one key
+versionOf(chat.at('general'), 'm1', 'x')
+// @ts-expect-error — a view keeps no version: not at a view's partition (the runtime refuses it too)
+versionOf(timeline.at('general'), 'm1')
+// @ts-expect-error — nor at a view over every row
+versionOf(loud, 'general', 'm1')
+// @ts-expect-error — nor by one key at its root
+versionOf(loud, 'general')
+// @ts-expect-error — nor at a view inside one partition
+versionOf(latest, 'm1')
+// @ts-expect-error — a view's partition is no set operand (it has no node of its own; the runtime refuses it too)
+chat.filter(() => true).union(timeline.at('general'))
+// @ts-expect-error — nor inside one partition
+chat.at('general').union(timeline.at('general'))
+// @ts-expect-error — a source's partition is no set operand of a view of one level (another family)
+north.union(chat.at('general'))
 // @ts-expect-error — nothing names one key a row: no sink(obj) over rows in two levels
 chat.sink({ apply() {} })
 // @ts-expect-error — nor c.recs() (connect(records) gives records by pair)
@@ -698,4 +728,5 @@ served.at('general').set({})
 void chatAgain; void chatLens; void rooms; void roomsNow; void room; void roomLens; void msg; void msgText; void viaAt; void roomRaf
 void took; void latestRows; void mineRows; void roomCount; void timelineRows; void timelineRoom; void timelineRoomRows; void texts; void total2
 void ids; void byLength; void nested; void both2; void chatLink; void roomLink; void snap2; void firstMsg; void rowOf2; void rowOfRoom
+void verOfRoom; void rowOfViewRoom; void rowOfLoudRoom; void rooms2; void allBut; void inRoom; void servedRoomVer; void servedRooms
 void chatBytes; void rowOfIn; void rowOfAll; void verOf2; void msgList; void msgList2; void servedLens; void servedRoom; void servedLatest; void servedMsg; void servedVer
