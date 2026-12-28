@@ -16,14 +16,13 @@
 // digits, the empty text and partition keys that start others, so a join
 // with no escape makes two pairs one key.
 //
-// The tests make the source through api/grouped.ts, which the public entry
-// does not import: `$(value, { rows: 'grouped' })` stays refused until the
-// source is given out.
+// The tests make the source as the app does, with $(value, { rows:
+// 'grouped' }).
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { $, backed, bytesPerRow, node, wireSink } from '../api/index.ts'
-import { grouped, GroupedSource } from '../api/grouped.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { lensAt } from '../kernel/node.ts'
 import { joinPair } from '../kernel/pairkey.ts'
@@ -87,7 +86,7 @@ class World {
       put(v[p], r, row)
       put(flat, J(p, r), structuredClone(row))
     }
-    this.d = grouped(structuredClone(v), { runtime: rt })
+    this.d = $(structuredClone(v), { rows: 'grouped', runtime: rt })
     this.src = this.d[node]
     assert.ok(this.src instanceof GroupedSource)
     this.m1 = $(flat, { runtime: rt })
@@ -278,7 +277,7 @@ test('two levels, T2: a seeded run of writes at every level against M1 and M2 �
 
 test('two levels, T2: the join escapes, so no two pairs share a key', () => {
   const rt = new Runtime()
-  const d = grouped({ 'a/b': { c: 1 }, a: { 'b/c': 2 }, 'a\0': { b: 3 } }, { runtime: rt })
+  const d = $({ 'a/b': { c: 1 }, a: { 'b/c': 2 }, 'a\0': { b: 3 } }, { rows: 'grouped', runtime: rt })
   d.at('a', '\0b').set(4)
   assert.equal(d.at('a/b', 'c').get(), 1)
   assert.equal(d.at('a', 'b/c').get(), 2)
@@ -294,30 +293,47 @@ test('two levels, T2: the join escapes, so no two pairs share a key', () => {
 
 test('two levels, T2: making — one walk of a plain object, rows by reference, refusals', () => {
   const row = { v: 1 }
-  const d = grouped({ p: { r: row } }, { runtime: new Runtime() })
+  const d = $({ p: { r: row } }, { rows: 'grouped', runtime: new Runtime() })
   assert.equal(d.at('p', 'r').get(), row, 'a row is held by reference')
   assert.ok(Object.isFrozen(row), 'and frozen when handed out')
-  assert.throws(() => grouped([]), /takes a plain object \{ \[partition\]: \{ \[row\]: row \} \} \(got an array\)/)
-  assert.throws(() => grouped(null), /\(got null\)/)
-  assert.throws(() => grouped({ p: 5 }), /partition "p" is number/)
-  assert.throws(() => grouped({ p: new Map() }), /partition "p" is an object of a class/)
-  assert.throws(() => grouped({}, { runtime: {} as any }), /takes a Runtime/)
+  assert.throws(() => $([], { rows: 'grouped' }), /takes a plain object \{ \[partition\]: \{ \[row\]: row \} \} \(got an array\)/)
+  assert.throws(() => $(null, { rows: 'grouped' }), /\(got null\)/)
+  assert.throws(() => $({ p: 5 }, { rows: 'grouped' }), /partition "p" is number/)
+  assert.throws(() => $({ p: new Map() }, { rows: 'grouped' }), /partition "p" is an object of a class/)
+  assert.throws(() => $({}, { rows: 'grouped', runtime: {} as any }), /takes a Runtime/)
   // a row may be any value, a partition with no row is not there
-  const e = grouped({ p: { a: 'x', b: [1], c: null }, q: {} }, { runtime: new Runtime() })
+  const e = $({ p: { a: 'x', b: [1], c: null }, q: {} }, { rows: 'grouped', runtime: new Runtime() })
   assert.deepStrictEqual(e.get(), { p: { a: 'x', b: [1], c: null } })
   assert.equal(e.at('q').get(), undefined)
   assert.equal(e.at('q').rowCount(), 0)
 })
 
-test('two levels, T2: $() and backed() refuse { rows } until the source is given out', () => {
-  assert.throws(() => $({}, { rows: 'grouped' } as any), /\$\(value, \{ rows \}\) — a source of rows in two levels is not built yet; \$\(value\) makes a source of one level/)
-  assert.throws(() => $({}, { rows: undefined } as any), /not built yet/)
-  assert.throws(() => backed({} as any, { rows: 'grouped' } as any), /backed\(backing, \{ rows \}\) — a source of rows in two levels is not built yet/)
+test("two levels, T7: $() and backed() take rows: 'grouped'; any other value of rows is refused, naming both forms", () => {
+  const rt = new Runtime()
+  const d = $({ p: { a: 1 } }, { rows: 'grouped', runtime: rt, name: 'chat' })
+  assert.ok(d[node] instanceof GroupedSource)
+  assert.equal(d[node].opName, 'chat')
+  assert.equal(d[node].runtime, rt)
+  assert.deepEqual(d.at('p').get(), { a: 1 })
+  assert.equal(($({ p: { a: 1 } }, { rows: 'grouped' })[node] as GroupedSource<any>).opName, 'grouped', "its name in the graph when none is given")
+  // rows left out, or undefined: one level
+  for (const o of [{}, { rows: undefined }]) {
+    const one = $({ p: { a: 1 } }, o as any)
+    assert.ok(!(one[node] instanceof GroupedSource))
+    assert.deepEqual(one.at('p').get(), { a: 1 })
+  }
+  const words = /takes 'grouped', for rows in two levels: \$\(value, \{ rows: 'grouped' \}\) or backed\(backing, \{ rows: 'grouped' \}\); leave rows out for one level/
+  for (const [rows, got] of [['two', '"two"'], [2, 'number'], [null, 'null'], [true, 'boolean'], ['Grouped', '"Grouped"']] as const) {
+    assert.throws(() => $({}, { rows } as any), new RegExp(`data: \\$\\(value, \\{ rows \\}\\) ${words.source} \\(got ${got.replace(/"/g, '"')}\\)`))
+    assert.throws(() => backed({} as any, { rows } as any), new RegExp(`data: backed\\(backing, \\{ rows \\}\\) ${words.source}`))
+  }
+  // a backing of one level given rows: 'grouped' is refused, naming what it lacks
+  assert.throws(() => backed({ bind() {}, size: () => 0, find: () => false, read: () => false, numOf: () => -1, keyOf: () => undefined, pass() {}, listen() {} } as any, { rows: 'grouped' }), /\(it lacks partOf\)/)
 })
 
 test('two levels, T2: the writes at each level, and the ones refused', () => {
   const rt = new Runtime()
-  const d = grouped({ p: { a: { v: 1 }, b: { v: 2 } } }, { runtime: rt })
+  const d = $({ p: { a: { v: 1 }, b: { v: 2 } } }, { rows: 'grouped', runtime: rt })
   const commits: any[] = []
   d.connect((_v: unknown, c: any) => commits.push(c.diff))
   // set(rows) at a partition: its rows given, every other removed, one commit
@@ -373,7 +389,7 @@ test('two levels, T2: raf() at a partition and at a row write once a frame, set(
   const was = g.requestAnimationFrame
   g.requestAnimationFrame = (f: () => void) => frames.push(f)
   try {
-    const d = grouped({ p: { a: 1 } }, { runtime: new Runtime() })
+    const d = $({ p: { a: 1 } }, { rows: 'grouped', runtime: new Runtime() })
     const wp = d.at('p').raf()
     const wr = d.at('q', 'x').raf()
     wp({ b: 1 })
@@ -390,7 +406,7 @@ test('two levels, T2: raf() at a partition and at a row write once a frame, set(
 
 test('two levels, T2: versions ride each row, and each diff entry names its partition', () => {
   const rt = new Runtime()
-  const d = grouped({ p: { a: 1 } }, { runtime: rt })
+  const d = $({ p: { a: 1 } }, { rows: 'grouped', runtime: rt })
   const src = d[node] as GroupedSource<any>
   const got: any[] = []
   d.connect((_v: unknown, c: any) => got.push(c.diff.map((e: any) => [e.op, e.partition, e.key, e.version])))
@@ -424,7 +440,7 @@ test('two levels, T2: versions ride each row, and each diff entry names its part
 
 test('two levels, T2: a loop at the root merges its turns by pair, never two partitions\' rows of one key', async () => {
   const rt = new Runtime()
-  const d = grouped({ q: { a: 1 } }, { runtime: rt })
+  const d = $({ q: { a: 1 } }, { rows: 'grouped', runtime: rt })
   const loop = d.connect()
   const it = loop[Symbol.asyncIterator]()
   const first = await it.next()
@@ -442,7 +458,7 @@ test('two levels, T2: a loop at the root merges its turns by pair, never two par
 
 test('two levels, T2 and T5: what names one key a row is refused, naming connect(records) and c.diff; bytesPerRow is not built yet', () => {
   const rt = new Runtime()
-  const d = grouped({ p: { a: { v: 1 } } }, { runtime: rt })
+  const d = $({ p: { a: { v: 1 } } }, { rows: 'grouped', runtime: rt })
   const oneKey = /over rows in two levels — a wire record names one key a row, and a row here has two \(its partition and its key\): read each change from c\.diff in connect\(fn\), which gives each row's partition beside its key, or take v2 records with connect\(records\)/
   assert.throws(() => d.sink({ apply() {} }), oneKey)
   assert.throws(() => d.at('p').filter(() => true).sink({ apply() {} }), oneKey)

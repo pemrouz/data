@@ -98,7 +98,7 @@
 // Rows in two levels (data 5, D3; { pairs: true }): a row is named by its
 // pair, partition then row, each any text. The test's side names it by the
 // pair joined (pairKey, kernel/pairkey.ts's join), as data's own key inside
-// a plain source of two levels; data's side is RowBacking<'grouped'>:
+// a plain source of two levels; data's side is RowBacking's two-level forms:
 // find(part, key, out) and numOf(part, key) by pair, read() and pass() fill
 // the row's partition beside its key, partOf(num) beside keyOf(num), and
 // pass(out, visit, part) visits that partition's rows only (fero's call 6,
@@ -131,7 +131,7 @@ export const pairKey = (part        , row        )         => joinPair(part, row
                                                                            
                                                
                                                    
-                                                                        
+                                                                               
                           
                                                                            
                                                                          
@@ -218,7 +218,7 @@ function pickByKey(key        , take        )          {
   return (h & 2) === 0
 }
 
-export class RefBacking                                              {
+export class RefBacking                       {
   // the counter each record takes its version from, unless one is passed
   nextVersion = 1
   // every call data makes, counted (the one-read pins and C6 read these);

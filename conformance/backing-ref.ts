@@ -98,7 +98,7 @@
 // Rows in two levels (data 5, D3; { pairs: true }): a row is named by its
 // pair, partition then row, each any text. The test's side names it by the
 // pair joined (pairKey, kernel/pairkey.ts's join), as data's own key inside
-// a plain source of two levels; data's side is RowBacking<'grouped'>:
+// a plain source of two levels; data's side is RowBacking's two-level forms:
 // find(part, key, out) and numOf(part, key) by pair, read() and pass() fill
 // the row's partition beside its key, partOf(num) beside keyOf(num), and
 // pass(out, visit, part) visits that partition's rows only (fero's call 6,
@@ -131,7 +131,7 @@ export interface RefBackingOpts {
   // rows there before data binds: written, then taken (no one is told); in
   // two levels { [partition]: { [row]: row } }
   readonly rows?: Readonly<Record<string, unknown>>
-  // rows in two levels (RowBacking<'grouped'>): a row named by its pair
+  // rows in two levels (RowBacking's two-level forms): a row named by its pair
   readonly pairs?: boolean
   // hand out Node Buffers (as a native shell may) for the take's bytes and
   // the read slot, instead of plain Uint8Arrays: a Buffer's slice() is a
@@ -218,7 +218,7 @@ function pickByKey(key: string, take: number): boolean {
   return (h & 2) === 0
 }
 
-export class RefBacking implements RowBacking, RowBacking<'grouped'> {
+export class RefBacking implements RowBacking {
   // the counter each record takes its version from, unless one is passed
   nextVersion = 1
   // every call data makes, counted (the one-read pins and C6 read these);

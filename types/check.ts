@@ -7,6 +7,10 @@
 import { typedDollar as $, typedBacked as backed, typedRowOf as rowOf, typedBytesPerRow as bytesPerRow, typedScope as scope, value } from './surface.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import type {
+  Grouped,
+  InPartition,
+  Partition,
+  ReadonlyGroupedData,
   ChangeRecordV2,
   ColOf,
   Commit,
@@ -284,3 +288,20 @@ void covariant; void a2; void av; void deep; void deep2; void fixedOn; void row0
 void bothRows; void bucket; void regions; void dedup; void ks; void vs; void n0; void firstRow
 void lastRow; void nfirst; void nsnap; void na; void nav; void ng; void dynSum
 void _d; void _rd; void _row; void _col; void _sc; void _stx; void _rs; void _pr
+
+// ── rows in two levels (data 5, D3): $(value, { rows: 'grouped' }) ──────────
+type Msg = { text: string; at: number }
+const chat = $<Msg>({ general: { m1: { text: 'hi', at: 1 } } }, { rows: 'grouped' })
+const chatRooms: Grouped<Msg> = chat.get() // expect: the nested value
+const chatRoom: Record<string, Msg> | undefined = chat.at('general').get() // expect: a partition's rows
+const chatMsg: Msg = chat.at('general', 'm1').get() // expect: a row
+chat.at('general', 'm1').set({ text: 'hey', at: 2 }) // expect: a row's write
+chat.at('general').set({ m1: { text: 'a', at: 1 } }) // expect: a partition's write
+const chatLatest: InPartition<Msg, true> = chat.at('general').za('at') // expect: an operator inside one partition
+const chatAll: ReadonlyGroupedData<Msg, true> = chat.az('at') // expect: an order over every row
+const chatLoud: ReadonlyGroupedData<Msg> = chat.filter((m, key, partition) => m.text.length > key.length + partition.length)
+const chatRow: Msg | undefined = rowOf(chat, 'general', 'm1') // expect: two keys at the root
+const chatRowIn: Msg | undefined = rowOf(chat.at('general'), 'm1') // expect: one at a partition
+const chatServed: ReadonlyGroupedData<Msg, false, 'backed'> = backed<Msg>(noRows, { rows: 'grouped' }) // expect: a backed source of two levels
+const chatPart: Partition<Msg> = chat.general // expect: a step is a partition
+void chatRooms; void chatRoom; void chatMsg; void chatLatest; void chatAll; void chatLoud; void chatRow; void chatRowIn; void chatServed; void chatPart

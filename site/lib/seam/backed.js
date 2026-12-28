@@ -333,7 +333,7 @@ class BackedPairs                     {
 }
 
 // The calls a backing of rows in two levels gives (seam/backing.ts,
-// RowBacking<'grouped'>): a row by its pair, a number's partition, a pass
+// RowBacking's two-level forms): a row by its pair, a number's partition, a pass
 // over one partition.
                      
                                                         
@@ -363,7 +363,7 @@ export class BackedSource              extends DataNode                         
                                                     
                                      
 
-  constructor(runtime         , backing                 , name = 'backed', rows            ) {
+  constructor(runtime         , backing            , name = 'backed', rows            ) {
     if (rows === 'grouped') {
       const b = backing                                      
       const lacks = ['find', 'numOf', 'partOf', 'pass', 'read', 'keyOf', 'size', 'listen', 'bind'].filter((m) => typeof b[m] !== 'function')

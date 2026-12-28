@@ -35,7 +35,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { $, node } from '../api/index.ts'
-import { grouped, GroupedSource } from '../api/grouped.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { Rand } from './value-kit.ts'
 import { PARTS, ROWS, J, cmp, pairCmp, put, opOf as opIn, onFamily, onM1, type Op, type Pair } from './two-kit.ts'
@@ -249,7 +249,7 @@ class World {
       }
       put(v, p, rows)
     }
-    this.d = grouped(v, { runtime: this.rt })
+    this.d = $(v, { rows: 'grouped', runtime: this.rt })
     this.src = this.d[node]
     this.m1 = $(flat, { runtime: this.rt })
     this.trig = $({ n: 0 }, { runtime: this.rt })
@@ -625,7 +625,7 @@ function xb6Spec(): [string, string, number][] {
 }
 
 test("two levels, T4: XB-6 — za('s', 10) over five partitions breaks its ties by the pair, in UTF-16 code units", () => {
-  const d = grouped(xb6Rows('given'), { runtime: new Runtime() })
+  const d = $(xb6Rows('given'), { rows: 'grouped', runtime: new Runtime() })
   const top = d.za('s', 10)
   const got: [string, string, number][] = []
   top.each((k: string, row: any, p: string) => got.push([p, k, row.s]))
@@ -655,7 +655,7 @@ test('two levels, T4: the order a page after a cursor (value, partition, row) st
   // pages (N4's { after }) are not built in data; the order they stand on
   // is: the rows after cursor [5, 'bob', 'o3'] in za('s') are exactly those
   // with s below 5, or s 5 and a pair after ('bob', 'o3'), in that order
-  const d = grouped(xb6Rows('given'), { runtime: new Runtime() })
+  const d = $(xb6Rows('given'), { rows: 'grouped', runtime: new Runtime() })
   d.at('bob', 'o3').set({ s: 5, i: 3 })
   const all: [string, string, number][] = []
   d.za('s').each((k: string, row: any, p: string) => all.push([p, k, row.s]))
@@ -685,8 +685,8 @@ test('two levels, T4: a twin given the same rows in another order gives every ou
     const rand = new Rand(seed * 31337)
     const rtA = new Runtime()
     const rtB = new Runtime()
-    const a = grouped(xb6Rows('given'), { runtime: rtA })
-    const b = grouped(xb6Rows('turned'), { runtime: rtB })
+    const a = $(xb6Rows('given'), { rows: 'grouped', runtime: rtA })
+    const b = $(xb6Rows('turned'), { rows: 'grouped', runtime: rtB })
     const outs: { a: () => unknown; b: () => unknown; name: string }[] = []
     const logs: { a: unknown[]; b: unknown[]; name: string }[] = []
     const both = (name: string, f: (x: any) => any) => {
@@ -750,7 +750,7 @@ function outputsOf(v: any): unknown {
 
 test('two levels, T4: what goes out of a view over every row — keys, nested values, the arguments of user functions', () => {
   const rt = new Runtime()
-  const d = grouped({ b: { x: { a: 2 }, y: { a: 1 } }, a: { z: { a: 2 }, w: { a: 3 } } }, { runtime: rt })
+  const d = $({ b: { x: { a: 2 }, y: { a: 1 } }, a: { z: { a: 2 }, w: { a: 3 } } }, { rows: 'grouped', runtime: rt })
   // keys() gives each row's key under its partition, never the joined key
   assert.deepEqual(d.keys().get(), { a: { w: 'w', z: 'z' }, b: { x: 'x', y: 'y' } })
   const ks: unknown[] = []
@@ -766,7 +766,7 @@ test('two levels, T4: what goes out of a view over every row — keys, nested va
   assert.deepEqual(d.group((r: any) => String(r.a)).get(), { '1': { b: { y: { a: 1 } } }, '2': { a: { z: { a: 2 } }, b: { x: { a: 2 } } }, '3': { a: { w: { a: 3 } } } })
   assert.deepEqual(d.at('a').group((r: any) => String(r.a)).get(), { '2': { z: { a: 2 } }, '3': { w: { a: 3 } } })
   // two partitions' rows of one key do not meet in a bucket
-  const e = grouped({ p: { r: { a: 1 } }, q: { r: { a: 1 } } }, { runtime: rt })
+  const e = $({ p: { r: { a: 1 } }, q: { r: { a: 1 } } }, { rows: 'grouped', runtime: rt })
   assert.deepEqual(e.group(() => 'all').get(), { all: { p: { r: { a: 1 } }, q: { r: { a: 1 } } } })
   assert.equal(e.to((v: unknown) => S(v)).get(), S({ p: { r: { a: 1 } }, q: { r: { a: 1 } } }))
   // the partition after the key, in every user function
@@ -796,8 +796,8 @@ test('two levels, T4: what goes out of a view over every row — keys, nested va
 
 test('two levels, T4: set operators take one family; a row a function threw on is named by its pair', () => {
   const rt = new Runtime()
-  const d = grouped({ a: { x: { n: 1 } }, b: { x: { n: 2 } } }, { runtime: rt })
-  const other = grouped({ a: { x: { n: 1 } } }, { runtime: rt })
+  const d = $({ a: { x: { n: 1 } }, b: { x: { n: 2 } } }, { rows: 'grouped', runtime: rt })
+  const other = $({ a: { x: { n: 1 } } }, { rows: 'grouped', runtime: rt })
   const flat = $({ x: { n: 1 } }, { runtime: rt })
   const all = d.filter(() => true)
   for (const op of ['union', 'intersect', 'except']) {

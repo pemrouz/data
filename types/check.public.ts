@@ -27,6 +27,8 @@ import type {
   IngestReport, IngestReject, HotLane, MountHandle,
   RowBacking, RowRead, RowNumber, Teller, BackedOpts, SourceOpts,
   Commit, DiffEntry, OrderDelta, OrderEntry,
+  Grouped, GroupedData, ReadonlyGroupedData, Partition, ReadonlyPartition, ViewPartition, InPartition,
+  PairCommit, PairEntry, GroupedMirror,
 } from 'data'
 
 // No lib in this program declares AbortSignal (no DOM lib, no @types): one
@@ -450,7 +452,7 @@ void perRow; void perPrice; void perNode; void perAny
 
 // data 5: backed(backing) — a source whose rows live in a backing. A
 // backing implements RowBacking; row numbers are branded RowNumbers.
-const slot: RowRead = { num: 0 as RowNumber, key: '', ver: NaN, buf: new Uint8Array(0), at: 0, len: 0 }
+const slot: RowRead = { num: 0 as RowNumber, key: '', part: '', ver: NaN, buf: new Uint8Array(0), at: 0, len: 0 }
 const told = null as Teller | null // what bind() hands a backing
 const myBacking: RowBacking = {
   bind: (t: Teller) => void t,
@@ -562,3 +564,129 @@ void a; void a2; void deepGet; void lensAny; void thenN; void awaitedLens; void 
 void bp; void normed; void bn; void Comp2; void scopeValue; void fr; void fo; void eb; void jv; void js2
 void jd; void status; void loaded; void reservedNames; void again; void mat; void anyRow; void anyRowAgain
 void _d; void _rd; void _od; void _sc; void _v; void _re; void _row; void _col; void _rc; void _st; void _pr; void _rs
+
+// ── rows in two levels (data 5, D3): $(value, { rows: 'grouped' }) ──────────
+// A chat's rooms: a partition a room, a row a message.
+type Msg = { text: string; at: number }
+const chat = $<Msg>({ general: { m1: { text: 'hi', at: 1 } }, random: { m2: { text: 'yo', at: 2 } } }, { rows: 'grouped' })
+const chatAgain = $({ general: { m1: { text: 'hi', at: 1 } } }, { rows: 'grouped', runtime: runtime(), name: 'chat' }) // expect: R inferred, options as one level's
+const chatLens: GroupedData<Msg> = chat // expect: the root lens of two levels
+const rooms: Grouped<Msg> = chat.get() // expect: { [room]: { [id]: Msg } }
+const roomsNow: Grouped<Msg> = chat[value]
+const room: Record<string, Msg> | undefined = chat.at('general').get() // expect: a partition's rows, or undefined
+const roomLens: Partition<Msg> = chat.general // expect: a step is a partition
+const msg: Msg = chat.at('general', 'm1').get() // expect: a row
+const msgText: string = chat.general.m1.text.get() // expect: steps below the row
+const viaAt: string = chat.at('general').at('m1').text.get()
+chat.at('general', 'm1').set({ text: 'hey', at: 3 }) // expect: a row's write
+chat.at('general', 'm1', 'text').set('hello') // expect: a write below it
+chat.at('general').set({ m1: { text: 'a', at: 1 } }) // expect: a partition's rows set, one batch
+chat.at('random').remove() // expect: every row of a partition, one batch
+chat.at('general').patch([['m3', { text: 'c', at: 4 }]]) // expect: rows of a partition patched
+const roomRaf: RafWriter<Record<string, Msg>> = chat.at('general').raf()
+const took: { readonly applied: number; readonly rejected: number } = chat.ingest([{ type: 'update', key: ['general', 'm1', 'text'], value: 'x' }])
+chat.promote()
+const latest: InPartition<Msg, true> = chat.at('general').za('at', 10) // expect: an operator inside one partition
+const latestRows: Msg[] = latest.get()
+const mine: InPartition<Msg> = chat.at('general').filter((m, key, partition) => key !== partition && m.at > 0) // expect: the key, then the partition
+const mineRows: Record<string, Msg> = mine.get()
+const roomCount: number = chat.at('general').length().get()
+const timeline: ReadonlyGroupedData<Msg, true> = chat.az('at') // expect: an order over every row
+const timelineRows: Msg[] = timeline.get()
+const timelineRoom: ViewPartition<Msg> = timeline.at('general') // expect: a view's partition reads and links
+const timelineRoomRows: Record<string, Msg> | undefined = timeline.at('general').get()
+const loud: ReadonlyGroupedData<Msg> = chat.filter((m, key, partition) => m.text.length > key.length + partition.length)
+const texts: ReadonlyGroupedData<string> = chat.map((m) => m.text)
+const total2: number = chat.sum('at').get()
+const ids: ReadonlyGroupedData<string> = chat.keys()
+const byLength: ReadonlyData<Record<string, Grouped<Msg>>> = chat.group((m) => String(m.text.length))
+const nested: Scalar<number> = chat.to((plain) => Object.keys(plain).length)
+const both2: InPartition<Msg> = chat.at('general').filter(() => true).union(chat.at('general').za('at')) // expect: a union inside one partition
+const chatMirror: GroupedMirror<Msg> = chat.mirror()
+chatMirror.set(loud)
+const chatLink: Link<GroupedData<Msg>> = chat.connect((v, c: PairCommit<Msg>) => {
+  const e: PairEntry<Msg> = c.diff[0]
+  const where: string = e.partition
+  const id: string = e.key
+  void v; void where; void id
+})
+const roomLink = chat.at('general').connect((v, c) => void [v.get(), c.diff[0]?.partition])
+const recs2: ChangeRecordV2[] = []
+chat.connect(recs2)
+chat.at('general', 'm1').connect((v: Msg) => void v)
+chat.each((key, row, partition) => void [key.length, row.text, partition.length])
+const snap2: Map<string, Map<string, Msg>> = chat.snapshot()
+const firstMsg: Msg = chat.first().get()
+const rowOf2: Msg | undefined = rowOf(chat, 'general', 'm1') // expect: two keys at the root
+const rowOfRoom: Msg | undefined = rowOf(chat.at('general'), 'm1') // expect: one at a partition
+const rowOfIn: Msg | undefined = rowOf(latest, 'm1') // expect: one at a view inside one partition
+const rowOfAll: Msg | undefined = rowOf(timeline, 'general', 'm1') // expect: two at a view over every row
+const verOf2: number | undefined = versionOf(chat, 'general', 'm1')
+const msgList = list(chat.az('at'), (row, key, partition) => el('li', { id: `${partition}/${key}` }, row.text))
+const msgList2 = list(latest, (row, key, partition) => el('li', null, `${partition} ${key} ${row.text}`))
+// a backing of rows in two levels: a row by its pair, a number's partition, a pass over one partition
+const pairBacking: RowBacking = {
+  bind: (t: Teller) => void t,
+  size: () => 0,
+  find: (_p: string, _k: string, out: RowRead) => void out === undefined,
+  read: (_n: RowNumber, _out: RowRead) => false,
+  numOf: (_p: string, _k: string) => -1,
+  keyOf: (_n: RowNumber) => undefined,
+  partOf: (_n: RowNumber) => undefined,
+  pass: (_out: RowRead, _visit: () => void, _part?: string) => {},
+  listen: (_on: boolean, _fields: readonly string[] | null) => {},
+}
+const served = backed<Msg>(pairBacking, { rows: 'grouped', runtime: new Runtime() })
+const servedLens: ReadonlyGroupedData<Msg, false, 'backed'> = served // expect: a backed source of two levels
+const servedRoom: ReadonlyPartition<Msg> = served.at('general') // expect: its partition takes operators, no writes
+const servedLatest: InPartition<Msg, true> = served.at('general').za('at')
+const servedMsg: Msg | undefined = rowOf(served, 'general', 'm1')
+const servedVer: number | undefined = versionOf(served, 'general', 'm1')
+// @ts-expect-error — no operator at a row of two levels (one runs on a root or a partition)
+chat.at('general', 'm1').filter(() => true)
+// @ts-expect-error — nor at a row reached by steps
+chat.general.m1.az('at')
+// @ts-expect-error — no operator at a view's partition (it reads and links)
+timeline.at('general').filter(() => true)
+// @ts-expect-error — no write at the root of two levels: a write goes to a partition or a row
+chat.set({})
+// @ts-expect-error — no insert at the root (d.at(p).patch, or d.at(p, r).set)
+chat.insert({ text: '', at: 0 })
+// @ts-expect-error — no patch at the root
+chat.patch([['general', { text: '', at: 0 }]])
+// @ts-expect-error — no remove at the root
+chat.remove()
+// @ts-expect-error — rowOf with one key at a root of two levels: a row takes two (the partition, then the row's)
+rowOf(chat, 'general')
+// @ts-expect-error — nor at a view over every row
+rowOf(timeline, 'general')
+// @ts-expect-error — rowOf at a partition takes one key
+rowOf(chat.at('general'), 'general', 'm1')
+// @ts-expect-error — nothing names one key a row: no sink(obj) over rows in two levels
+chat.sink({ apply() {} })
+// @ts-expect-error — nor c.recs() (connect(records) gives records by pair)
+chat.connect((_v, c) => c.recs())
+// @ts-expect-error — a partition is a plain object of rows
+$<Msg>({ general: 5 }, { rows: 'grouped' })
+// @ts-expect-error — rows is 'grouped', or left out for one level
+$({ general: {} }, { rows: 'flat' })
+// @ts-expect-error — a partition's set() takes its rows, not one row
+chat.at('general').set({ text: 'x', at: 1 })
+// @ts-expect-error — the partition handed after the key is text
+chat.filter((_m, _key, partition: number) => partition > 0)
+// @ts-expect-error — a list over an unordered view of two levels (the runtime refuses it too: az or za)
+list(chat.filter(() => true), (row, key, partition) => el('li', null, `${partition}${key}${row.text}`))
+// @ts-expect-error — at one level a list's key stays a RowKey (the two-level forms take no view of one level)
+list(d.az('val'), (row, key) => { const s: string = key; return el('li', null, row.region + s) })
+// @ts-expect-error — and its row fn takes no partition
+list(d.az('val'), (row, key, partition) => el('li', null, row.region + String(key) + partition))
+// @ts-expect-error — a view of one level takes one key
+rowOf(north, 'a', 'b')
+// @ts-expect-error — a backed source of two levels takes no write at a row
+served.at('general', 'm1').set({ text: '', at: 0 })
+// @ts-expect-error — nor at a partition
+served.at('general').set({})
+void chatAgain; void chatLens; void rooms; void roomsNow; void room; void roomLens; void msg; void msgText; void viaAt; void roomRaf
+void took; void latestRows; void mineRows; void roomCount; void timelineRows; void timelineRoom; void timelineRoomRows; void texts; void total2
+void ids; void byLength; void nested; void both2; void chatLink; void roomLink; void snap2; void firstMsg; void rowOf2; void rowOfRoom
+void rowOfIn; void rowOfAll; void verOf2; void msgList; void msgList2; void servedLens; void servedRoom; void servedLatest; void servedMsg; void servedVer

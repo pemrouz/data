@@ -32,24 +32,23 @@
 
 // data 5, D3 (P6 (a)): a backing of rows in two levels (backed(backing, {
 // rows: 'grouped' })) is the same interface with a row named by its pair,
-// partition then row: RowBacking<'grouped'>. Its find() and numOf() take
-// the partition before the row's key, read() and pass() fill the row's
-// partition beside its key, partOf() gives a number's partition beside
-// keyOf()'s row key, and pass() given a partition visits that partition's
-// rows only (fero's call 6, form 3). The Teller is the same: a notice names
-// a number. A backing of one level leaves partOf out.
-                                                                             
+// partition then row: its find() and numOf() take the partition before the
+// row's key, read() and pass() fill the row's partition beside its key,
+// partOf() gives a number's partition beside keyOf()'s row key, and pass()
+// given a partition visits that partition's rows only (fero's call 6, form
+// 3). The Teller is the same: a notice names a number. A backing of one
+// level takes the one-key forms and leaves partOf out. One interface for
+// both, so the types name it in one place (C5); backed() checks a backing
+// of two levels for its members at run time.
+                             
                                                             
                              
-                                                
-                                                                                                                              
+                                                                                                                                         
                                                                                               
-                                                         
-                                                                                                                 
+                                                                                                                              
                                                                                        
                                                                                                            
-                                                                                  
-                                                                                                                                     
+                                                                                                                                      
                                                                                                   
  
 

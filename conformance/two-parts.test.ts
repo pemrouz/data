@@ -28,7 +28,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { $, node } from '../api/index.ts'
-import { grouped, GroupedSource } from '../api/grouped.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { PartNode } from '../kernel/node.ts'
 import { partEsc } from '../kernel/pairkey.ts'
@@ -227,7 +227,7 @@ class World {
       for (let i = rand.int(5); i > 0; i--) put(rows, rand.pick(ROWS), rowValue(rand))
       put(v, p, rows)
     }
-    this.d = grouped(structuredClone(v), { runtime: this.rt })
+    this.d = $(structuredClone(v), { rows: 'grouped', runtime: this.rt })
     this.src = this.d[node]
     for (const p of PARTS) this.m2.set(p, $(structuredClone(v[p]), { runtime: this.rt }))
     this.d.connect(() => this.famCommits++)
@@ -502,7 +502,7 @@ test('two levels, T3: a commit settles only the partition nodes it touched; a li
   const rt = new Runtime()
   const v: Record<string, Record<string, unknown>> = {}
   for (let i = 0; i < 10_000; i++) v['p' + i] = { r: { n: i } }
-  const d = grouped(v, { runtime: rt })
+  const d = $(v, { rows: 'grouped', runtime: rt })
   const src = d[node] as GroupedSource<any>
   const calls = new Array<number>(10_000).fill(0)
   const links = []
@@ -538,7 +538,7 @@ test('two levels, T3: a commit settles only the partition nodes it touched; a li
 
 test("two levels, T3: a partition node is handed its partition's deltas only, one batch a touched partition", () => {
   const rt = new Runtime()
-  const d = grouped({ a: { x: 1, y: 2 }, b: { x: 3 } }, { runtime: rt })
+  const d = $({ a: { x: 1, y: 2 }, b: { x: 3 } }, { rows: 'grouped', runtime: rt })
   const got: unknown[] = []
   d.at('a').connect((_v: unknown, c: any) => got.push(c.diff.map((e: any) => [e.op, e.partition, e.key])))
   rt.batch(() => {
@@ -556,7 +556,7 @@ test("two levels, T3: a partition node is handed its partition's deltas only, on
 
 test('two levels, T3: a partition node is made for a partition with no row, and goes with the last view on it', () => {
   const rt = new Runtime()
-  const d = grouped({}, { runtime: rt })
+  const d = $({}, { rows: 'grouped', runtime: rt })
   const src = d[node] as GroupedSource<any>
   const f = d.at('p').filter(() => true)
   const s = d.at('p').sum('n')
@@ -588,7 +588,7 @@ test('two levels, T3: a partition node is made for a partition with no row, and 
 
 test("two levels, T3: the source's dispose cuts off the views of its partition nodes, which keep their last state", () => {
   const rt = new Runtime()
-  const d = grouped({ a: { x: { n: 1 } } }, { runtime: rt })
+  const d = $({ a: { x: { n: 1 } } }, { rows: 'grouped', runtime: rt })
   const src = d[node] as GroupedSource<any>
   const f = d.at('a').filter(() => true)
   const s = f.sum('n')
@@ -618,7 +618,7 @@ test("two levels, T3: the source's dispose cuts off the views of its partition n
 
 test('two levels, T3: an operator at a partition is deduped on its node, and a node made again has a cache of its own', () => {
   const rt = new Runtime()
-  const d = grouped({ p: { r: { n: 1 } } }, { runtime: rt })
+  const d = $({ p: { r: { n: 1 } } }, { rows: 'grouped', runtime: rt })
   const a = d.at('p').sum('n')
   const b = d.at('p').sum('n')
   assert.equal(a[node], b[node], 'one sum on one partition node')
@@ -635,7 +635,7 @@ test('two levels, T3: an operator at a partition is deduped on its node, and a n
 
 test('two levels, T3: inside a batch a link at a partition attaches at the commit, as a reader, with no node', () => {
   const rt = new Runtime()
-  const d = grouped({ p: { r: { n: 1 } } }, { runtime: rt })
+  const d = $({ p: { r: { n: 1 } } }, { rows: 'grouped', runtime: rt })
   const src = d[node] as GroupedSource<any>
   const calls: number[] = []
   rt.batch(() => {

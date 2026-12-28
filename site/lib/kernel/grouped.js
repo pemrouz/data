@@ -85,7 +85,7 @@ export class GroupedSource    extends SourceNode    {
   constructor(runtime         , value         , name = 'grouped') {
     if (!isPlain(value))
       throw new Error(
-        `data: a source of rows in two levels takes a plain object { [partition]: { [row]: row } } (got ${what(value)})`,
+        `data: $(value, { rows: 'grouped' }) takes a plain object { [partition]: { [row]: row } } (got ${what(value)})`,
       )
     super(runtime, {}, name)
     const st = new Store   ()
@@ -94,7 +94,7 @@ export class GroupedSource    extends SourceNode    {
       const rows = value[p]
       if (!isPlain(rows))
         throw new Error(
-          `data: a source of rows in two levels takes each partition as a plain object { [row]: row } (partition ${JSON.stringify(p)} is ${what(rows)})`,
+          `data: $(value, { rows: 'grouped' }) takes each partition as a plain object { [row]: row } (partition ${JSON.stringify(p)} is ${what(rows)})`,
         )
       for (const r of Object.keys(rows)) st.set(joinPair(p, r), rows[r]     )
     }

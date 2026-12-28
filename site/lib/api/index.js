@@ -132,9 +132,16 @@ export function scope(fn                              )             {
 // ingest() on such a source commit on its runtime, and a view over sources
 // on two runtimes throws when it is made. With no second argument, $() is
 // data 4's, path and cost. It gives the source's root lens.
+//
+// data 5, D3: $(value, { rows: 'grouped' }) makes a source of rows in two
+// levels, partition then row (kernel/grouped.ts), from a plain object
+// { [partition]: { [row]: row } }; its root lens steps to a partition,
+// d.at(p), and to a row, d.at(p, r) (api/lens.ts, its handler of two
+// levels). Its default name is 'grouped'.
                              
                                                                                      
                                                                   
+                                                                      
  
 
 export function $                  (v               , opts             )      {
@@ -151,7 +158,7 @@ export function $                  (v               , opts             )      {
   if (opts === undefined) src = new SourceNode(defaultRuntime, v       )
   else {
     const o = optsOf('$(value', opts)
-    src = new SourceNode(o.runtime, v       , o.name)
+    src = o.rows === 'grouped' ? new GroupedSource(o.runtime, v, o.name) : new SourceNode(o.runtime, v       , o.name)
   }
   return lensOf(src)
 }
@@ -160,8 +167,9 @@ export function $                  (v               , opts             )      {
 // section 7), checked, since a caller that is not type-checked would
 // otherwise get a source on the wrong runtime and nothing would say so:
 // opts is a plain object (a Runtime given in its place is named), its
-// runtime a Runtime (the module's when left out), its name text.
-function optsOf(call        , opts         )                                                 {
+// runtime a Runtime (the module's when left out), its name text, its rows
+// 'grouped' or left out (undefined is left out).
+function optsOf(call        , opts         )                                                                              {
   if (opts instanceof Runtime)
     throw new Error(`data: ${call}, opts) takes the runtime as an option — pass { runtime }, not the Runtime itself`)
   const proto = opts !== null && typeof opts === 'object' ? Object.getPrototypeOf(opts) : undefined
@@ -169,17 +177,16 @@ function optsOf(call        , opts         )                                    
     throw new Error(
       `data: ${call}, opts) takes opts as a plain object { runtime?, name? } (got ${opts === null ? 'null' : Array.isArray(opts) ? 'an array' : typeof opts === 'object' ? 'an object of a class' : typeof opts})`,
     )
-  const { runtime: rt = defaultRuntime, name } = opts                                         
-  // data 5, D3: the option that makes a source of rows in two levels, kept
-  // refused until that source is given out
-  if (Object.hasOwn(opts          , 'rows'))
-    throw new Error(
-      `data: ${call}, { rows }) — a source of rows in two levels is not built yet; ${call}) makes a source of one level`,
-    )
+  const { runtime: rt = defaultRuntime, name, rows } = opts                                                         
   if (!(rt instanceof Runtime)) throw new Error(`data: ${call}, { runtime }) takes a Runtime`)
   if (name !== undefined && typeof name !== 'string')
     throw new Error(`data: ${call}, { name }) takes the name as text (got ${name === null ? 'null' : typeof name})`)
-  return { runtime: rt, name }
+  // data 5, D3: rows in two levels, partition then row
+  if (rows !== undefined && rows !== 'grouped')
+    throw new Error(
+      `data: ${call}, { rows }) takes 'grouped', for rows in two levels: $(value, { rows: 'grouped' }) or backed(backing, { rows: 'grouped' }); leave rows out for one level (got ${typeof rows === 'string' ? JSON.stringify(rows) : rows === null ? 'null' : typeof rows})`,
+    )
+  return { runtime: rt, name, rows }
 }
 
 // The root lens of a raw node: a source's or a view's (devtools, the tests,
@@ -321,7 +328,7 @@ export function bytesPerRow(target         )                     {
 }
 
 // data 5, D3: the free functions not built yet over a node of a family of
-// rows in two levels (a source made in api/grouped.ts and its views)
+// rows in two levels (a source made with { rows: 'grouped' } and its views)
 function twoLevels(call        )        {
   throw new Error(`data: ${call}() over rows in two levels is not built yet`)
 }
@@ -435,6 +442,9 @@ function viewRow(n               , k        )          {
 
                              
                                                                                      
+                                                                            
+                                                                            
+                           
                                                                            
                                                                             
                                                                        
@@ -443,5 +453,5 @@ function viewRow(n               , k        )          {
 
 export function backed(backing            , opts             )      {
   const o = opts === undefined ? null : optsOf('backed(backing', opts)
-  return lensOf(new BackedSource(o === null ? defaultRuntime : o.runtime, backing, o === null ? undefined : o.name))
+  return lensOf(new BackedSource(o === null ? defaultRuntime : o.runtime, backing, o === null ? undefined : o.name, o === null ? undefined : o.rows))
 }

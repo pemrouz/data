@@ -309,24 +309,24 @@ export type CmpFn<T> = (a: RowOf<T>, b: RowOf<T>) => number
 // R — a source's root lens, a derived view's, an ordered view's).
 export type KeyedView<R> = View<Record<string, R>> | View<readonly R[]>
 
-export interface Ops<T, O extends boolean = false> {
+export interface Ops<T, O extends boolean = false, F extends Fam = 1> {
   // row ops (keyed output — no order channel)
-  filter(pred: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<KeyedOf<T>>
-  map<U>(fn: (row: RowOf<T>, key: RowKey) => U): ReadonlyData<Record<string, U>>
-  gt<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): ReadonlyData<KeyedOf<T>>
-  lt<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): ReadonlyData<KeyedOf<T>>
-  gte<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): ReadonlyData<KeyedOf<T>>
-  lte<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): ReadonlyData<KeyedOf<T>>
+  filter(pred: (row: RowOf<T>, ...k: FnKeys<F>) => unknown): Keyed<T, F>
+  map<U>(fn: (row: RowOf<T>, ...k: FnKeys<F>) => U): Mapped<U, F>
+  gt<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): Keyed<T, F>
+  lt<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): Keyed<T, F>
+  gte<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): Keyed<T, F>
+  lte<C extends ColOf<T>>(col: C, threshold: Reactive<ColVal<T, C>>): Keyed<T, F>
   // between's bounds are STATIC numerics on this surface: the runtime's
   // reactive path is the node-level setBounds/hidden bounds source, which
   // the handle does not yet expose (kernel gap — see the layer notes).
-  between(col: ColOf<T>, bounds?: readonly [(number | undefined)?, (number | undefined)?]): ReadonlyData<KeyedOf<T>>
+  between(col: ColOf<T>, bounds?: readonly [(number | undefined)?, (number | undefined)?]): Keyed<T, F>
 
   // ordered views — ARRAYS in rank order; window sizes are reactive slots
-  az(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): OrderedData<T>
-  za(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): OrderedData<T>
-  top(n: Reactive<number>): OrderedData<T>
-  limit(n: Reactive<number>): OrderedData<T>
+  az(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): Ordered<T, F>
+  za(by: ColOf<T> | CmpFn<T>, n?: Reactive<number>): Ordered<T, F>
+  top(n: Reactive<number>): Ordered<T, F>
+  limit(n: Reactive<number>): Ordered<T, F>
 
   // aggregates — precisely-typed scalars
   length(): Scalar<number> // NB no length(fn) histogram: v3's lengthBuckets is not handle-dispatchable yet
@@ -353,27 +353,27 @@ export interface Ops<T, O extends boolean = false> {
   // reduce's init is the fold's identity ELEMENT — a plain value, never a
   // view (the runtime's assertPlainInit throws on a reactive init; here a
   // handle simply isn't assignable to A once acc pins it).
-  reduce<A>(fn: (acc: A, row: RowOf<T>, key: RowKey) => A, init: A): Scalar<A>
+  reduce<A>(fn: (acc: A, row: RowOf<T>, ...k: FnKeys<F>) => A, init: A): Scalar<A>
   reduce<A>(
-    add: (acc: A, row: RowOf<T>, key: RowKey) => A,
-    remove: (acc: A, row: RowOf<T>, key: RowKey) => A,
+    add: (acc: A, row: RowOf<T>, ...k: FnKeys<F>) => A,
+    remove: (acc: A, row: RowOf<T>, ...k: FnKeys<F>) => A,
     init: A,
   ): Scalar<A>
-  to<U>(fn: (plain: SnapshotOf<Rows<T, O>>, prev: U | undefined) => U): Scalar<U>
+  to<U>(fn: (plain: Plain<T, O, F>, prev: U | undefined) => U): Scalar<U>
 
   // set algebra (operands are any keyed views of the same row type)
-  intersect(...others: readonly KeyedView<RowOf<T>>[]): ReadonlyData<KeyedOf<T>>
-  union(...others: readonly KeyedView<RowOf<T>>[]): ReadonlyData<KeyedOf<T>>
-  except(...others: readonly KeyedView<RowOf<T>>[]): ReadonlyData<KeyedOf<T>>
+  intersect(...others: readonly SetOperand<T, F>[]): Keyed<T, F>
+  union(...others: readonly SetOperand<T, F>[]): Keyed<T, F>
+  except(...others: readonly SetOperand<T, F>[]): Keyed<T, F>
 
   // buckets
-  group(fn: (row: RowOf<T>, key: RowKey) => unknown): ReadonlyData<Record<string, Record<string, RowOf<T>>>>
+  group(fn: (row: RowOf<T>, ...k: FnKeys<F>) => unknown): ReadonlyData<Record<string, Bucket<T, F>>>
   distinct(): ReadonlyData<Record<string, RowOf<T>>>
   distinct<U>(fn: (row: RowOf<T>) => U): ReadonlyData<Record<string, U>>
 
   // iter (tap is gone since the lens: connect(fn) does its job)
-  keys(): ReadonlyData<Record<string, string>>
-  values(): ReadonlyData<KeyedOf<T>>
+  keys(): KeysOut<F>
+  values(): Keyed<T, F>
 }
 
 // ── the sink and commit shapes ───────────────────────────────────────────────
@@ -482,6 +482,207 @@ export type Mirror<T> = ReadonlyData<T> & { set(view: View<T>): void }
 // A mirror of an ordered view: ordered as it is, moved to any view of its rows.
 export type OrderedMirror<T> = OrderedData<T> & { set(view: View<RowOf<T>[]>): void }
 
+// ── rows in two levels (data 5, D3) ──────────────────────────────────────────
+// $(value, { rows: 'grouped' }) and backed(backing, { rows: 'grouped' }): a
+// source whose rows sit at two keys, a partition's and a row's, each any
+// text. R is the row type, and the value { [partition]: { [row]: R } }. The
+// root lens steps to a partition (d.at(p), d.p) and to a row (d.at(p, r),
+// d.p.r) and below it. Every key that goes out is text: a user function
+// given a key gets the row key, then its partition; each c.diff and c.order
+// entry carries its partition. Nothing names one key a row: there is no
+// sink(obj), and no c.recs() or c.text() at a root or a partition
+// (connect(records) gives v2 records keyed [p, r, ...path]). Every output
+// with no order of its own comes in pair order: the partition's text, then
+// the row's.
+
+export type Grouped<R> = Record<string, Record<string, R>>
+
+// F, the keys a family's rows are named by: 1 one level (the row's key);
+// 'part' inside one partition of rows in two levels; 'pair' over every row
+// of rows in two levels. Ops<T, O, F> types each by it.
+export type Fam = 1 | 'part' | 'pair'
+// What a user function is handed after the row: its key, and over rows in
+// two levels its partition too.
+export type FnKeys<F extends Fam> = F extends 1 ? [key: RowKey] : [key: string, partition: string]
+// What a row operator, a set operator and values() give: a view of the same
+// rows, keyed as its parent's.
+export type Keyed<T, F extends Fam> = F extends 'pair'
+  ? ReadonlyGroupedData<RowOf<T>>
+  : F extends 'part'
+    ? InPartition<RowOf<T>>
+    : ReadonlyData<KeyedOf<T>>
+// What map() gives: rows U, keyed as its parent's.
+export type Mapped<U, F extends Fam> = F extends 'pair' ? ReadonlyGroupedData<U> : F extends 'part' ? InPartition<U> : ReadonlyData<Record<string, U>>
+// What an order gives: its rows in rank order, keyed as its parent's.
+export type Ordered<T, F extends Fam> = F extends 'pair'
+  ? ReadonlyGroupedData<RowOf<T>, true>
+  : F extends 'part'
+    ? InPartition<RowOf<T>, true>
+    : OrderedData<T>
+// The plain value to() is handed: over every row of two levels, nested.
+export type Plain<T, O extends boolean, F extends Fam> = F extends 'pair'
+  ? O extends true
+    ? RowOf<T>[]
+    : Grouped<RowOf<T>>
+  : SnapshotOf<Rows<T, O>>
+// A set operator's operand: a view of the same rows; over rows in two
+// levels any view of the same source (a partition's, or one over every row).
+export type SetOperand<T, F extends Fam> = F extends 1 ? KeyedView<RowOf<T>> : KeyedView<RowOf<T>> | View<Grouped<RowOf<T>>>
+// A group's bucket: its rows by key, over every row of two levels by
+// partition then key.
+export type Bucket<T, F extends Fam> = F extends 'pair' ? Grouped<RowOf<T>> : Record<string, RowOf<T>>
+// What keys() gives: each row's key as its value, keyed as its parent's.
+export type KeysOut<F extends Fam> = F extends 'pair' ? ReadonlyGroupedData<string> : F extends 'part' ? InPartition<string> : ReadonlyData<Record<string, string>>
+
+// A diff entry and an order entry over rows in two levels: the row's key
+// as text, its partition beside it.
+export type PairEntry<R = unknown> = DiffEntry<R> & { readonly key: string; readonly partition: string }
+export type PairOrderEntry = OrderEntry & { readonly key: string; readonly partition: string }
+// The commit a connect(fn) over rows in two levels hands fn: as Commit, its
+// entries by pair, and no recs() or text() (a wire record names one key a
+// row; connect(records) gives v2 records by pair).
+export interface PairCommit<R = unknown> {
+  readonly first: boolean
+  readonly origin: Commit<R>['origin']
+  readonly diff: readonly PairEntry<R>[]
+  readonly order: readonly PairOrderEntry[] | undefined
+}
+
+// The root lens of a source of rows in two levels ('source' a $() one,
+// 'backed' a backed() one) or of a view over every row ('view'); O: an
+// ordered view.
+export type GroupedKind = 'source' | 'backed' | 'view'
+interface GroupedReads<R, K extends GroupedKind, O extends boolean> {
+  readonly [value]: O extends true ? R[] : Grouped<R>
+  readonly [node]: object
+  get(): O extends true ? R[] : Grouped<R> // reads once, holds nothing; each row frozen
+  snapshot(opts?: { freeze?: boolean }): Map<string, Map<string, R>> // a Map by partition of Maps by row key
+  connect(fn: (value: this, c: PairCommit<R>) => void, opts?: LinkOpts): Link<this>
+  connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<this> // keyed [p, r, ...path]
+  connect(obj: object, prop: string, opts?: LinkOpts): Link<this>
+  connect(opts?: LinkOpts): Loop<this, R>
+  each(fn: (key: string, row: R, partition: string) => void): void // in pair order
+  rowCount(): number
+  // a lens at the first or last row (pair order, or the view's)
+  first(): K extends 'source' ? Lens<R> : ReadonlyLens<R>
+  last(): K extends 'source' ? Lens<R> : ReadonlyLens<R>
+  at(partition: string | number): PartitionOf<R, K>
+  at(partition: string | number, key: string | number): K extends 'source' ? Lens<R> : ReadonlyLens<R>
+  at(partition: string | number, key: string | number, ...path: readonly (string | number)[]): K extends 'source' ? Lens<any> : ReadonlyLens<any>
+  median(col?: string): Scalar<number | undefined>
+  percentile(col: string, p: number): Scalar<number | undefined>
+  percentile(p: number): Scalar<number | undefined>
+  quantile(col: string, q: number): Scalar<number | undefined>
+  quantile(q: number): Scalar<number | undefined>
+  dispose(): void
+  mirror(): GroupedMirror<R, O>
+  // NB deliberately ABSENT (the runtime throws on each): sink(obj), and at
+  // the root set(v), remove(), raf(), insert() and patch() — a write goes
+  // to a partition, d.at(p).set(rows), or to a row, d.at(p, r).set(row)
+}
+type GroupedSteps<R, K extends GroupedKind> = ProbeReads<any> & { readonly [partition: string]: PartitionOf<R, K> }
+// The root writes a source of rows in two levels keeps: records keyed
+// [p, r, ...path] (an insert names [p] with the row key in at).
+interface GroupedWrites {
+  ingest(
+    records: readonly ChangeRecordV2[],
+    opts?: {
+      readonly origin?: symbol
+      readonly onReject?: (reject: { readonly index: number; readonly record: WireRecord | ChangeRecordV2; readonly error: unknown }) => void
+    },
+  ): { readonly applied: number; readonly rejected: number }
+  promote(): void // nothing to do: the partition index is made with the source
+}
+
+// A $() source of rows in two levels: its root lens.
+export type GroupedData<R> = GroupedReads<R, 'source', false> & Ops<Record<string, R>, false, 'pair'> & GroupedWrites & GroupedSteps<R, 'source'>
+// A view over every row of rows in two levels (O: ordered), or a backed()
+// source's root lens ('backed'): reads, operators and read-only steps.
+export type ReadonlyGroupedData<R, O extends boolean = false, K extends 'backed' | 'view' = 'view'> = GroupedReads<R, K, O> &
+  Ops<Record<string, R>, O, 'pair'> &
+  GroupedSteps<R, K>
+export type GroupedMirror<R, O extends boolean = false> = ReadonlyGroupedData<R, O> & { set(view: View<O extends true ? R[] : Grouped<R>>): void }
+
+// A partition lens, d.at(p): its rows { [row]: R } (undefined when it has
+// none), its links, and on a source its operators.
+interface PartitionReads<R> {
+  readonly [value]: Record<string, R> | undefined
+  readonly [node]: object
+  get(): Record<string, R> | undefined
+  snapshot(opts?: { freeze?: boolean }): Map<string, R>
+  // a link at a partition: c holds only its rows
+  connect(fn: (value: this, c: PairCommit<R>) => void, opts?: LinkOpts): Link<this>
+  connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<this> // keyed [r, ...path]
+  connect(obj: object, prop: string, opts?: LinkOpts): Link<this>
+  connect(opts?: LinkOpts): Loop<this, R>
+  each(fn: (key: string, row: R, partition: string) => void): void
+  rowCount(): number
+}
+interface PartitionOps<R, W extends boolean> {
+  first(): W extends true ? Lens<R> : ReadonlyLens<R>
+  last(): W extends true ? Lens<R> : ReadonlyLens<R>
+  at(key: string | number): W extends true ? Lens<R> : ReadonlyLens<R>
+  at(key: string | number, ...path: readonly (string | number)[]): W extends true ? Lens<any> : ReadonlyLens<any>
+  median(col?: string): Scalar<number | undefined>
+  percentile(col: string, p: number): Scalar<number | undefined>
+  percentile(p: number): Scalar<number | undefined>
+  quantile(col: string, q: number): Scalar<number | undefined>
+  quantile(q: number): Scalar<number | undefined>
+}
+// A $() source's partition: its writes, each one batch — set(rows) sets
+// each row given and removes every other, remove() removes every row,
+// patch([[r, row], …]) sets the rows given.
+interface PartitionWrites<R> {
+  set(rows: Record<string, R>): void
+  remove(): void
+  raf(): RafWriter<Record<string, R>>
+  patch(pairs: readonly (readonly [string | number, R])[]): void
+}
+export type Partition<R> = PartitionReads<R> & PartitionOps<R, true> & PartitionWrites<R> & Ops<Record<string, R>, false, 'part'> & Steps<Record<string, R>>
+// A backed() source's partition: its reads, links and operators.
+export type ReadonlyPartition<R> = PartitionReads<R> & PartitionOps<R, false> & Ops<Record<string, R>, false, 'part'> & ReadonlySteps<Record<string, R>>
+// A view's partition (v.at(p)): its rows of the partition, in the view's
+// order, and its links; no operator (one runs on the view's root, or on a
+// source's partition).
+export type ViewPartition<R> = PartitionReads<R> & {
+  first(): ReadonlyLens<R>
+  last(): ReadonlyLens<R>
+  at(key: string | number): ReadonlyLens<R>
+  at(key: string | number, ...path: readonly (string | number)[]): ReadonlyLens<any>
+} & ReadonlySteps<Record<string, R>>
+export type PartitionOf<R, K extends GroupedKind> = K extends 'source' ? Partition<R> : K extends 'backed' ? ReadonlyPartition<R> : ViewPartition<R>
+
+// A view inside one partition (an operator's at d.at(p)): its rows by row
+// key, { [row]: R } (an ordered one's an array in rank order), as at one
+// level, but a user function is handed the partition after the key, each
+// entry of c carries it, and nothing names one key a row (no sink(obj), no
+// c.recs()). A union whose operands are in other partitions too is a view
+// over every row: read it as a ReadonlyGroupedData.
+interface InPartitionReads<R, O extends boolean> {
+  readonly [value]: O extends true ? R[] : Record<string, R>
+  readonly [node]: object
+  get(): O extends true ? R[] : Record<string, R>
+  snapshot(opts?: { freeze?: boolean }): O extends true ? R[] : Record<string, R>
+  connect(fn: (value: this, c: PairCommit<R>) => void, opts?: LinkOpts): Link<this>
+  connect(records: ChangeRecordV2[], opts?: RecordsOpts): Link<this>
+  connect(obj: object, prop: string, opts?: LinkOpts): Link<this>
+  connect(opts?: LinkOpts): Loop<this, R>
+  each(fn: (key: string, row: R, partition: string) => void): void
+  rowCount(): number
+  first(): ReadonlyLens<R>
+  last(): ReadonlyLens<R>
+  at(key: string | number): ReadonlyLens<R>
+  at(...keys: readonly (string | number)[]): ReadonlyLens<any>
+  median(col?: string): Scalar<number | undefined>
+  percentile(col: string, p: number): Scalar<number | undefined>
+  percentile(p: number): Scalar<number | undefined>
+  quantile(col: string, q: number): Scalar<number | undefined>
+  quantile(q: number): Scalar<number | undefined>
+  dispose(): void
+  mirror(): InPartition<R, O> & { set(view: View<O extends true ? R[] : Record<string, R>>): void }
+}
+export type InPartition<R, O extends boolean = false> = InPartitionReads<R, O> & Ops<Record<string, R>, O, 'part'> & ReadonlySteps<Record<string, R>>
+
 // ── the typed facade over the runtime $ ──────────────────────────────────────
 //
 // WHY A NON-LITERAL DYNAMIC IMPORT: v3's implementation is strip-types-only
@@ -500,7 +701,7 @@ const API: string = '../api/index.ts'
 const { $: runtime$, backed: runtimeBacked, rowOf: runtimeRowOf, bytesPerRow: runtimeBytesPerRow, scope: runtimeScope } = (await import(API)) as {
   $: (v: unknown, opts?: SourceOpts) => unknown
   backed: (backing: RowBacking, opts?: BackedOpts) => unknown
-  rowOf: (target: unknown, key: RowKey) => unknown
+  rowOf: (target: unknown, key: RowKey, row?: RowKey) => unknown
   bytesPerRow: (target: unknown) => number | undefined
   scope: (fn: (end: () => void) => unknown) => () => void
 }
@@ -509,13 +710,16 @@ const { $: runtime$, backed: runtimeBacked, rowOf: runtimeRowOf, bytesPerRow: ru
 // source on the Runtime passed (the kernel's class, SurfaceRuntime), with
 // that name in the graph. batch() and runtime() stay on the module's default
 // runtime.
+// { rows: 'grouped' }: a source of rows in two levels (above).
 export interface SourceOpts {
   readonly name?: string
   readonly runtime?: SurfaceRuntime
 }
 
-export function typedDollar<T extends object>(v: T, opts?: SourceOpts): Data<T> {
-  return runtime$(v, opts) as Data<T>
+export function typedDollar<R = unknown>(v: Grouped<R>, opts: SourceOpts & { readonly rows: 'grouped' }): GroupedData<R>
+export function typedDollar<T extends object>(v: T, opts?: SourceOpts): Data<T>
+export function typedDollar(v: object, opts?: SourceOpts & { readonly rows?: 'grouped' }): unknown {
+  return runtime$(v, opts)
 }
 
 // ── backed (data 5): a source whose rows live in a backing ───────────────────
@@ -532,20 +736,24 @@ export type RowNumber = number & { readonly [rowNumberBrand]: true }
 export interface RowRead {
   num: RowNumber
   key: string
+  part: string // rows in two levels: the row's partition (one level: unread)
   ver: number // NaN: none
   buf: Uint8Array
   at: number
   len: number
 }
 
+// Rows in two levels: a row by its pair (find(part, key, out), numOf(part,
+// key)), a number's partition (partOf), a pass over one partition.
 export interface RowBacking {
   bind(t: Teller): void
   size(): number
-  find(key: string, out: RowRead): boolean
+  find(...a: [key: string, out: RowRead] | [part: string, key: string, out: RowRead]): boolean
   read(num: RowNumber, out: RowRead): boolean
-  numOf(key: string): RowNumber | -1
+  numOf(...a: [key: string] | [part: string, key: string]): RowNumber | -1
   keyOf(num: RowNumber): string | undefined
-  pass(out: RowRead, visit: () => void): void
+  partOf?(num: RowNumber): string | undefined
+  pass(out: RowRead, visit: () => void, part?: string): void
   listen(on: boolean, fields: readonly string[] | null): void
 }
 
@@ -565,8 +773,10 @@ export interface BackedOpts {
   readonly runtime?: SurfaceRuntime
 }
 
-export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>> {
-  return runtimeBacked(backing, opts) as ReadonlyData<Record<string, R>>
+export function typedBacked<R = unknown>(backing: RowBacking, opts: BackedOpts & { readonly rows: 'grouped' }): ReadonlyGroupedData<R, false, 'backed'>
+export function typedBacked<R = unknown>(backing: RowBacking, opts?: BackedOpts): ReadonlyData<Record<string, R>>
+export function typedBacked(backing: RowBacking, opts?: BackedOpts & { readonly rows?: 'grouped' }): unknown {
+  return runtimeBacked(backing, opts)
 }
 
 // ── rowOf (data 5): one row by key, no lens made ─────────────────────────────
@@ -584,8 +794,17 @@ export function typedRowOf<T extends object, K extends KeyOf<T>>(target: Data<T>
 export function typedRowOf<T>(target: ReadonlyData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export function typedRowOf<T>(target: OrderedData<T> & { readonly insert?: never }, key: RowKey): RowOf<T> | undefined
 export function typedRowOf<T>(target: SurfaceDataNode<T>, key: RowKey): T | undefined
-export function typedRowOf(target: object, key: RowKey): unknown {
-  return runtimeRowOf(target, key)
+// Over rows in two levels: two keys at a root, one at a partition.
+export function typedRowOf<R>(target: GroupedData<R>, partition: string | number, key: string | number): R | undefined
+export function typedRowOf<R>(target: ReadonlyGroupedData<R, false, 'backed'>, partition: string | number, key: string | number): R | undefined
+export function typedRowOf<R>(target: ReadonlyGroupedData<R>, partition: string | number, key: string | number): R | undefined
+export function typedRowOf<R>(target: ReadonlyGroupedData<R, true>, partition: string | number, key: string | number): R | undefined
+export function typedRowOf<R>(target: Partition<R>, key: string | number): R | undefined
+export function typedRowOf<R>(target: ReadonlyPartition<R>, key: string | number): R | undefined
+export function typedRowOf<R>(target: InPartition<R>, key: string | number): R | undefined
+export function typedRowOf<R>(target: InPartition<R, true>, key: string | number): R | undefined
+export function typedRowOf(target: object, key: RowKey, row?: string | number): unknown {
+  return row === undefined ? runtimeRowOf(target, key) : runtimeRowOf(target, key, row)
 }
 
 // ── bytesPerRow (data 5, data-store.9): a store's bytes a row ────────────────

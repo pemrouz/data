@@ -30,8 +30,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { $, node, rowOf, versionOf, ingest } from '../api/index.ts'
-import { grouped, groupedBacked, GroupedSource } from '../api/grouped.ts'
+import { $, backed, node, rowOf, versionOf, ingest } from '../api/index.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { PartNode } from '../kernel/node.ts'
 import { joinPair, partOfKey, rowOfKey } from '../kernel/pairkey.ts'
@@ -214,7 +214,7 @@ function replayInto(fresh: any, recs: any[], name: string): unknown {
 }
 // a root's records into a fresh source of two levels; a partition's, one
 // step up, into a source of one level
-const replayTwo = (recs: any[], name: string): unknown => replayInto(grouped({}, { runtime: new Runtime() }), recs, name)
+const replayTwo = (recs: any[], name: string): unknown => replayInto($({}, { rows: 'grouped', runtime: new Runtime() }), recs, name)
 const replayOne = (recs: any[], name: string): unknown => replayInto($({}, { runtime: new Runtime() }), recs, name)
 
 interface Side {
@@ -247,7 +247,7 @@ test('two levels, T6: a backed source against a plain one and against itself num
     }
     const b1 = new RefBacking({ pairs: true, numbering: 'arrival', ...opts })
     const b2 = new RefBacking({ pairs: true, numbering: { seed: seed * 13 }, tell: 'number', ...opts })
-    const P: Side = { d: grouped({}, { runtime: new Runtime() }), rt: null as any, w: { logs: {}, recs: {}, ends: [] }, at: { take: 0 } }
+    const P: Side = { d: $({}, { rows: 'grouped', runtime: new Runtime() }), rt: null as any, w: { logs: {}, recs: {}, ends: [] }, at: { take: 0 } }
     P.rt = P.d[node].runtime
     // the first rows, each with its version, on every side, taken before data binds
     const firstWrites: W[] = []
@@ -262,9 +262,9 @@ test('two levels, T6: a backed source against a plain one and against itself num
     const B1: Side = { d: null, rt: new Runtime(), w: { logs: {}, recs: {}, ends: [] }, at: { take: 0 } }
     const hook1: { after: (() => void) | null } = { after: null }
     const hook2: { after: (() => void) | null } = { after: null }
-    B1.d = groupedBacked(wrap(b1, hook1), { runtime: B1.rt })
+    B1.d = backed(wrap(b1, hook1), { rows: 'grouped', runtime: B1.rt })
     const B2: Side = { d: null, rt: new Runtime(), w: { logs: {}, recs: {}, ends: [] }, at: { take: 0 } }
-    B2.d = groupedBacked(wrap(b2, hook2), { runtime: B2.rt })
+    B2.d = backed(wrap(b2, hook2), { rows: 'grouped', runtime: B2.rt })
     const sides = [P, B1, B2]
     const srcP = P.d[node] as GroupedSource<any>
     const make = (tag: string): void => {
@@ -344,7 +344,7 @@ test('two levels, T6: listening comes and goes with a partition node (the whole 
   const rows: Record<string, Record<string, unknown>> = { p: { a: { v: 1 }, b: { v: 2 } }, q: { a: { v: 3 }, c: { v: 4 }, d: { v: 5 } }, r: { x: { v: 6 } } }
   const b = new RefBacking({ pairs: true, numbering: { seed: 5 }, rows })
   const rt = new Runtime()
-  const d = groupedBacked(b as RowBacking<'grouped'>, { runtime: rt })
+  const d = backed(b, { rows: 'grouped', runtime: rt })
   const src = d[node] as BackedSource<any>
   assert.deepEqual(b.listens, [], 'nothing listens at the making')
   const passes = { ...b.calls }
@@ -389,10 +389,10 @@ test('two levels, T6: listening comes and goes with a partition node (the whole 
 // ── B6 by pair; the backing's members; writes refused ───────────────────────
 
 // a backing of two levels by hand, whose numbers and keys the test picks
-function byHand(): { b: RowBacking<'grouped'>; t: () => Teller; keys: Map<number, [string, string]> } {
+function byHand(): { b: RowBacking; t: () => Teller; keys: Map<number, [string, string]> } {
   let teller: Teller | null = null
   const keys = new Map<number, [string, string]>()
-  const b: RowBacking<'grouped'> = {
+  const b: RowBacking = {
     bind: (t) => void (teller = t),
     size: () => 0,
     find: () => false,
@@ -408,7 +408,7 @@ function byHand(): { b: RowBacking<'grouped'>; t: () => Teller; keys: Map<number
 
 test('two levels, T6: B6 by pair — a pair at two numbers in one take breaks the source, naming the pair; one row key in two partitions does not', () => {
   const { b, t, keys } = byHand()
-  const d = groupedBacked(b, { runtime: new Runtime() })
+  const d = backed(b, { rows: 'grouped', runtime: new Runtime() })
   const seen: unknown[] = []
   d.connect((_v: unknown, c: any) => seen.push(c.diff.map((e: any) => [e.partition, e.key])))
   const bytes = new Uint8Array([0, ...encodeValue(1)]) // the value 1 at offset 1
@@ -444,7 +444,7 @@ test("two levels, T6: a backing that gives a number no partition, a partition th
   // partOf() gives a number no partition, as a take's end reads its keys
   {
     const { b, t, keys } = byHand()
-    const d = groupedBacked({ ...b, partOf: () => undefined }, { runtime: new Runtime() })
+    const d = backed({ ...b, partOf: () => undefined }, { rows: 'grouped', runtime: new Runtime() })
     d.connect(() => {})
     keys.set(1, ['p', 'a'])
     t().begin(val)
@@ -455,14 +455,14 @@ test("two levels, T6: a backing that gives a number no partition, a partition th
   // a pass fills a partition that is not text
   {
     const { b } = byHand()
-    const d = groupedBacked({ ...b, pass: (out: RowRead, visit: () => void) => (fill(out, 1, 'a', 7), visit()) }, { runtime: new Runtime() })
+    const d = backed({ ...b, pass: (out: RowRead, visit: () => void) => (fill(out, 1, 'a', 7), visit()) }, { rows: 'grouped', runtime: new Runtime() })
     assert.throws(() => d.at('p').filter(() => true), /the backing broke B6 .*pass\(\) gave row number 1 the partition 7 \(number\): every key the backing gives is text/)
     assert.throws(() => d.get(), /is broken/)
   }
   // a pass over partition p visits a row of q
   {
     const { b } = byHand()
-    const d = groupedBacked({ ...b, pass: (out: RowRead, visit: () => void) => (fill(out, 1, 'a', 'q'), visit()) }, { runtime: new Runtime() })
+    const d = backed({ ...b, pass: (out: RowRead, visit: () => void) => (fill(out, 1, 'a', 'q'), visit()) }, { rows: 'grouped', runtime: new Runtime() })
     assert.throws(() => d.at('p').get(), /data: the backing's pass\(\) over partition "p" visited a row of partition "q" \(BACKING\.md section 3\)/)
     assert.throws(() => d.at('q').get(), /is broken/)
   }
@@ -473,11 +473,11 @@ test('two levels, T6: the backing is checked for its members at the making; ever
   const half = { ...one, bind: one.bind.bind(one), size: one.size.bind(one), find: one.find.bind(one), read: one.read.bind(one), numOf: one.numOf.bind(one), keyOf: one.keyOf.bind(one), pass: one.pass.bind(one), listen: one.listen.bind(one) } as any
   delete half.partOf
   assert.throws(
-    () => groupedBacked(half, { runtime: new Runtime() }),
+    () => backed(half, { rows: 'grouped', runtime: new Runtime() }),
     /backed\(backing, \{ rows: 'grouped' \}\) takes a backing of rows in two levels — find\(part, key, out\), numOf\(part, key\), partOf\(num\) and pass\(out, visit, part\) beside read\(\), keyOf\(\), size\(\), listen\(\) and bind\(\) \(it lacks partOf\)/,
   )
   const b = new RefBacking({ pairs: true, rows: { p: { a: 1 } } })
-  const d = groupedBacked(b as RowBacking<'grouped'>, { runtime: new Runtime() })
+  const d = backed(b, { rows: 'grouped', runtime: new Runtime() })
   const backingWrite = (verb: string) => new RegExp(`data: ${verb}\\(\\) on a backed source — its rows change only in its backing`)
   assert.throws(() => d.at('p', 'a').set(2), backingWrite('set'))
   assert.throws(() => d.at('p', 'a', 'x').set(2), backingWrite('set'))
@@ -497,7 +497,7 @@ test('two levels, T6: the backing is checked for its members at the making; ever
 
 // a reference backing behind a wrapper that runs hook.after once, after
 // the next notice or read-again item a take tells
-function wrap(ref: RefBacking, hook: { after: (() => void) | null }): RowBacking<'grouped'> {
+function wrap(ref: RefBacking, hook: { after: (() => void) | null }): RowBacking {
   const fire = (): void => {
     const f = hook.after
     hook.after = null
@@ -533,7 +533,7 @@ function hooked(rows: Record<string, Record<string, unknown>> = {}): { ref: RefB
   const ref = new RefBacking({ pairs: true, rows })
   const hook: { after: (() => void) | null } = { after: null }
   const rt = new Runtime()
-  const d = groupedBacked(wrap(ref, hook), { runtime: rt })
+  const d = backed(wrap(ref, hook), { rows: 'grouped', runtime: rt })
   return { ref, d, rt, hook }
 }
 
@@ -607,7 +607,7 @@ test("two levels, T6, clause 4: a partition's filter that throws on a row leaves
 
 test("two levels, T6, clauses 5 and 6: a take's effect writes a plain source in the next commit; a take carries the runtime's default origin", () => {
   const { ref, d, rt } = hooked({ p: { a: { v: 1 } } })
-  const plain = grouped({}, { runtime: rt })
+  const plain = $({}, { rows: 'grouped', runtime: rt })
   const order: string[] = []
   d.at('p').connect((_v: unknown, c: any) => {
     order.push(`take ${c.first}`)
@@ -647,7 +647,7 @@ test('two levels, T6, clause 7: a link or a partition operator made inside a tak
 
 test('two levels, T6: a partition node made from a plain source of the same rows and a backed one agree; both are dropped by their last view', () => {
   const b = new RefBacking({ pairs: true, rows: { p: { a: 1, b: 2 }, q: { a: 3 } } })
-  const d = groupedBacked(b as RowBacking<'grouped'>, { runtime: new Runtime() })
+  const d = backed(b, { rows: 'grouped', runtime: new Runtime() })
   const v1 = d.at('p').map((x: number) => x * 10)
   const v2 = d.at('p').length()
   assert.deepEqual(v1.get(), { a: 10, b: 20 })

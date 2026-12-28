@@ -265,3 +265,17 @@ scope(5)
 // @ts-expect-error — its end is a function, not the value fn gave
 const scopeValue: number = scope(() => 1)
 void scopeValue
+
+// ── rows in two levels (data 5, D3) ──────────────────────────────────────────
+type Msg = { text: string; at: number }
+const chat = $<Msg>({ general: { m1: { text: 'hi', at: 1 } } }, { rows: 'grouped' })
+// @ts-expect-error — no operator at a row of two levels
+chat.at('general', 'm1').filter(() => true)
+// @ts-expect-error — no write at the root of two levels: a write goes to a partition or a row
+chat.set({})
+// @ts-expect-error — nor an insert there
+chat.insert({ text: '', at: 0 })
+// @ts-expect-error — rowOf with one key at a root of two levels
+rowOf(chat, 'general')
+// @ts-expect-error — rows is 'grouped', or left out
+$({ general: {} }, { rows: 'flat' })

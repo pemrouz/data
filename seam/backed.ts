@@ -333,7 +333,7 @@ class BackedPairs implements PairKeys {
 }
 
 // The calls a backing of rows in two levels gives (seam/backing.ts,
-// RowBacking<'grouped'>): a row by its pair, a number's partition, a pass
+// RowBacking's two-level forms): a row by its pair, a number's partition, a pass
 // over one partition.
 interface PairCalls {
   find(part: string, key: string, out: RowRead): boolean
@@ -363,7 +363,7 @@ export class BackedSource<T = unknown> extends DataNode<T> implements RowDomain 
   declare partNodes: Map<string, DataNode<T>> | null
   declare pairCalls: PairCalls | null
 
-  constructor(runtime: Runtime, backing: RowBacking<any>, name = 'backed', rows?: 'grouped') {
+  constructor(runtime: Runtime, backing: RowBacking, name = 'backed', rows?: 'grouped') {
     if (rows === 'grouped') {
       const b = backing as unknown as Record<string, unknown>
       const lacks = ['find', 'numOf', 'partOf', 'pass', 'read', 'keyOf', 'size', 'listen', 'bind'].filter((m) => typeof b[m] !== 'function')

@@ -1959,7 +1959,7 @@ function sinkVerb(on        , args           )                     {
 // ── the lens at two levels (data 5, D3) ──────────────────────────────────────
 //
 // The root lens of a node of a family of rows in two levels over every row
-// (a source made by api/grouped.ts, or a view over all of its rows) has a
+// (a source made with { rows: 'grouped' }, or a view over all of its rows) has a
 // handler of its own, so a lens of one level runs no new check: its first
 // step is a partition, its second a row, and below that a path in the row
 // (STATUS.md, "fero's slice 4, part 2: sources in two levels", item 1's

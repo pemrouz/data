@@ -283,15 +283,59 @@ The backing implements three small interfaces, typed in
 - `RowBacking`: `bind(teller)`, called once; reads as of the last take,
   `size()`, `find(key, out)`, `read(num, out)`, `numOf(key)`, `keyOf(num)`
   and `pass(out, visit)`; and `listen(on, fields)`, which data calls as its
-  listeners come and go, with the fields they read.
-- `RowRead`: one row as a read fills it: `num`, `key`, `ver`, and its bytes
-  in `buf` at `[at, at + len)`.
+  listeners come and go, with the fields they read. A backing of rows in
+  two levels (below) names a row by its pair: `find(part, key, out)`,
+  `numOf(part, key)`, `partOf(num)` beside `keyOf(num)`, and
+  `pass(out, visit, part)` for one partition's rows.
+- `RowRead`: one row as a read fills it: `num`, `key` (and `part`, in two
+  levels), `ver`, and its bytes in `buf` at `[at, at + len)`.
 - `Teller`: how the backing tells a take: `begin(bytes)`, one
   `notice(...)` per row the take changed (or one `again(...)` per row to read again),
   then `end()`, or `abort(reason)` when it cannot finish.
 
 [BACKING.md](BACKING.md) is the design: what a backing promises (B1 to B7),
 what data does, and the checks that hold it (C1 to C7).
+
+**Rows in two levels.** `$(value, { rows: 'grouped' })` makes a source
+whose rows sit at two keys, a partition's and a row's, each any text: a
+chat's messages by room, say. `backed(backing, { rows: 'grouped' })` makes
+one over a backing that names a row by its pair. The value is
+`{ [partition]: { [row]: row } }`; a partition with no row is not there.
+
+```js
+import { $, rowOf } from 'data'
+
+const chat = $({
+  general: { m1: { by: 'ana', text: 'hi', at: 1 } },
+  random: { m2: { by: 'bo', text: 'yo', at: 2 } },
+}, { rows: 'grouped' })
+
+chat.at('general', 'm3').set({ by: 'bo', text: 'hello', at: 3 }) // a row
+const latest = chat.at('general').za('at', 50) // inside one room
+const all = chat.az('at')                      // over every room
+latest.get()                    // [{ … 'hello' }, { … 'hi' }]
+all.get()                       // 'hi', 'yo', 'hello', in order of at
+rowOf(chat, 'general', 'm1')    // { by: 'ana', text: 'hi', at: 1 }
+chat.connect((rooms, c) => {
+  for (const e of c.diff) console.log(e.op, e.partition, e.key) // each row an add, then 'remove random m2'
+})
+chat.at('random').remove()      // every row of a room, one commit
+```
+
+`d.at(p)` is a partition: it reads its rows (`undefined` when it has
+none), writes them (`set(rows)`, `remove()`, `patch(pairs)`, each one
+commit), links, and takes every operator, which then sees that
+partition's rows only. `d.at(p, r)` is a row, as at one level. An operator
+on the root runs over every row; its view reads `v.at(p)` and
+`v.at(p, r)`. A function you give data is handed the row's key, then its
+partition (`filter((row, key, partition) => …)`, `each((key, row,
+partition) => …)`); every `c.diff` and `c.order` entry carries its
+`partition`; `connect(records)` gives v2 records keyed `[p, r, ...path]`,
+and `ingest()` and `lane()` take them. Ties in an order, `limit`,
+`reverse`, and every output with no order of its own, go by the
+partition's text and then the row's. What names one key a row is refused
+(`sink(obj)`, `c.recs()`, `wireSink`), naming `connect(records)` and
+`c.diff`, and so are `set`, `remove`, `insert` and `patch` at the root.
 
 **One commit object a commit.** `view.connect((value, c) => …)` on a
 root lens is called once when it attaches, with the view's rows so far
@@ -319,8 +363,7 @@ undefined when it has none. A remove's is the version the remove named
 (undefined if it named none), not the one the row had; a row that left
 the view but stays in its source (a filter's remove) carries the version
 the source holds for it. An entry's `partition` is its row's own key
-(on a source of rows in two levels, partition then row, not exported yet,
-it names the row's partition). The object form, `sink({ init, apply,
+(over rows in two levels, its row's partition). The object form, `sink({ init, apply,
 wantsOrder, origin })`, works as before. `c.text()` loses what JSON loses
 (NaN and the infinities become null, a field holding undefined is left
 out, a Date becomes its ISO text, a Map or a Set becomes `{}`), and

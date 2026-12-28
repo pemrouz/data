@@ -23,7 +23,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { $, HOT, el, exportContract, ingest, lane, list, node, render, rowOf, text, versionOf } from '../api/index.ts'
-import { grouped, GroupedSource } from '../api/grouped.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { installMockDom } from '../render/mock-dom.ts'
 import { Rand } from './value-kit.ts'
@@ -98,7 +98,7 @@ test('two levels, T5: records, objects kept set and links at every level, seeded
           if (!Object.hasOwn(v, p)) put(v, p, {})
           put(v[p], r, rowValue(rand))
         }
-    const d = grouped(v, { runtime: rt })
+    const d = $(v, { rows: 'grouped', runtime: rt })
     const src = d[node] as GroupedSource<any>
     const at = (p: string, r?: string) => (r === undefined ? d.at(p) : d.at(p, r))
     const f = d.filter(keep)
@@ -114,7 +114,7 @@ test('two levels, T5: records, objects kept set and links at every level, seeded
         recs,
         read: () => lens.get(),
         replay: () => {
-          const fresh = grouped({}, { runtime: new Runtime() })
+          const fresh = $({}, { rows: 'grouped', runtime: new Runtime() })
           replay(fresh, recs, name)
           return fresh.get()
         },
@@ -247,7 +247,7 @@ test('two levels, T5: records, objects kept set and links at every level, seeded
 })
 
 test('two levels, T5: an unordered root opens with get() and gives one record a delta, one step down', () => {
-  const d = grouped({ p: { a: { v: 1 }, b: { v: 2 } } }, { runtime: new Runtime() })
+  const d = $({ p: { a: { v: 1 }, b: { v: 2 } } }, { rows: 'grouped', runtime: new Runtime() })
   const recs: any[] = []
   d.connect(recs)
   const part: any[] = []
@@ -315,9 +315,9 @@ test('two levels, T5: the lane and ingest() write as the lens does, versions bes
   for (let seed = 1; seed <= 40; seed++) {
     const rand = new Rand(seed * 104729)
     const rt = new Runtime()
-    const A = grouped({}, { runtime: rt }) // the lens's writes
-    const B = grouped({}, { runtime: rt }) // the lane's
-    const C = grouped({}, { runtime: rt }) // ingest()'s
+    const A = $({}, { rows: 'grouped', runtime: rt }) // the lens's writes
+    const B = $({}, { rows: 'grouped', runtime: rt }) // the lane's
+    const C = $({}, { rows: 'grouped', runtime: rt }) // ingest()'s
     const srcA = A[node] as GroupedSource<any>
     const said: unknown[] = []
     const go = lane(B, { onReject: (r) => said.push(r.error) })
@@ -362,7 +362,7 @@ test('two levels, T5: the lane and ingest() write as the lens does, versions bes
 
 test("two levels, T5: ingest() and the lane refuse a record that does not name a row's place, that record alone", () => {
   const rt = new Runtime()
-  const d = grouped({ p: { a: { v: 1 } } }, { runtime: rt })
+  const d = $({ p: { a: { v: 1 } } }, { rows: 'grouped', runtime: rt })
   const rejects: { index: number; error: unknown }[] = []
   const onReject = (r: { index: number; error: unknown }) => rejects.push(r)
   const rep = ingest(
@@ -424,7 +424,7 @@ test("two levels, T5: ingest() and the lane refuse a record that does not name a
 
 test('two levels, T5: rowOf() and versionOf() take the pair at the root, the row key at a partition', () => {
   const rt = new Runtime()
-  const d = grouped({ p: { a: { v: 1 }, b: { v: 2 } }, q: { a: { v: 3 } } }, { runtime: rt })
+  const d = $({ p: { a: { v: 1 }, b: { v: 2 } }, q: { a: { v: 3 } } }, { rows: 'grouped', runtime: rt })
   const src = d[node] as GroupedSource<any>
   const ver = lane(d)
   ver([{ type: HOT.update, key: ['p', 'a'], value: { v: 1 } }], [5])
@@ -466,7 +466,7 @@ test('two levels, T5: rowOf() and versionOf() take the pair at the root, the row
 // ── exportContract() ────────────────────────────────────────────────────────
 
 test('two levels, T5: exportContract() is the base\'s, with a source of two levels made before the read', () => {
-  grouped({ p: { r: { v: 1 } } })
+  $({ p: { r: { v: 1 } } }, { rows: 'grouped' })
   const t = JSON.stringify(exportContract())
   // the text of its JSON at 91e0759, by its SHA-256 (2,150 characters)
   assert.equal(t.length, 2150)
@@ -477,7 +477,7 @@ test('two levels, T5: exportContract() is the base\'s, with a source of two leve
 
 test("two levels, T5: a binding reads as get() at its lens; list() gives each row's partition", () => {
   const rt = new Runtime()
-  const d = grouped({ p: { a: { v: 1, n: 'x' } }, q: { a: { v: 2, n: 'y' } } }, { runtime: rt })
+  const d = $({ p: { a: { v: 1, n: 'x' } }, q: { a: { v: 2, n: 'y' } } }, { rows: 'grouped', runtime: rt })
   const host = dom.document.createElement('host')
   const parts: unknown[] = []
   const h = render(host, [
