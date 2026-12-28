@@ -7580,6 +7580,95 @@ option's "a source of rows in two levels is not built yet", and
   unchanged; a consumer that compares whole entries meets the new
   field.
 
+### fero's slice 4, part 2: sources in two levels, the review's fixes, decided before the code
+
+A review read D3 at 4c0cb48. These are the rules its fixes need that the
+frame (above, "sources in two levels, decided before the code") and the
+owner's picks do not state. Each is held to the frame and none is
+looser: every refusal the frame makes stands.
+
+**A family's mark** (the review's first finding: a mirror's checks
+misfire). A group's or a distinct's keys are its own, so such a view over
+a source of two levels has no key domain (`domain` is null), and the
+checks that read `domain` took it for a view of one level.
+
+- Decided: every operator whose rows come from a source of rows in two
+  levels carries that source's family (`family`: the source's key
+  domain), set once when it is made, from its first parent, as `inPart`
+  is; group, lengthBuckets and distinct among them. A source of two
+  levels carries its own; a node of one level carries none.
+- Decided: a mirror's move checks, in this order: the family (both none,
+  or the same one), refused with today's family words; inside one
+  family, the keys (a view of rows keys them by pair, a bucket view and
+  a distinct by its own keys), refused with a new text, since no text
+  today names it; the partition, only between two nodes of one family,
+  with today's partition words; then, between two nodes of no family,
+  today's checks of one level (a backed source's row numbers, its
+  arrival order) with their words. So a plain family never reaches the
+  backed source's words, and a view of one level is never called one
+  of a source of two levels.
+- Decided: a set operator's operands check the same way: the family
+  first (an operand of another source of two levels, or of a source of
+  one level, beside one of a family, is refused with today's family
+  words, as the frame's item 2 says, group and distinct views among
+  them); inside one family the keys, refused with a new text; then
+  today's check of one level.
+- The new texts (for the owner, with the others):
+  "data: mirror.set() between a view of rows and a view of keys of its
+  own (group, lengthBuckets, distinct) of one source of rows in two
+  levels — a view of rows keys them by pair, partition then row, a
+  bucket view by its buckets, and the views below a mirror keep the
+  keys of the views it points at; point it at views of one kind", and
+  "data: union() (intersect(), except()) over a view of rows and a view
+  of keys of its own (group, lengthBuckets, distinct) of one source of
+  rows in two levels — a view of rows keys them by pair, partition then
+  row, a bucket view by its buckets, and a set operator joins its
+  operands by key; take views of one kind".
+
+**A source's partition lens where a view is taken** (the second
+finding: a union refuses a bare partition lens).
+
+- Decided: a set operator's operand given as a source's partition lens
+  (`d.at(p)`, one step below the root of a source of two levels, plain
+  or backed) is that partition's node, as the operator's own lens is
+  when it is the partition (`d.at(p).union(...)`): made on use, held
+  while the view is made, and dropped with its last view. A view's
+  partition lens (`v.at(p)`) has no node (a view's partition takes no
+  operator, item 2) and stays refused, with today's words.
+- Decided: a mirror's `set(d.at(p))` takes a source's partition lens the
+  same way: `d.at(p).mirror()` makes a mirror over the partition's
+  node, so the mirror moves back to it. A view's partition lens stays
+  refused, with today's words. The partition's `mirror()` is left out
+  of the shipped types (T7), so this form is the runtime's only, as the
+  mirror itself is.
+- Decided: the shipped types take a source's partition (`Partition<R>`,
+  a backed one's `ReadonlyPartition<R>`) as a set operand at a partition
+  and over every row; a view's partition is not a set operand there.
+  The union's own type stays the owner's point (T7's Decided line).
+
+**`versionOf` at a view's partition**, found while reading the review's
+types point: `versionOf(v.at(p), r)` on a view of two levels is refused,
+as every view is, but by the words for a lens at a path of one level,
+which name `versionOf(d, p)`, a form refused at two levels.
+
+- Decided: `versionOf` on any lens of a view of two levels (its root, or
+  its partition) is refused with the words for a view (an operator view
+  keeps no version of its own), as at one level. The shipped types
+  refuse it too, and refuse one key at the root of a source of two
+  levels, as the runtime does.
+
+**The partition node's birth** (the review's plant D1).
+
+- Decided: a partition node made in an open batch after a write keeps
+  its partition's rows as its birth, as built: the node's batch in that
+  commit is then its partition's change since it was made, and a view
+  over it whose own birth was taken by its commit's rebirth reads the
+  node's rows before that batch when it is cut off later in the same
+  commit (a view's function that disposes the source). The birth is not
+  dead work: with none, such a copy loses the rows written before the
+  node was made; with the whole source's rows as birth (the plant), it
+  gains another partition's rows. A test pins it.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
