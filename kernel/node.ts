@@ -1379,7 +1379,8 @@ function isItem(a: unknown[], k: string | number): boolean {
 // is every one below it: nothing of v is copied there. One that is an
 // object but no plain data (a class instance, bytes, a Date) is spread into
 // the copy, its insides with it: no. top false: v is known to be plain data
-// (a container a write made), so it is not asked.
+// (a container a write made), so a write two or more steps below it starts
+// at v's child (one step below, v is asked: one cheap check).
 export function keptPlain(v: unknown, path: Path, from = 0, top = true): boolean {
   let cur: any = v
   let i = from
