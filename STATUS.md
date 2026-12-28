@@ -7154,6 +7154,145 @@ key on the tip against 0.0 (its bar 16 B). In the second set line 6's
   flat's (its rows sorted by pair on each pass, as a view with no arrival
   order is); not judged.
 
+### fero's slice 4, part 2: sources in two levels, T5 to T9, decided before the code
+
+This run builds D3's T5 to T9 (the frame, the owner's answers and "T1 to
+T4, as built" above). It starts with a fix at the base: a versioned add
+outside a batch gave its `c.diff` entry no version, since the source
+stored it after the commit had run (b9e3a1d; its test is red on the code
+before, at one level and at two). The calls the frame leaves open are
+below, each held to the frame and none looser; calls made while building
+go in the section after the code and in their commits.
+
+T9's links first, since T5's links stand on them:
+
+- Decided: a collection link at a partition (`d.at(p)` or a view's
+  `v.at(p)`: `connect(fn)`, the loop, `connect(records)`, `connect(obj,
+  prop)`, a DOM binding) is a reader in the path index of the node it is
+  made on, the source or the view over every row, filed by its
+  partition: one lookup a delta (the partition of a joined key is its
+  text up to the separator; of a backed key, the key cache's). It is
+  told at that node's place in the effect phase, in attach order among
+  the node's effects and readers, as a row's link is (D1), and its `c`
+  holds its partition's deltas of the node's batch, in pair order. It
+  makes no partition node: a partition node is made by an operator or a
+  mirror at a partition only, so the count of links that wait inside a
+  batch goes.
+- Decided: a link at a partition of a disposed source, or of a view
+  disposed or cut off, is called once, from the rows it holds, and never
+  again, as T3's is (no reader is filed).
+- Decided: on an ordered view, a link at its partition is told when a
+  row of the partition changes, not for a move alone, and its `c.order`
+  is undefined: the partition's value is an object by row key, in the
+  view's order, which `get()` reads.
+- Decided: line 7 counts partition nodes, which links no longer make: it
+  is read on cases of its own, an operator (a filter) at every partition
+  of the same two geometries with no link, single writes and the same
+  seeded batches, not timed. Line 6's method and bar are unchanged.
+- Decided: the T3 tests that counted a partition node for a link count
+  none (the link's calls and its `c` are checked as before, and a node
+  for each operator); a reader-served link's plants are added: a reader
+  told another partition's delta, told the whole batch, not dropped when
+  its link ends, and told in the commit it was made in.
+
+T5, the outward forms:
+
+- Decided: `connect(records)` at the root of a source of two levels, or
+  of an unordered view over every row, opens with `{ type: 'update', key:
+  [], value }` (the nested value `get()` gives), and then gives each
+  delta of a commit, in pair order: an add `{ type: 'insert', key: [p],
+  value, at: r }` (one level's insert at the root, one step down), a
+  remove `{ type: 'remove', key: [p, r], value }`, an update `{ type:
+  'update', key: [p, r, ...path], value }`, a field's remove `{ type:
+  'remove', key: [p, r, ...path], value }`. At a partition, and at the
+  root of a view inside one partition, the same one step up (keys `[r,
+  ...path]`, an add `{ type: 'insert', key: [], value, at: r }`). At a
+  row and below, as at one level, relative to the lens.
+- Decided: over an ordered view of every row, whose value is its rows in
+  order, `connect(records)` gives one level's records by place (an insert
+  at an index, a remove and an update at `[index, ...path]`, a move), as
+  for any array value.
+- Decided: `ingest()` at two levels takes the v2 profile with the lane's
+  paths: an update at `[]` is the whole nested value, applied as a diff
+  (so `connect(records)`'s first record replays), at `[p]` it is refused
+  for that record (a partition's write goes as row records), at `[p, r,
+  ...path]` it writes; an insert names `[p]` with the row key in `at`, or
+  `[p, r]`; a remove of `[p]` removes every row of p, of `[p, r]` the
+  row, of a longer key a field; a remove of `[]` and a move are refused
+  for that record. A native wire record (`t`) is refused for that record,
+  naming the v2 profile and the lane (P3). A step that is a finite number
+  is its text; any other step that is not text is refused for that
+  record.
+- Decided: the lane at two levels: an update needs two steps (one is
+  refused for that record, none as at one level); an insert `[p]` with
+  `at`, or `[p, r]`; a remove `[p]` removes every row of p, each with the
+  record's version; versions ride beside, one a record. Steps as above.
+- Decided: `connect(obj, prop)` at the root of the source or of a view
+  over every row sets `obj[prop]` to the value `get()` gives, at once and
+  in each commit of the node; at a partition, to its value (`{ [r]: row
+  }`, or undefined), at once and in each commit that changes a row of it;
+  at a row and below, a path link.
+- Decided: P3 (a)'s refusals hold on every node of the family, a
+  partition's views and a partition's links among them: a wire record
+  and an object sink's batch name one key a row, and the partition would
+  be lost. Each names `connect(records)` and `c.diff`. A link's `c` at a
+  row keeps `recs()` and `text()`: its records are relative to the lens
+  and name no row.
+- Decided: `rowOf(target, ...keys)` and `versionOf` (P4 (a)) at two
+  levels take two keys at the root of the source (and `rowOf` at the root
+  of a view over every row), one at a partition lens (`d.at(p)`,
+  `v.at(p)`) or at the root of a view inside one partition; any other
+  count is refused, naming the forms. `versionOf` of a partition (one key
+  at the root) is refused, naming the row's form; a view is refused as at
+  one level. At one level both are unchanged.
+- Decided: a DOM binding (`text()`, `bind()`, a prop) on a lens of the
+  family reads as `get()`: at the root, read again in each commit of its
+  node, as at one level; at a partition, a partition's reader, told when
+  a row of it changes; at a row and below, a reader of the row (D1's
+  rule). `list(view, fn)` over the family calls `fn(row, key, partition)`
+  and keys its rows by pair; over an unordered view of the family it is
+  refused, naming `az` and `za`, as over a backed source's.
+- Decided: `exportContract()` is asserted equal to the base's (the text
+  of its JSON at 91e0759, by its SHA-256), with a source of two levels
+  made before the read.
+
+T6, a backed source of two levels:
+
+- Decided: a backing for two levels has P6 (a)'s members beside the one
+  level's: `RowRead.part` (filled by `read()` and `pass()`, as `key`),
+  `find(part, key, out)`, `numOf(part, key)`, `partOf(num)` beside
+  `keyOf(num)`, and `pass(out, visit, part)` for one partition's rows; the
+  `Teller` unchanged. `backed(b, { rows: 'grouped' })` refuses a backing
+  with no `partOf`, naming the members.
+- Decided: inside, a row is keyed by its number; the key cache holds both
+  texts, each partition's text kept once (one string a partition); pair
+  order compares the partition's text, then the row's.
+- Decided: B6 by pair: a pair at two numbers in one take breaks the
+  source, naming the pair.
+- Decided: a partition node of a backed source keeps its partition's row
+  numbers, filled by one `pass(out, visit, part)` when it is made and kept
+  by the deltas it is handed (each delta's partition from the key cache,
+  filled at the take's end); its rows are read by number, each read a new
+  frozen value. While it lives it is a listener of the whole row, told
+  to the source as it comes and goes.
+- Decided: the reads at a partition of a backed source go through
+  `pass(out, visit, part)`, a row through `find(part, key, out)`; `rowOf`
+  and `versionOf` by pair are one `find()` each.
+- Decided: the reference backing at two levels (`new RefBacking({ pairs:
+  true, ... })`) keeps rows by pair with the same seeded numbering, and
+  counts its passes and the rows each visits, whole and by partition.
+
+T7 and T8:
+
+- Decided: `$(value, { rows: 'grouped' })` and `backed(backing, { rows:
+  'grouped' })` make the sources; `rows: undefined` is no option; any
+  other value is refused, naming both forms. api/grouped.ts's maker goes:
+  the tests make their sources with `$()`.
+- Decided: `bytesPerRow()` at two levels counts the store as at one
+  level, the partition index's Map and Sets among its tables, over its
+  live rows; a partition lens is refused (its rows share one store), as
+  are a view and a backed source.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
