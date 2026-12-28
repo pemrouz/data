@@ -246,6 +246,10 @@ export function versionOf(target              , key        , row         )      
   const lens = lensAt(target)
   if (lens !== null && (lens.node instanceof GroupedSource || (lens.node instanceof BackedSource && lens.node.pair !== undefined)))
     return twoVersion(lens.node, lens.path, key, row)
+  // a view of two levels keeps no version, at any lens of it: refused there
+  // in a view's words (the words for a path below a source name a form
+  // refused at two levels)
+  if (lens !== null && lens.node.family !== null) return sourceVersionOf(lens.node                , key)
   return sourceVersionOf(lensNode(target, 'versionOf')                , key) // a backed source, or refused there
 }
 

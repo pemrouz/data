@@ -22,10 +22,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { $, HOT, el, exportContract, ingest, lane, list, node, render, rowOf, text, versionOf } from '../api/index.ts'
+import { $, HOT, backed, el, exportContract, ingest, lane, list, node, render, rowOf, text, versionOf } from '../api/index.ts'
 import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { installMockDom } from '../render/mock-dom.ts'
+import { RefBacking } from './backing-ref.ts'
 import { Rand } from './value-kit.ts'
 import { opOf as opIn, onFamily, put, type Op } from './two-kit.ts'
 
@@ -461,6 +462,28 @@ test('two levels, T5: rowOf() and versionOf() take the pair at the root, the row
   assert.throws(() => versionOf(d.at('p', 'a'), 'v'), vforms)
   assert.throws(() => versionOf(f, 'p', 'a'), /an operator view keeps no version of its own/)
   assert.throws(() => src.versionOf('x'), /reads a row's version by its pair/)
+})
+
+test("two levels, the review's fixes: versionOf() at any lens of a view of two levels is refused in a view's words", () => {
+  const rt = new Runtime()
+  const d = $({ p: { a: { v: 1 } } }, { rows: 'grouped', runtime: rt })
+  const b = backed(new RefBacking({ pairs: true, rows: { p: { a: { v: 1 } } } }), { rows: 'grouped', runtime: rt })
+  const view = /^Error: data: versionOf\(\) target must be a source — pass the root lens of a \$\(\) or backed\(\) source, or a raw SourceNode \(an operator view keeps no version of its own\)$/
+  for (const src of [d, b] as any[]) {
+    const f = src.filter(() => true)
+    const inside = src.at('p').filter(() => true)
+    const g = src.group((r: any) => String(r.v))
+    for (const [name, call] of [
+      ['a view over every row, its root', () => versionOf(f, 'p', 'a')],
+      ['a view over every row, its partition', () => versionOf(f.at('p'), 'a')],
+      ['a view over every row, its row', () => versionOf(f.at('p', 'a'), 'v')],
+      ['a view inside one partition, its root', () => versionOf(inside, 'a')],
+      ['a view inside one partition, its row', () => versionOf(inside.at('a'), 'v')],
+      ['a bucket view, its root', () => versionOf(g, '1')],
+      ['a bucket view, its bucket', () => versionOf(g.at('1'), 'a')],
+    ] as [string, () => unknown][])
+      assert.throws(call, view, name)
+  }
 })
 
 // ── exportContract() ────────────────────────────────────────────────────────
