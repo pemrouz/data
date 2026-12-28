@@ -5754,14 +5754,14 @@ its check was not run. BUILD_ID moved.
   be looser than the rule as stated (beside never); the choice is the
   owner's, for links and bindings together.
 
-### fero's slice 4, part 2: the lens, the review's fixes
+### fero's slice 4, part 2: the lens, the review's fixes, decided before the code
 
 A review read the lens through B6 (the switch) and found seven bugs, six
 tests missing, types out of step with the runtime, pages that say what is
-no longer so, and speed left on the table. This section is in two parts:
-the rules the fixes need that the frame and the owner's picks do not
-state, written before the code (below), and what was built (after them).
-Each rule is data's, and none is looser than the frame or a pick.
+no longer so, and speed left on the table. This section holds the rules
+the fixes need that the frame and the owner's picks do not state,
+written before the code; the next section says what was built. Each rule
+is data's, and none is looser than the frame or a pick.
 
 **Decided before the code.**
 
@@ -5825,6 +5825,304 @@ Each rule is data's, and none is looser than the frame or a pick.
 - Decided: `connect(anchor, fn)`'s refusal names the form for any first
   argument that is not a function followed by a function (an array, an
   object, a text, `null`), in its words as they are.
+
+### fero's slice 4, part 2: the lens, the review's fixes, as built
+
+Built as decided above, on 73fe8f2, 2026-12-27 and 28: the rules first
+(a26ea60), the seven bugs (c5a8434, 38b75f8, 66879d1, 2487d97, 9ab553c,
+07fc376, bf2419d), the missing tests (4366838), the types (5bd592b),
+the pages (f891e83, dbd943a, b2b2966), two speed cuts (da0237c, and
+49dbe6e with 331bf71's comment). No SCHEDULE clause changed
+(`SCHEDULE_VERSION` stays 6). The shipped types changed (four places,
+below); no verb was added. fero's patch did not change.
+
+**The bugs**, each with its test in conformance/lens-review.test.ts,
+seen red on the commit before its fix and green after *(checked)*:
+
+1. Inherited names at a path (c5a8434). Every walk of a row asks
+   `Object.hasOwn` at each step: the kernel's `leafAt`, `pathCopy`,
+   `pathDelete` and `keptAlong`, and the lens's `get()`, path links and
+   the bindings' reader. `plainData` refuses `Array.prototype` and any
+   object that is its constructor's `prototype`. Three tests: an absent
+   `__proto__`, `constructor`, `toString` and `hasOwnProperty` read
+   `undefined` through every read form and links there are told
+   nothing; a write of a value equal to an inherited one is a write, and
+   no prototype a row holds is frozen; an own `__proto__` is a key like
+   any (L11 (a)). Red before: `Object.prototype` frozen, the write
+   dropped, the first call given the prototype.
+2. A first call that throws inside a batch (38b75f8). `attachLink`
+   wraps the attach itself, so the link ends wherever its first call
+   runs, for all seven connect forms. Red before at the first form inside
+   a batch (the link stayed live).
+3. A path link on a view and the row `get()` reads (66879d1). The reader
+   is filed under the key's text and its number (`Either`) and told the
+   change of the row `get()` reads now; `linkKey` and `intKeyed` are
+   gone. Seeded test (40 seeds of 60 steps, mirrors moved among six views
+   of both key kinds, unions of both, links, records and DOM bindings at
+   random paths; 25,507 checks). Red before at seed 1, step 14.
+4. A reactive argument's identity (2487d97): its node and its path as
+   JSON. Red before: `at('a', 'b')` and `at('a.b')` gave one view.
+5. render's `sameView` (9ab553c): it already compared every step, so
+   this was a missing test, not a bug: a list row's component whose lens
+   prop moves to another path is made again. Green on the code, red
+   under the plant P21.
+6. A loop's turn by clause 8 (07fc376): two updates of one row whose last
+   row is the first prev, or whose one path's leaf reads as before, merge
+   to nothing; a path's or a scalar's turn back at the last value has an
+   empty diff. Red before (a row set A, B, A in one turn came as an
+   update).
+7. `connect(anchor, fn)` (bf2419d): any first argument that is not a
+   function, followed by a function, gets the form's own words. Red
+   before (`connect([], fn)` gave the options error).
+
+**The missing tests** (4366838), each red on its plant and green on the
+code *(checked)*: P03 (the path of `c.diff` at a path and of a loop's
+turn is frozen), P04 (a remove and an add of the same row in one turn is
+nothing), P05 (a link's value at a path for the records form and
+`connect(obj, prop)`), P12 (a loop turn's `deleted` across two paths),
+P15 (a path link's first call and a loop's first turn carry the
+version). P21's came with bug 5. **P19 is near-equivalent**, so it has
+no test: the plant adds a lens link's deferred attach handle to the
+scope as well, but the link's core is in the scope already and its end
+disposes that handle; at the scope's end the handle is disposed twice,
+the second time a no-op, with nothing run between the two. The only
+difference is one more entry in the scope's list, which no public read
+shows.
+
+**Types** (5bd592b): the seven probe names read `undefined` wherever an
+index signature, a `Record` or `any` would make them steps
+(`ProbeReads`); a scalar's link gets `ScalarCommit`, `ScalarLoop` and
+`ScalarTurn`, whose entries have key `undefined`; `{ signal }` is
+`AbortSignalOf` (the AbortSignal the program's types declare, named
+through `globalThis`; `never` where none does); an ordered view keeps
+`T` for its steps (`OrderedData`, `OrderedMirror`) and gives its rows as
+an array in rank order. Every fixture has positives and biting
+negatives; still four programs.
+
+**Pages**: CLAUDE.md says what is true now, with a lens's words
+(b2b2966); B3's sentence on `connect(obj, prop)` at a path says what it
+does; `parentOrderThen` is gone (f891e83); born.test.ts makes a mirror
+over `values()` of a mirror, floors 25, 14 and 8, met 37, 21 and 12
+(dbd943a). SCHEDULE.md is as it was (the owner's list has the point).
+
+**Speed** *(measured; the 4-core box, the exclusive perf lock)*:
+
+- `SourceNode.versionAt` (da0237c): with no version column it looks
+  nothing up unless a remove of the commit named a version; with one, one
+  slot lookup. 200,000 reads by keys spread, best of 7, two runs, ns:
+  no column 10^3 keys 13.2, 12.8 before, 1.5, 1.6 after; 10^5 92.1,
+  107.7 before, 1.5, 1.3 after; a column 10^3 27.7, 24.9 before, 16.7,
+  13.7 after; 10^5 152.1, 102.0 before, 98.1, 74.2 after.
+- Line 10, a path link's hand-out (49dbe6e, 331bf71): a path link on a
+  plain source keeps whether its last value is frozen deeply; a write
+  below it then freezes along the write's path only (kernel
+  `handOutAlong`), and any other value is walked whole with the last
+  value as a reference (`handOutDeep`). conformance/handout-along.test.ts
+  compares the frozen state of every object with a twin handed out by
+  `handOut`, on seeded rows and writes (400 seeds), a value frozen by
+  another reader first, and links on a source against links on a filter
+  of a twin source; four plants each turn it red. Line 10's method, the
+  commit before and this one in one process taking turns, 11 rounds a
+  run, three runs, ns: 10^3 rows 228.2, 256.1, 297.3 before, 91.2, 89.3,
+  82.5 after; 10^5 rows 293.5, 210.7, 367.0 before, 125.4, 129.1, 50.7
+  after. In the whole m7 (base da0237c and tip 49dbe6e taking turns,
+  three each): 10^3 317.0, 308.9, 195.3 before, 133.7, 225.6, 183.9
+  after; 10^5 363.8, 305.6, 297.7 before, 275.9, 262.6, 274.4 after. In
+  the whole m7 the line reads slower than alone (the same code, run
+  after lines 1 to 9); that gap was not closed. Two trims of the same
+  code (one fewer check on a write one step below, fewer fields on
+  `PathCommit`) read 180.8, 163.4, 217.0 at 10^3 and 234.3, 281.9,
+  261.6 at 10^5 in m7: no gain, not kept.
+- Lines 3 and 4 and line 5 (10^5): three tries, none kept. A lookup of
+  the row at the root step, before the next step asks for it: a step's
+  share 198, 204 ns against 192, 187, and `at(k, 'n').get()` 442, 462
+  against 430, 412. A step held by one handler class over a shared
+  target, by a bench alone: 383 to 438 ns against 431 to 447, inside the
+  box's noise, so not built into the lens. The Map lookup moved before
+  the steps: no gain. In m7 (base and tip taking turns, three each):
+  lines 3 and 4 at 10^5 185.2, 185.8, 193.4 before the line-10 cut and
+  184.9, 161.9, 180.1 after; line 5 423.0, 431.1, 429.3 and 396.8, 381.0,
+  382.1.
+- Line 11 (10,000 path links over none): no cut of its own was found; it
+  read 1.195, 1.196, 1.202 before the line-10 cut and 1.192, 1.242,
+  1.414 after, in the same m7 runs.
+
+**m7, five runs at the tip** (331bf71, `node --expose-gc perf/m7-lens.ts`
+under the exclusive lock; every line of each run, a miss marked `*`;
+ns unless a ratio or bytes) *(measured)*:
+
+| line | run 1 | run 2 | run 3 | run 4 | run 5 | bar |
+|---|---|---|---|---|---|---|
+| 1 bytes kept a key, lens: d[k].get(), one deep | 0.0 | 0.1 | 0.1 | 0.0 | 0.0 | ≤ 16 B |
+| 1 bytes kept a key, lens: d[k].n.get(), two deep | -0.0 | -0.0 | -0.0 | -0.0 | -0.0 | ≤ 16 B |
+| 2 a step's share, one key, 10^3 | 62.8 | 68.8 | 61.0 | 63.8 | 63.7 | ≤ 150 ns |
+| 2 a step's share, one key, 10^5 | 65.6 | 67.1 | 64.3 | 67.8 | 67.9 | ≤ 150 ns |
+| 2 a step's share, one key, 10^6 | 78.5 | 76.1 | 76.3 | 81.9 | 72.2 | ≤ 150 ns |
+| 3, 4 a step's share, keys spread, 10^3 | 75.3 | 76.8 | 69.9 | 73.0 | 75.7 | ≤ 150 ns |
+| 3, 4 a step's share, keys spread, 10^5 | *166.3 | *196.5 | *185.3 | *186.9 | *185.0 | ≤ 150 ns |
+| 3, 4 a step's share, keys spread, 10^6 | 291.6 | 267.8 | 314.0 | 238.9 | 306.7 | recorded |
+| 5 at(k, 'n').get() over the direct read, 10^3 | 159.5 | 156.9 | 152.3 | 162.4 | 157.5 | ≤ 300 ns |
+| 5 at(k, 'n').get() over the direct read, 10^5 | *391.7 | *436.4 | *382.8 | *432.6 | *431.4 | ≤ 300 ns |
+| 5 at(k, 'n').get() over the direct read, 10^6 | 737.6 | 670.7 | 743.5 | 709.6 | 741.1 | recorded |
+| 6 a kept lens's get() over the direct read, 10^3 | 62.3 | 65.5 | 66.2 | 64.9 | 62.6 | ≤ 200 ns |
+| 6 a kept lens's get() over the direct read, 10^5 | 62.9 | 65.7 | 69.7 | 67.3 | 62.8 | ≤ 200 ns |
+| 6 a kept lens's get() over the direct read, 10^6 | 80.1 | 72.9 | 76.3 | 87.7 | 86.7 | ≤ 200 ns |
+| 6 a kept lens's set(v) over the direct write, 10^3 | 90.9 | 78.1 | 88.3 | 69.6 | 88.2 | ≤ 200 ns |
+| 8 a write through a kept lens over the direct write, 10^3 | 90.9 | 78.1 | 88.3 | 69.6 | 88.2 | ≤ 300 ns |
+| 6 a kept lens's set(v) over the direct write, 10^5 | 95.8 | 77.7 | 94.9 | 74.6 | 89.6 | ≤ 200 ns |
+| 8 a write through a kept lens over the direct write, 10^5 | 95.8 | 77.7 | 94.9 | 74.6 | 89.6 | ≤ 300 ns |
+| 6 a kept lens's set(v) over the direct write, 10^6 | 29.3 | 44.5 | 125.9 | 127.7 | 76.5 | recorded |
+| 8 a write through a kept lens over the direct write, 10^6 | 29.3 | 44.5 | 125.9 | 127.7 | 76.5 | recorded |
+| 7 a write through two steps over the direct write, 10^3 | 179.6 | 176.4 | 220.0 | 179.1 | 172.0 | ≤ 1000 ns |
+| 7 a write through two steps over the direct write, 10^5 | 103.6 | 327.5 | 129.2 | 254.7 | 195.7 | ≤ 1000 ns |
+| 7 a write through two steps over the direct write, 10^6 | 376.8 | 106.4 | 222.6 | 333.5 | 294.6 | ≤ 1000 ns |
+| 9 connect(fn) on a root over part 1's sink(fn), a ratio, 10^3 | 0.816 | 0.987 | 1.015 | 1.009 | 0.994 | ≤ 1.1 |
+| 9 connect(fn) on a root over no listener, 10^3 | 160.3 | 121.5 | 127.2 | 152.2 | 136.7 | recorded |
+| 9 connect(fn) on a root over part 1's sink(fn), a ratio, 10^5 | 1.072 | 1.008 | 1.016 | 0.978 | 0.985 | ≤ 1.1 |
+| 9 connect(fn) on a root over no listener, 10^5 | 172.7 | 128.3 | 156.4 | 128.0 | 113.5 | recorded |
+| 10 a link at a path over D1's reader of the row, 10^3 | 191.2 | 196.8 | *210.5 | *206.9 | *221.6 | ≤ 198 ns |
+| 10 a link at a path over D1's reader of the row, 10^5 | *270.4 | *252.2 | *234.5 | *240.1 | *244.8 | ≤ 198 ns |
+| 11 10,000 path links on 100,000 rows over none, a ratio, the median of 9 runs | 1.221 | 0.944 | 1.248 | *1.467 | 1.202 | ≤ 1.3 |
+| 12 10,000 DOM bindings on paths of 100,000 rows over none, a ratio, the median of 9 runs | 1.293 | 1.279 | 1.245 | 1.181 | 1.199 | ≤ 1.3 |
+
+So m7 stays out of `npm run perf`: lines 3 and 4, 5 and 10 at 10^5 rows
+miss in every run, line 10 at 10^3 in three of five, and line 11 in one.
+Line 10 moved most (B6's five runs read 254.3 to 374.4 at 10^3 and
+273.0 to 329.3 at 10^5; now 191.2 to 221.6 and 234.5 to 270.4), still
+over its bar in the whole run.
+
+**m1 to m6 by the frame's rule**, base 73fe8f2 against the tip 331bf71,
+three rounds taking turns, tip over base (each gate's own number, the
+median of the three) *(measured)*: m1 ratio 0.826 (bare 1.080, chain 1.044); m2 brush
+0.984, batch 1.061; m3 frame 16 0.935, with versions 1.038, 10^6 keys
+1.074; m4 B1 1.000 and 1.000, B2 0.983, B3 best 1.068 (marginal 1.007),
+B4 best 1.672, B5 best 1.015; m5 D1 1.020, D2 0.991, D3 1.001, D4 1.029;
+m6 K=10,000 over K=0 0.857. The one number over 1.10, m4's B4 best (base
+1.119, 0.683, 0.515; tip 1.142, 1.030, 1.149), was read again in a
+second set of three rounds of m4: B4 best 1.001 (base 0.653, 1.078,
+0.667; tip 1.131, 0.668, 0.663), so it is the box's noise (that best
+reads near 0.66 or near 1.1 from run to run), and every other m4 number
+in the second set is at or under 1.033. Every gate passed in every run
+(42 runs).
+
+**The 24 plants run again at the tip** (the review's plants, the same
+faults; P24's text adapted to the new identity line, the same fault:
+an identity with no path), the whole suite each, the build id's test
+left out of the count *(checked)*:
+
+| plant | tests red | one of them |
+|---|---|---|
+| P01 at-infinity | 1 | at(...keys): the same lens as the property steps, all keys at once; a number becomes … |
+| P02 pathcommit-update-no-version | 1 | c at a path: first, origin, one diff entry read at the lens (key, row, prev, the … |
+| P03 relpath-unfrozen | 1 | c.diff's path at a path and a loop turn's path are frozen, as every path data hands out … |
+| P04 merge-remove-add-same | 1 | a remove and an add of the same row in one turn is nothing; of another row, an update … |
+| P05 link-value-records-path | 1 | a link's value at a path is the value there now, for the records form and connect(obj, … |
+| P06 records-initial-ignored | 13 | W2 connect opts: clone:false delivers BY REFERENCE; initial:false skips the opening … |
+| P07 snapshot-freeze-ignored | 3 | W9: snapshot({freeze:true}) — deep-frozen safe hand-out; writers unaffected |
+| P08 each-not-handed-out | 1 | a view freezes what it hands out: [value], a path, rowOf, each, the rows of get() |
+| P09 aborted-signal-born-live | 1 | lifetimes 12, 13: a link whose signal had aborted is born ended; an end while a loop … |
+| P10 held-dedup-hit-returned | 8 | dedup: a DISPOSED cached view is evicted, not handed back |
+| P11 mirror-move-to-path | 1 | B6, the switch: $(), backed(), handleFor() and every operator give a lens; the forms L2 … |
+| P12 loop-deleted-flag | 1 | a loop turn's deleted flag: kept for one path deleted, dropped when two paths merge (P12) |
+| P13 root-link-value-new-lens | 3 | connect(fn) on a root: called at attach with the rows so far, then once per commit that … |
+| P14 last-is-first | 2 | B6, the switch: $(), backed(), handleFor() and every operator give a lens; the forms L2 … |
+| P15 path-first-call-no-version | 1 | a path link's first call and a loop's first turn carry the row's version (P15) |
+| P16 scope-aggregate-order | 1 | fn that throws: its scope ends and the throw goes on; with the end's own throw, one … |
+| P17 rowof-hot-no-handout | 1 | a view freezes what it hands out: [value], a path, rowOf, each, the rows of get() |
+| P18 bytes-path-allowed | 2 | bytesPerRow: a view, a scalar, a lens at a path, a backed source and anything not a … |
+| P19 attach-owned-ignored | 0 | none (near-equivalent: above) |
+| P20 path-origin-null | 2 | c at a path: first, origin, one diff entry read at the lens (key, row, prev, the … |
+| P21 sameview-keys-unchecked | 1 | a list row's component whose lens prop moves from one path to another is made again, … |
+| P22 scalar-link-first-false | 1 | connect(fn): seeded links at every depth, on a source, a filter, a map, a root and a … |
+| P23 patch-key-not-coerced | 5 | array sources: minted keys via sugar, insert/patch, iteration |
+| P24 reactive-lens-identity-no-path | 8 | a reactive argument's identity is its path's exact steps: at('a', 'b') and at('a.b') … |
+
+Every plant but P19 is caught; P19 is near-equivalent (above).
+
+**fero** (origin/v5 at 5276396, a scratch worktree, data's `dist` built
+from this tree and linked as its `data`, the patch applied): client
+527 of 527, derive 86 of 86, server 199 of 199 (its native addon built
+as the ts-server gate builds it), world 235 of 235, and the `walls`
+gate `ok walls: 157 files, walls 1 to 7 hold`. The patch did not change
+(three files, 4,695 bytes, `git apply --check` clean on 5276396).
+
+**Gates at the tip** (331bf71, with this section) *(checked)*: `npm test`
+876 of 876 pass; `npm run typecheck`, the four programs, pass (TypeScript
+5.7.2); `npm run perf` passes, m1 to m6 (m6's K=10,000 over K=0 1.222);
+`node contract/build-id.mjs --check` is `ok`; `npm run pack:check`
+builds 42 `dist` modules (gates and the consumer smoke ok) and packs 49
+files, as at B6; `site/lib` and `site/gen` made again are the same but
+for their build times, and the site's audit, in a headless Chromium,
+reads 255 attested elements and 0 problems with `--proofs 30`;
+examples/first-app's check, against a tarball packed from this tree,
+ends `ok first-app` (the ordered view's types moved; the app is
+JavaScript, and its check runs the code).
+
+**Decided** (each in its commit's body):
+
+- A walk of a row reads own fields only; a string reads its own length
+  and characters, not its methods; no numbered clause changes.
+- Own fields are asked with `Object.hasOwn` at each step (1 to 11 ns a
+  step in a bench; a check of the prototype's fields first was no faster
+  on rows of mixed shapes).
+- Operators' column reads (`sum('n')`, a filter's field) are not path
+  walks and are left as they are.
+- `handOut` treats an object that is its constructor's prototype as an
+  opaque leaf.
+- The deferred first call that throws ends the link for every connect
+  form, and its throw still goes to the flush's errors, which `batch()`
+  throws; a DOM binding's run at the batch's commit stays a later run, so
+  a throw there leaves it live (B7).
+- A link and a binding at a view's path read both the text key and its
+  number in the path index, and are told the change of the row `get()`
+  reads, a move between the two as a write above the path, keyed by the
+  row it reads now (a remove by the row it left); the reader is filed
+  under the text and `Number(text)` whenever the text gives a number, as
+  `get()` reads it (`'01'` and `''` among them).
+- A reactive argument's identity is its node and its path as JSON, which
+  escapes its own separators, so no step can forge another path.
+- render's `sameView` needs no change; the finding is a missing test.
+- A loop's merged update whose row is its prev, or whose one path's leaf
+  reads as before with every container kept, is nothing; a path or
+  scalar turn back at the last turn's value has an empty diff; the turn
+  still comes.
+- `connect(anchor, fn)`'s refusal covers any non-function first argument
+  followed by a function.
+- A look inside a part found frozen reads at most 32 parts on a write
+  and 4,096 at a link's first value; past them it says "not frozen
+  deeply", which only costs speed.
+- The hand-out along a path is for path links on a plain source only (a
+  view's rows may be made by its function; a binding keeps `handOut`).
+- Rows that hold getters or Proxies are outside the hand-out's claim (a
+  read there may give another object each time; neither walk hands the
+  app a frozen value there).
+
+**Open for the owner**, the lens's list as it now stands (each kept as
+built until the owner decides):
+
+- **The words users read** that the switch added or changed: B6's list,
+  above, as it stands; the `connect(anchor, fn)` text now comes for any
+  anchor, in the same words.
+- **A lens at a path in an operator's function slot** is called as a
+  function (B6).
+- **`connect(obj, prop)` at a path** follows data's rule like every link
+  at a path (set at the attach, then only when the value there is not
+  the one it last set), where the handle set it in each commit; L7 kept
+  the form, and its timing is the owner's to confirm.
+- **The DOM beside a path below a value that is no object** (B7), for
+  links and bindings together.
+- **SCHEDULE.md's clause 4 still names "tap fns"**, which the switch took
+  away; a clause's words are the owner's and ride the next bump.
+- **m7's bars**: lines 3 and 4, 5 and 10 at 10^5 rows miss in every run
+  of five, line 10 at 10^3 in three and line 11 in one (the table above);
+  the bars stay, and m7 stays outside `npm run perf`.
+- **m1's ratio and m4's bests against data-5's tip before the lens**: B6's
+  point stands as B6 read it. Against 73fe8f2 no number of this work
+  reads over 1.10 by the rule (m4's B4 best once, 1.001 in the second
+  set).
+- **fero's pin move**: fero's client and two of its server tests move
+  with the switch (the patch, unchanged); fero moves its pin when the
+  owner says.
 
 ### fero's slice 4, part 2: sources in two levels, decided before the code
 
@@ -8058,3 +8356,20 @@ for it.
   five runs, passing in each; m7 stays out of `npm run perf` (lines 3
   and 4, 5, 10 and 11 as at B6). Suite 859/859, the four type programs
   clean, the site's audit 0 problems. fero's suites were not run.
+- 2026-12-28 — THE LENS, THE REVIEW'S FIXES (D2; see "the lens, the
+  review's fixes, as built" above): every walk of a row reads own fields
+  only and `handOut` never freezes a prototype; a first call that throws
+  makes no link inside a batch too; links and bindings at a path of a
+  view follow the row `get()` reads, through mirror moves and unions of
+  both key kinds; a lens argument's identity is its exact steps; a
+  loop's turn merges by clause 8; `connect(anchor, fn)`'s words for any
+  anchor; the five tests the plants found missing and `sameView`'s; the
+  shipped types at four places; a source's `versionAt` with one lookup
+  and a path link's hand-out along the write's path (m7's line 10 at
+  10^3 from 254 to 374 at B6 to 191 to 222). No clause changed
+  (`SCHEDULE_VERSION` 6), no verb. All 24 plants caught but P19
+  (near-equivalent). m7 stays out of `npm run perf` (lines 3 and 4, 5
+  and 10 at 10^5 in every run). Suite 876/876, the four type programs
+  clean, the site's audit 0 problems, `npm run pack:check` 49 files.
+  fero's client, derive, server and world suites and its walls gate pass
+  against it with the same three files moved, not committed in fero.
