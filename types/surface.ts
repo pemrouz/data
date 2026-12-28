@@ -185,7 +185,7 @@ export interface Loop<out V, T = unknown> extends Link<V>, AsyncIterable<readonl
 // A scalar view's diff entry: a scalar has no rows, so its entry has no
 // key (undefined, as the runtime gives it); a scalar's c, turn and loop.
 export type ScalarEntry<V = unknown> = Unkeyed<DiffEntry<V>>
-type Unkeyed<E> = E extends unknown ? { readonly [P in keyof E]: P extends 'key' ? undefined : E[P] } : never
+type Unkeyed<E> = E extends unknown ? { readonly [P in keyof E]: P extends 'key' | 'partition' ? undefined : E[P] } : never
 export interface ScalarTurn<V = unknown> {
   readonly first: boolean
   readonly diff: readonly ScalarEntry<V>[]
@@ -397,12 +397,13 @@ export interface NativeSink<T = unknown> {
 
 // data 5: the commit object a function sink is handed (public.d.ts carries
 // the precise delta types; seam/commit.ts is the runtime).
-export type DiffEntry<T = unknown> = { readonly op: 'add' | 'remove' | 'update'; readonly key: RowKey; readonly row?: T; readonly prev?: T } & { readonly version: number | undefined }
+export type DiffEntry<T = unknown> = { readonly op: 'add' | 'remove' | 'update'; readonly key: RowKey; readonly row?: T; readonly prev?: T } & { readonly version: number | undefined; readonly partition: RowKey }
+export type OrderEntry = { readonly op: 'orderInsert' | 'orderRemove' | 'orderMove'; readonly key: RowKey; readonly index: number; readonly from?: number; readonly partition: RowKey }
 export interface Commit<T = unknown> {
   readonly first: boolean
   readonly origin: symbol | null
   readonly diff: readonly DiffEntry<T>[]
-  readonly order: readonly unknown[] | undefined
+  readonly order: readonly OrderEntry[] | undefined
   recs(): readonly WireRecord[]
   text(): string
 }

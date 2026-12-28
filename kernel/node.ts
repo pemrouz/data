@@ -10,6 +10,7 @@ import type {
   CommitBatch, OrderDelta, OriginToken, Path, RowDelta, RowKey, UpdateDelta,
 } from '../contract/delta.ts'
 import { Store } from './store.ts'
+import { partEscOf } from './pairkey.ts'
 import { Scope, currentScope } from './scope.ts'
 import type { Runtime } from './runtime.ts'
 import type { PathIndex } from './paths.ts'
@@ -94,6 +95,20 @@ export interface RowDomain {
   nodeCame(n: DataNode<any>, reads: readonly string[] | null): void
   nodeLeft(n: DataNode<any>): void
   effectsMoved(): void
+  // data 5, D3: a domain whose keys are pairs (a source of rows in two
+  // levels, kernel/grouped.ts); absent on a domain of one key a row. textOf
+  // gives a key's row text, and these the rest.
+  readonly pair?: PairKeys
+}
+
+// data 5, D3: the keys of a family of rows in two levels, partition then
+// row. A key's partition text; the text a key is ordered by (pair order:
+// on a plain family the joined key itself); and the key of a pair, or -1
+// when there is no such key.
+export interface PairKeys {
+  partOf(key: RowKey): string
+  orderOf(key: RowKey): string
+  keyOf(part: string, row: string): RowKey | -1
 }
 
 // The backed source n is, or null: only a backed source is its own domain.
@@ -171,7 +186,7 @@ function upsOf(parents: readonly DataNode<any>[]): readonly DataNode<any>[] {
   let seen: Set<DataNode<any>> | null = null
   for (let i = 0; i < parents.length; i++) {
     const p = parents[i]
-    if (!p.noArrival) continue
+    if (!p.numbered) continue
     if (out === null) {
       out = [p, ...p.ups] // p's own list holds each once, and never p
       continue
@@ -445,6 +460,17 @@ export abstract class DataNode<Out> {
   // the views over it). Where data 4 uses arrival, such a node uses its
   // keys' order as text (BACKING.md section 5 item 5). Set once, when made.
   noArrival = false
+  // data 5, D3: true for a backed source and every node whose rows come
+  // from one: its keys are row numbers a backing gives, so a read of it
+  // disposed throws and a cut-off copy is never made (BACKING.md section 5
+  // item 2). A plain family of rows in two levels has no arrival order but
+  // is not numbered: it keeps clause 2b as a plain source does. Set once,
+  // when made.
+  numbered = false
+  // data 5, D3: the partition every row of this node is in, when they are
+  // all in one (a partition node and the views over it); null otherwise. A
+  // row key coming in to such a node is joined with it (textkeys.ts keyIn).
+  inPart: string | null = null
   // data 5: every view this node reads from (its parents, theirs, and so
   // on) that has no arrival order, each once, reached through such views
   // only. A read of a node with no arrival order checks that neither it nor
@@ -527,6 +553,8 @@ export abstract class DataNode<Out> {
     if (kind === 'operator' && parents.length > 0) {
       this.domain = parents[0].domain
       this.noArrival = parents[0].noArrival
+      this.numbered = parents[0].numbered
+      this.inPart = parents[0].inPart
     }
     if (making !== null) making.push(this) // linked next: see makeAll
     let h = 0
@@ -754,7 +782,7 @@ export abstract class DataNode<Out> {
   // made over a held node is held as it is made (above), and if a parent
   // it reads its rows from is not held it keeps the rows it was made with.
   protected keepMade(): void {
-    if (this.held && this.domain === null && rowsLive(this)) {
+    if (this.held && !this.numbered && rowsLive(this)) {
       const o = this.currentOrder()
       this.kept = { rows: this.snapshot() as Map<RowKey, unknown>, order: o === null ? null : o.slice() }
     }
@@ -782,6 +810,7 @@ export abstract class DataNode<Out> {
         if (i >= 0) {
           self.effects.splice(i, 1)
           backedOf(self)?.effectsMoved() // data 5: a backed source's listener left
+          self.childLeft()
         }
       },
     }
@@ -798,11 +827,13 @@ export abstract class DataNode<Out> {
     // cut off before (cutBelow): it made its copy then, if it keeps one
     const cut = this.held
     this.held = true
+    let leftFrom: DataNode<any>[] | null = null
     for (const p of this.parents) {
       const i = p.children.indexOf(this)
       if (i >= 0) {
         p.children.splice(i, 1)
         backedOf(p)?.nodeLeft(this) // data 5: a backed source's listener left
+        ;(leftFrom ??= []).push(p)
       }
     }
     // A node whose rows are its parents' keeps them, as they were at its
@@ -828,7 +859,14 @@ export abstract class DataNode<Out> {
       this.paths = null
     }
     this.scope?.delete(this)
+    // a parent this node left is told so once this node is gone (a
+    // partition's node then goes if nothing else reads it: PartNode.childLeft)
+    if (leftFrom !== null) for (let i = 0; i < leftFrom.length; i++) leftFrom[i].childLeft()
   }
+
+  // A child or an effect of this node left it (data 5, D3: a partition's
+  // node goes with its last). Most nodes: nothing.
+  childLeft(): void {}
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -899,6 +937,20 @@ export function cutBelow(gone: DataNode<any>): DataNode<any>[] {
         stack.push(c)
       }
     }
+    // data 5, D3: a source's partition nodes are its children too, kept
+    // apart (PartNode); cut off with it, they leave its map
+    if (x.kind === 'source') {
+      const pn = (x as SourceNode<any>).partNodes
+      if (pn != null) {
+        ;(x as SourceNode<any>).partNodes = null
+        for (const c of pn.values())
+          if (!c.held) {
+            hold(c)
+            ;(over ??= []).push(c)
+            stack.push(c)
+          }
+      }
+    }
   }
   if (over === null) return NO_NODES
   unlink(over, gone)
@@ -928,10 +980,12 @@ function unlink(over: readonly DataNode<any>[], gone: DataNode<any>): void {
         if (!c.held) kids[w++] = c
         else left?.push(c)
       }
+      const went = kids.length > w
       kids.length = w
       // data 5: a backed source's listeners left (told once its children
       // are what they are now)
       if (left !== null) for (let r = 0; r < left.length; r++) b!.nodeLeft(left[r])
+      if (went) p.childLeft()
     }
   }
 }
@@ -1126,7 +1180,7 @@ function holdOff(n: DataNode<any>): void {
 // birth, which no held parent holds). Over a backed source no copy: a read
 // of its rows throws (textkeys.ts readable).
 function keepRows(n: DataNode<any>): void {
-  if (n.domain === null && n.readsThrough() && (n.birth !== null || rowsLive(n))) n.kept = keptThen(n)
+  if (!n.numbered && n.readsThrough() && (n.birth !== null || rowsLive(n))) n.kept = keptThen(n)
 }
 
 // Cut n off (cutBelow, holdOff): held, told nothing more (its births and the
@@ -1706,6 +1760,12 @@ export class SourceNode<T> extends DataNode<T> {
   // removes with a version.
   declare removing: Map<RowKey, number> | null
   declare removed: Map<RowKey, number> | null
+  // data 5, D3: a source of rows in two levels' partition nodes, by the
+  // partition's escaped text (kernel/grouped.ts): not among its children;
+  // the runtime hands each one its partition's deltas after the source
+  // settles. null on every other source, and while it has none: one check
+  // a commit.
+  declare partNodes: Map<string, DataNode<T>> | null
 
   constructor(runtime: Runtime, value: Record<string, T> | T[], name = 'source') {
     super(runtime, 'source', name, [])
@@ -1716,6 +1776,7 @@ export class SourceNode<T> extends DataNode<T> {
     this.queued = 0
     this.removing = null
     this.removed = null
+    this.partNodes = null
     if (Array.isArray(value)) {
       // Adopt the caller's array as the slots (M6 P3): key i ≡ slot i, no
       // per-row mintKey/Map.set loop — a 231k-row ingest is O(1). Same
@@ -1847,6 +1908,12 @@ export class SourceNode<T> extends DataNode<T> {
     this.removed = null
   }
 
+  // A key as an error names it (a source of rows in two levels names its
+  // pair: the joined key never leaves data).
+  keyName(key: RowKey): string {
+    return String(key)
+  }
+
   // ── mutation entry points (the runtime write protocol) ────────────────────
   // Hot path allocates no closures: canWriteNow() → inline apply → written().
   // The rare re-entrant path (a write inside an effect) queues a thunk.
@@ -1875,7 +1942,7 @@ export class SourceNode<T> extends DataNode<T> {
     const st = this.store
     if (ver !== undefined) {
       if (typeof ver !== 'number' || ver !== ver)
-        throw new Error(`data: write at [${String(key)}] — a version is a number, not NaN (got ${String(ver)})`)
+        throw new Error(`data: write at [${this.keyName(key)}] — a version is a number, not NaN (got ${String(ver)})`)
       if (st.vers === null) st.keepVersions() // once: promotes an adopted object store
     }
     // Mode branch keeps the packed lane at ONE probe (slotOf) and the
@@ -1920,7 +1987,7 @@ export class SourceNode<T> extends DataNode<T> {
   // deep write).
   private writeAdd(key: RowKey, path: Path, value: unknown, at?: number): void {
     if (path.length > 0)
-      throw new Error(`data: deep write at [${String(key)}.${path.join('.')}] — key ${String(key)} is not live`)
+      throw new Error(`data: deep write at [${this.keyName(key)}.${path.join('.')}] — key ${this.keyName(key)} is not live`)
     this.applyAdd(key, value as T, at)
     this.runtime.written(this)
   }
@@ -1963,7 +2030,7 @@ export class SourceNode<T> extends DataNode<T> {
       return
     }
     if (ver !== undefined && (typeof ver !== 'number' || ver !== ver))
-      throw new Error(`data: remove at [${String(key)}] — a version is a number, not NaN (got ${String(ver)})`)
+      throw new Error(`data: remove at [${this.keyName(key)}] — a version is a number, not NaN (got ${String(ver)})`)
     if (!this.store.has(key)) return
     if (path !== undefined && path.length > 0) {
       const st = this.store
@@ -2252,4 +2319,154 @@ export class SourceNode<T> extends DataNode<T> {
     // One monomorphic batch shape (order/scalar always present as fields).
     return { seq, origin, rows, order, scalar: undefined }
   }
+}
+
+// ── a partition's node (data 5, D3) ─────────────────────────────────────────
+//
+// The node whose rows are one partition's of a source of rows in two levels
+// (kernel/grouped.ts): what an operator or a collection link at a partition
+// lens is made over. Made on first use, one for each partition of a source,
+// outside every scope (GroupedSource.partNode); kept in the source's
+// partNodes, never among its children: the runtime hands it only its
+// partition's deltas, one lookup a delta (Runtime.toParts), so a commit
+// settles only the touched partitions' nodes. It is a view at height 1 whose
+// rows are its source's (readsThrough), read through the partition index:
+// a disposed one keeps a copy as a filter does (clause 2b). Every walk that
+// follows children meets it as a child of its source (cutBelow, the
+// cut-off, heights, births); made inside a batch after a write above it,
+// its birth is its partition's rows then, and its rebirth takes its
+// partition's change since. Dropped, with no copy, when its last child or
+// effect goes (left).
+export class PartNode<T> extends DataNode<T> {
+  declare readonly src: SourceNode<T>
+  declare readonly part: string // the partition's text
+  declare readonly ep: string // its escaped text, the index's key
+  declare quiet: boolean // dropped idle: nothing reads it, so no copy
+  // for the tests: partition nodes settled (a commit settles only those of
+  // the partitions it touched)
+  static settled = 0
+
+  constructor(src: SourceNode<T>, part: string, ep: string) {
+    src.assertUsable()
+    super(src.runtime, 'operator', 'partition', [])
+    this.src = src
+    this.part = part
+    this.ep = ep
+    this.quiet = false
+    // its one parent, kept out of the parent's children
+    ;(this as { parents: readonly DataNode<any>[] }).parents = [src]
+    ;(this as { height: number }).height = 1
+    this.domain = src.domain
+    this.noArrival = src.noArrival
+    this.numbered = src.numbered
+    this.inPart = part
+    this.ups = upsOf(this.parents)
+    const rt = src.runtime
+    if (src.held) {
+      hold(this, true)
+      this.keepMade()
+    } else if (rt.midBatch && writtenAbove(this.parents)) {
+      this.birth = [birthOf(this, (rt.sharedBirths ??= new Map()))]
+      rt.bornIn(this)
+    }
+  }
+
+  private keys(): Set<RowKey> | undefined {
+    return (this.src.store.parts as Map<string, Set<RowKey>>).get(this.ep)
+  }
+
+  // its partition's change since it was made in the open batch (its birth
+  // is its own rows then)
+  rebirth(seq: number, origin: OriginToken): boolean {
+    const b = (this.birth as Birth[])[0]
+    this.birth = null
+    this.clearInputs()
+    const d = sinceBirth(b, seq, origin)
+    if (d === null) return false
+    this.ingest(this.src, d)
+    return true
+  }
+
+  settle(): CommitBatch<T> | null {
+    PartNode.settled++
+    return this.in0 as CommitBatch<T> | null
+  }
+
+  readsThrough(): boolean {
+    return !this.quiet
+  }
+
+  snapshot(): Map<RowKey, T> {
+    if (this.kept !== null) return new Map(this.kept.rows) as Map<RowKey, T>
+    const m = new Map<RowKey, T>()
+    const ks = this.keys()
+    if (ks === undefined) return m
+    const st = this.src.store
+    for (const k of ks) m.set(k, st.get(k) as T)
+    return m
+  }
+
+  each(fn: (key: RowKey, row: T) => void): void {
+    if (this.kept !== null) {
+      for (const [k, row] of this.kept.rows) fn(k, row as T)
+      return
+    }
+    const ks = this.keys()
+    if (ks === undefined) return
+    const st = this.src.store
+    for (const k of ks) fn(k, st.get(k) as T)
+  }
+
+  rowCount(): number {
+    if (this.kept !== null) return this.kept.rows.size
+    return this.keys()?.size ?? 0
+  }
+
+  hasRow(key: RowKey): boolean {
+    if (this.kept !== null) return this.kept.rows.has(key)
+    return this.keys()?.has(key) === true
+  }
+
+  rowAt(key: RowKey): T | undefined {
+    if (this.kept !== null) return this.kept.rows.get(key) as T | undefined
+    return this.keys()?.has(key) === true ? this.src.store.get(key) : undefined
+  }
+
+  // at its last commit: the open batch's writes to its partition undone
+  lastKeys(): Iterable<RowKey> {
+    const keys = new Set<RowKey>(this.keys())
+    for (const d of this.src.pending.values()) {
+      if (partOf(d.key) !== this.ep) continue
+      if (d.op === 'add') keys.delete(d.key)
+      else if (d.op === 'remove') keys.add(d.key)
+    }
+    return keys
+  }
+
+  lastRow(key: RowKey): unknown {
+    return partOf(key) === this.ep ? this.src.lastRow(key) : NONE
+  }
+
+  // its last child or effect went: nothing reads it now, so it goes, with no
+  // copy, and the next operator or link at its partition makes another
+  childLeft(): void {
+    if (this.disposed || this.children.length > 0 || this.effects.length > 0 || this.paths !== null) return
+    this.quiet = true
+    this.dispose()
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    super.dispose()
+    const m = this.src.partNodes
+    if (m !== null && m.get(this.ep) === this) {
+      m.delete(this.ep)
+      if (m.size === 0) this.src.partNodes = null
+    }
+  }
+}
+
+// the escaped partition of a joined key
+function partOf(key: RowKey): string {
+  return partEscOf(key as string)
 }

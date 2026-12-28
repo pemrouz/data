@@ -143,7 +143,9 @@ export class PathIndex    {
 
   constructor(node             ) {
     this.node = node
-    this.dom = node.domain
+    // a plain family of rows in two levels files its joined keys as they are
+    // (data 5, D3): only a numbered node's keys are row numbers
+    this.dom = node.numbered ? node.domain : null
     this.byText = this.dom === null ? null : new Map()
     this.waiting = this.dom === null ? null : new Map()
   }
@@ -486,7 +488,7 @@ export function connectKey   (n             , key        , entry             )  
   let slot = idx === null ? undefined : idx.slotOf(key)
   // a numbered node's new key: its row number now, before anything is made
   // (the backing's numOf() may throw)
-  const num = slot === undefined && n.domain !== null ? n.domain.numOfText(String(key)) : key
+  const num = slot === undefined && n.domain !== null && n.numbered ? n.domain.numOfText(String(key)) : key
   if (idx === null) idx = n.paths = new PathIndex   (n)
   if (slot === undefined) slot = idx.file(key, num)
   const r = new KeyReader   (entry, nextStamp(), n.runtime.connectSeq(), slot, idx)

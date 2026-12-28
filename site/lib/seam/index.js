@@ -101,13 +101,21 @@ const NODE = Symbol.for('data.v4.node')
 
                                                                               
 
+// data 5, D3: ingest() and the lane write a row by one key: not built over
+// a source of rows in two levels (its domain is its family's; a plain
+// source has none)
+function checkLevels(src                 , verb        )                  {
+  if (src.domain !== null) throw new Error(`data: ${verb}() over rows in two levels is not built yet`)
+  return src
+}
+
 function resolveSource(target         , verb        )                  {
-  if (target instanceof SourceNode) return target
+  if (target instanceof SourceNode) return checkLevels(target, verb)
   const n =
     target !== null && (typeof target === 'object' || typeof target === 'function')
       ? (target       )[NODE]
       : undefined
-  if (n instanceof SourceNode) return n
+  if (n instanceof SourceNode) return checkLevels(n, verb)
   // data 5: a backed source's rows change only in its backing (BACKING.md section 8)
   if (n instanceof BackedSource || target instanceof BackedSource)
     throw new Error(
@@ -643,6 +651,7 @@ export function wireSink(
 )                     {
   const node = resolveNode(target)
   node.assertUsable() // a broken backed source throws now, not at a deferred attach
+  if (node.domain?.pair !== undefined) throw new Error('data: wireSink() over rows in two levels is not built yet')
   const keyDomain = keyDomainOf(node)
   // attachSettled: a mid-batch wireSink defers the seq-0 snapshot emission +
   // connect to the batch's commit (clause 7 — the snapshot batch reflects the

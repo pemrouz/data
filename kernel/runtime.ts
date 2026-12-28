@@ -5,10 +5,11 @@
 // independent graphs per page, per-test isolated runtimes, worker-hosted
 // graphs by construction.
 
-import type { CommitBatch, OriginToken, RowKey } from '../contract/delta.ts'
+import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
 import type { DataNode, EffectEntry, RowDomain, SourceNode } from './node.ts'
 import { isBackingFault } from './node.ts'
 import { translateEarly } from './textkeys.ts'
+import { partEscOf } from './pairkey.ts'
 import type { PathIndex } from './paths.ts'
 
 export interface CommitInfo {
@@ -655,6 +656,42 @@ export class Runtime {
     this.endCommit()
   }
 
+  // A source's batch cut by partition (data 5, D3): each delta's partition
+  // found by a scan of its joined key to the separator (kernel/pairkey.ts),
+  // then one lookup; a partition node is handed only its partition's
+  // deltas, in their order, and the source's own batch when they are all of
+  // it. A partition with no node is passed by.
+  private toParts(s: SourceNode<any>, pn: Map<string, DataNode<any>>, batch: CommitBatch<any>, seq: number): void {
+    const rows = batch.rows
+    if (rows.length === 1) {
+      const k = rows[0].key as string
+      const c = pn.get(partEscOf(k))
+      if (c !== undefined) this.toPart(c, s, batch, seq)
+      return
+    }
+    let by: Map<DataNode<any>, RowDelta<any>[]> | null = null
+    for (let i = 0; i < rows.length; i++) {
+      const k = rows[i].key as string
+      const c = pn.get(partEscOf(k))
+      if (c === undefined) continue
+      by ??= new Map()
+      const rs = by.get(c)
+      if (rs === undefined) by.set(c, [rows[i]])
+      else rs.push(rows[i])
+    }
+    if (by === null) return
+    for (const [c, rs] of by)
+      this.toPart(c, s, rs.length === rows.length ? batch : { seq: batch.seq, origin: batch.origin, rows: rs, order: undefined, scalar: undefined }, seq)
+  }
+
+  private toPart(c: DataNode<any>, s: SourceNode<any>, b: CommitBatch<any>, seq: number): void {
+    c.ingest(s, b)
+    if (c.settledSeq !== seq && c.settledSeq !== -seq) {
+      c.settledSeq = -seq
+      this._agenda.push(c)
+    }
+  }
+
   private commitOnce(errors: unknown[]): void {
     const seq = ++this.seq
     const origin = this.currentOrigin ?? this.defaultOrigin
@@ -697,6 +734,11 @@ export class Runtime {
           agenda.push(c)
         }
       }
+      // data 5, D3: a source of rows in two levels hands each of its
+      // partition nodes its partition's deltas (one check a commit when it
+      // has none)
+      const pn = s.partNodes
+      if (pn != null) this.toParts(s, pn, batch, seq) // (a backed source has no field)
     }
     dirty.length = 0
 
@@ -790,7 +832,7 @@ export class Runtime {
     // data 4 node pays one field check.
     for (let i = 0; i < emitN.length; i++) {
       const n = emitN[i]
-      if (n.domain === null || this.brokeHere(n)) continue
+      if (n.domain === null || !n.numbered || this.brokeHere(n)) continue
       try {
         if (n.effects.length > 0) translateEarly(n, emitB[i])
         if (n.paths !== null) n.paths.collect(emitB[i], seq)
@@ -993,6 +1035,17 @@ export class Runtime {
 function keysShown(n: DataNode<any>, keys: RowKey[]): { shown: string[]; fault: unknown } {
   if (!n.noArrival) return { shown: keys.map((k) => JSON.stringify(k)), fault: null }
   const d = n.domain
+  // data 5, D3: a row of a family of rows in two levels is named by its
+  // pair, in pair order
+  const pair = d?.pair
+  if (pair !== undefined) {
+    const ks = [...keys].sort((a, b) => {
+      const x = pair.orderOf(a)
+      const y = pair.orderOf(b)
+      return x < y ? -1 : x > y ? 1 : 0
+    })
+    return { shown: ks.map((k) => JSON.stringify([pair.partOf(k), (d as RowDomain).textOf(k)])), fault: null }
+  }
   const text: string[] = []
   let unnamed = 0
   let fault: unknown = null

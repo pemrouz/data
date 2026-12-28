@@ -86,6 +86,15 @@ function domainName(n: DataNode<any>): string {
   return d === null ? 'keys of its own' : `the row numbers of the backed source ${JSON.stringify((d as unknown as DataNode<any>).opName)}`
 }
 
+// data 5, D3: a family of rows in two levels keys its rows by pair; its
+// views (its partitions' among them) are one domain, and no other view
+// shares it.
+function familyRefusal(variant: string): Error {
+  return new Error(
+    `data: ${variant}() over views of two families — a source of rows in two levels keys its rows by pair, partition then row, so a set operator takes views of that one source (its partitions' views among them), never another source's or a view of one level`,
+  )
+}
+
 function pathEq(a: Path, b: Path): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
@@ -123,10 +132,12 @@ function validatedOperands<T>(
   // on two runtimes are left to DataNode's refusal, which names that.
   for (const o of unique) o.assertUsable()
   for (let i = 1; i < unique.length; i++)
-    if (unique[i].runtime === primary.runtime && unique[i].domain !== primary.domain)
+    if (unique[i].runtime === primary.runtime && unique[i].domain !== primary.domain) {
+      if (unique[i].domain?.pair !== undefined || primary.domain?.pair !== undefined) throw familyRefusal(variant)
       throw new Error(
         `data: ${variant}() over views of two key domains (${domainName(primary)} and ${domainName(unique[i])}) — a backed source keys its rows by its backing's row numbers, which no other source shares; set operations across two backings, or a backing and a plain source, are not supported`,
       )
+    }
   return unique
 }
 
@@ -154,7 +165,7 @@ export class SetOpNode<T> extends DataNode<T> {
   // not variant: DataNode's constructor asks it before this constructor
   // sets variant (and after it sets domain).
   cutWith(p: DataNode<any>): boolean {
-    return this.opName === 'union' || this.domain !== null ? this.parents.includes(p) : this.parents[0] === p
+    return this.opName === 'union' || this.numbered ? this.parents.includes(p) : this.parents[0] === p
   }
 
   // data 5 (data-sink.4): a union's removes of the commit in flight, by
@@ -194,7 +205,12 @@ export class SetOpNode<T> extends DataNode<T> {
     // bit into othersMask → honestly empty.
     super(runtime, 'operator', variant, validatedOperands(variant, primary, others))
     // no arrival order if any operand has none (BACKING.md section 5 item 5)
-    for (const p of this.parents) if (p.noArrival) this.noArrival = true
+    for (const p of this.parents) {
+      if (p.noArrival) this.noArrival = true
+      if (p.numbered) this.numbered = true
+      // data 5, D3: its rows in one partition only when all its operands' are
+      if (p.inPart !== this.inPart) this.inPart = null
+    }
     const unique = this.parents as readonly DataNode<T>[]
     this.variant = variant
     this.othersMask = 0

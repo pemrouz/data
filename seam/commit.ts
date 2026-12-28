@@ -34,11 +34,14 @@
 import type { CommitBatch, OrderDelta, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
 import type { WireRecord } from '../contract/index.ts'
 import { handOut, type DataNode, type EffectEntry } from '../kernel/node.ts'
-import type { Outward } from '../kernel/textkeys.ts'
+import { eachOut, type Outward } from '../kernel/textkeys.ts'
 import { wireRecords } from './index.ts'
 
-// A diff entry: the row delta and the version of its row after the commit.
-export type DiffEntry<T> = RowDelta<T> & { readonly version: number | undefined }
+// A diff entry: the row delta, the version of its row after the commit, and
+// its partition (data 5, D3: the row's partition on a family of rows in two
+// levels; at one level the row's own key).
+export type DiffEntry<T> = RowDelta<T> & { readonly version: number | undefined; readonly partition: RowKey }
+export type OrderEntry = OrderDelta & { readonly partition: RowKey }
 
 const NONE: readonly never[] = Object.freeze([])
 
@@ -53,8 +56,9 @@ export class Commit<T = unknown> {
   // the batch, for recs(); null on the first call, which keeps its records
   readonly #batch: CommitBatch<T> | null
   #firstRecs: WireRecord[] | null
+  readonly #pairs: boolean // a family of rows in two levels' (data 5, D3)
   #diff: readonly DiffEntry<T>[] | null = null
-  #orderOut: readonly OrderDelta[] | undefined | null = null
+  #orderOut: readonly OrderEntry[] | undefined | null = null
   #recs: readonly WireRecord[] | null = null
   #text: string | null = null
 
@@ -66,6 +70,7 @@ export class Commit<T = unknown> {
     vers: readonly (number | undefined)[],
     batch: CommitBatch<T> | null,
     firstRecs: WireRecord[] | null,
+    pairs = false,
   ) {
     this.first = first
     this.origin = origin
@@ -74,6 +79,7 @@ export class Commit<T = unknown> {
     this.#vers = vers
     this.#batch = batch
     this.#firstRecs = firstRecs
+    this.#pairs = pairs
     Object.freeze(this)
   }
 
@@ -87,18 +93,19 @@ export class Commit<T = unknown> {
     return (this.#diff = rows.length === 0 ? (NONE as readonly DiffEntry<T>[]) : Object.freeze(out))
   }
 
-  get order(): readonly OrderDelta[] | undefined {
+  get order(): readonly OrderEntry[] | undefined {
     if (this.#orderOut !== null) return this.#orderOut
     const o = this.#order
     if (o === undefined || o.length === 0) return (this.#orderOut = undefined)
-    const out: OrderDelta[] = new Array(o.length)
+    const out: OrderEntry[] = new Array(o.length)
     for (let i = 0; i < o.length; i++) {
       const od = o[i]
+      const partition = partitionOf(od)
       out[i] = Object.freeze(
         od.op === 'orderMove'
-          ? { op: od.op, key: od.key, index: od.index, from: od.from }
-          : { op: od.op, key: od.key, index: od.index },
-      ) as OrderDelta
+          ? { op: od.op, key: od.key, index: od.index, from: od.from, partition }
+          : { op: od.op, key: od.key, index: od.index, partition },
+      ) as OrderEntry
     }
     return (this.#orderOut = Object.freeze(out))
   }
@@ -108,6 +115,7 @@ export class Commit<T = unknown> {
   // object form's sinks and c.diff are given too
   recs(): readonly WireRecord[] {
     if (this.#recs !== null) return this.#recs
+    if (this.#pairs) throw pairRecords()
     const rs = this.#batch !== null ? wireRecords(this.#batch) : (this.#firstRecs as WireRecord[])
     this.#firstRecs = null
     for (let i = 0; i < rs.length; i++) {
@@ -140,24 +148,48 @@ export function noBytes(this: unknown, k: string, v: unknown): unknown {
   return v
 }
 
+// A delta's partition: a family's translated delta carries it (kernel/
+// textkeys.ts); any other is the row's own key.
+// data 5, D3: a wire record names one key a row, and a row of a family of
+// rows in two levels has two (P3: refused until data-contract.2; T5 gives
+// this its words)
+export function pairRecords(): Error {
+  return new Error(
+    "data: c.recs() and c.text() over rows in two levels are not built yet — a wire record names one key a row; read each change from c.diff, which gives each row's partition beside its key",
+  )
+}
+
+function partitionOf(d: RowDelta<any> | OrderDelta): RowKey {
+  const p = (d as { partition?: string }).partition
+  return p !== undefined ? p : d.key
+}
+
 function entry<T>(d: RowDelta<T>, version: number | undefined): DiffEntry<T> {
-  if (d.op === 'add') return Object.freeze({ op: 'add', key: d.key, row: handOut(d.row), version })
-  if (d.op === 'remove') return Object.freeze({ op: 'remove', key: d.key, prev: handOut(d.prev), version })
+  const partition = partitionOf(d)
+  if (d.op === 'add') return Object.freeze({ op: 'add', key: d.key, row: handOut(d.row), version, partition })
+  if (d.op === 'remove') return Object.freeze({ op: 'remove', key: d.key, prev: handOut(d.prev), version, partition })
   const path = Object.isFrozen(d.path) ? d.path : Object.freeze(d.path.slice())
   return Object.freeze(
     d.deleted === true
-      ? { op: 'update', key: d.key, row: handOut(d.row), prev: handOut(d.prev), path, deleted: true, version }
-      : { op: 'update', key: d.key, row: handOut(d.row), prev: handOut(d.prev), path, version },
+      ? { op: 'update', key: d.key, row: handOut(d.row), prev: handOut(d.prev), path, deleted: true, version, partition }
+      : { op: 'update', key: d.key, row: handOut(d.row), prev: handOut(d.prev), path, version, partition },
   )
 }
 
 // The version of a node's row at a key a sink is given: a numbered node's
 // sinks get text keys, and its rows are read by row number.
-function versionsOf(n: DataNode<any>, keys: readonly RowKey[]): (number | undefined)[] {
+function versionsOf(n: DataNode<any>, keys: readonly RowKey[], parts: readonly string[] | null): (number | undefined)[] {
   const out: (number | undefined)[] = new Array(keys.length)
   const dom = n.domain
+  const pair = dom?.pair
   for (let i = 0; i < keys.length; i++) {
     let k = keys[i]
+    if (pair !== undefined) {
+      // data 5, D3: a family's row by its pair
+      const at = pair.keyOf((parts as readonly string[])[i], String(k))
+      out[i] = at === -1 ? undefined : n.versionAt(at)
+      continue
+    }
     if (dom !== null) {
       const num = dom.numOfText(String(k))
       if (num === -1) {
@@ -184,7 +216,12 @@ function commitOf<T>(n: DataNode<T>, batch: CommitBatch<T>): Commit<T> {
   const rows = batch.rows
   const keys: RowKey[] = new Array(rows.length)
   for (let i = 0; i < rows.length; i++) keys[i] = rows[i].key
-  const c = new Commit<T>(false, batch.origin, rows, batch.order, versionsOf(n, keys), batch, null)
+  let parts: string[] | null = null
+  if (n.domain?.pair !== undefined) {
+    parts = new Array(rows.length)
+    for (let i = 0; i < rows.length; i++) parts[i] = (rows[i] as { partition?: string }).partition as string
+  }
+  const c = new Commit<T>(false, batch.origin, rows, batch.order, versionsOf(n, keys, parts), batch, null, parts !== null)
   lastBatch = batch
   lastMade = c
   return c
@@ -193,6 +230,7 @@ function commitOf<T>(n: DataNode<T>, batch: CommitBatch<T>): Commit<T> {
 // The first call's object: the view's rows so far, from what the sink
 // reads its first state from (outward: a numbered view's with text keys).
 function firstOf<T>(n: DataNode<T>, e: Outward<T>): Commit<T> {
+  if (n.domain?.pair !== undefined) return firstOfPairs(n)
   const rows: RowDelta<T>[] = []
   const keys: RowKey[] = []
   const order = e.currentOrder()
@@ -217,7 +255,27 @@ function firstOf<T>(n: DataNode<T>, e: Outward<T>): Commit<T> {
     const d = rows[i] as { key: RowKey; row: unknown }
     recs[i] = order !== null ? { t: 'add', k: d.key, v: d.row, at: i } : { t: 'add', k: d.key, v: d.row }
   }
-  return new Commit<T>(true, null, rows, od, versionsOf(n, keys), null, recs)
+  return new Commit<T>(true, null, rows, od, versionsOf(n, keys, null), null, recs)
+}
+
+// The first call's object on a family of rows in two levels (data 5, D3):
+// one add a row, in the view's order or pair order, each with its
+// partition. Its records are T5's (c.recs() at two levels is refused).
+function firstOfPairs<T>(n: DataNode<T>): Commit<T> {
+  const rows: RowDelta<T>[] = []
+  const keys: RowKey[] = []
+  const parts: string[] = []
+  eachOut(n, (k, row, p) => {
+    rows.push({ op: 'add', key: k, row, partition: p } as RowDelta<T>)
+    keys.push(k)
+    parts.push(p as string)
+  })
+  let od: OrderDelta[] | undefined
+  if (n.currentOrder() !== null) {
+    od = new Array(rows.length)
+    for (let i = 0; i < rows.length; i++) od[i] = { op: 'orderInsert', key: keys[i], index: i, partition: parts[i] } as OrderDelta
+  }
+  return new Commit<T>(true, null, rows, od, versionsOf(n, keys, parts), null, null, true)
 }
 
 // The effect entry of a function sink on node n: its first call now (the

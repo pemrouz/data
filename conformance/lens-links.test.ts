@@ -1010,7 +1010,7 @@ test('c at a path: first, origin, one diff entry read at the lens (key, row, pre
   const first = cs[0]
   assert.equal(first.first, true)
   assert.equal(first.origin, null)
-  assert.deepEqual(first.diff, [{ op: 'add', key: 'a', row: { x: 1, y: 2 }, version: undefined }])
+  assert.deepEqual(first.diff, [{ op: 'add', key: 'a', row: { x: 1, y: 2 }, version: undefined, partition: 'a' }])
   assert.deepEqual(first.recs(), [{ type: 'update', key: [], value: { x: 1, y: 2 } }])
   assert.equal(first.text(), JSON.stringify(first.recs()))
   assert.ok(Object.isFrozen(first) && Object.isFrozen(first.diff) && Object.isFrozen(first.recs()[0]))
@@ -1018,7 +1018,7 @@ test('c at a path: first, origin, one diff entry read at the lens (key, row, pre
   rt.batch(() => d.a.sub.x.set(5), o)
   const c = cs[1]
   assert.equal(c.origin, o)
-  assert.deepEqual(c.diff, [{ op: 'update', key: 'a', row: { x: 5, y: 2 }, prev: { x: 1, y: 2 }, path: ['x'], version: undefined }])
+  assert.deepEqual(c.diff, [{ op: 'update', key: 'a', row: { x: 5, y: 2 }, prev: { x: 1, y: 2 }, path: ['x'], version: undefined, partition: 'a' }])
   assert.deepEqual(c.recs(), [{ type: 'update', key: ['x'], value: 5 }])
   assert.equal(c.recs(), c.recs(), 'made once')
   d.a.sub.y.remove()
@@ -1026,7 +1026,7 @@ test('c at a path: first, origin, one diff entry read at the lens (key, row, pre
   assert.equal(cs[2].diff[0].deleted, true)
   assert.deepEqual(cs[2].recs(), [{ type: 'remove', key: ['y'], value: 2 }])
   d.a.set({ n: 2 }) // above: the value went
-  assert.deepEqual(cs[3].diff, [{ op: 'remove', key: 'a', prev: { x: 5 }, version: undefined }])
+  assert.deepEqual(cs[3].diff, [{ op: 'remove', key: 'a', prev: { x: 5 }, version: undefined, partition: 'a' }])
   assert.deepEqual(cs[3].recs(), [{ type: 'remove', key: [], value: { x: 5 } }])
   d.a.set({ n: 3, sub: { z: 1 } }) // above: it came again
   assert.equal(cs[4].diff[0].op, 'add')
@@ -1043,7 +1043,7 @@ test('c at a path: first, origin, one diff entry read at the lens (key, row, pre
   acc.connect((val: unknown, c3: any) => ss.push([val, c3]))
   assert.equal(Object.isFrozen(ss[0][0]), false)
   d.a.n.set(10)
-  assert.deepEqual(ss[1][1].diff, [{ op: 'update', key: undefined, row: { t: 10 }, prev: { t: 3 }, path: [], version: undefined }])
+  assert.deepEqual(ss[1][1].diff, [{ op: 'update', key: undefined, row: { t: 10 }, prev: { t: 3 }, path: [], version: undefined, partition: undefined }])
   assert.deepEqual(ss[1][1].recs(), [{ type: 'update', key: [], value: { t: 10 } }])
 })
 

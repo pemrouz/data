@@ -49,7 +49,9 @@ export interface Outward<T> {
   readonly kind: 'source' | 'operator' | 'scalar'
   readonly opName: string
   readonly runtime: Runtime
-  each(fn: (key: RowKey, row: T) => void): void
+  // (a node of a family of rows in two levels gives each row's partition
+  // too: eachOut)
+  each(fn: (key: RowKey, row: T, partition?: string) => void): void
   snapshot(): Map<RowKey, T>
   currentOrder(): readonly RowKey[] | null
   connect(entry: EffectEntry<T>): SubscriptionHandle
@@ -72,7 +74,7 @@ class TextView<T> implements Outward<T> {
   get runtime(): Runtime {
     return this.node.runtime
   }
-  each(fn: (key: RowKey, row: T) => void): void {
+  each(fn: (key: RowKey, row: T, partition?: string) => void): void {
     eachOut(this.node, fn)
   }
   snapshot(): Map<RowKey, T> {
@@ -127,6 +129,28 @@ class Translator<T> {
     if (dom === null) {
       for (let i = 0; i < rows.length; i++) out[i] = rows[i]
       if (out.length > 1) out.sort((a, b) => cmpText(String(a.key), String(b.key)))
+    } else if (dom.pair !== undefined) {
+      // data 5, D3: a family of rows in two levels: each delta's row text
+      // where its key goes, its partition beside it, in pair order
+      const pair = dom.pair
+      const ts: { t: string; d: RowDelta<T> }[] = new Array(rows.length)
+      for (let i = 0; i < rows.length; i++) {
+        const d = rows[i]
+        const key = dom.textOf(d.key)
+        const partition = pair.partOf(d.key)
+        ts[i] = {
+          t: pair.orderOf(d.key),
+          d: (d.op === 'add'
+            ? { op: 'add', key, row: d.row, partition }
+            : d.op === 'remove'
+              ? { op: 'remove', key, prev: d.prev, partition }
+              : d.deleted === true
+                ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true, partition }
+                : { op: 'update', key, row: d.row, prev: d.prev, path: d.path, partition }) as unknown as RowDelta<T>,
+        }
+      }
+      if (ts.length > 1) ts.sort((a, b) => cmpText(a.t, b.t))
+      for (let i = 0; i < ts.length; i++) out[i] = ts[i].d
     } else {
       const ts: { t: string; d: RowDelta<T> }[] = new Array(rows.length)
       for (let i = 0; i < rows.length; i++) {
@@ -150,11 +174,17 @@ class Translator<T> {
     let order: OrderDelta[] | undefined
     if (dom === null) order = input.order as OrderDelta[] | undefined
     else if (input.order !== undefined) {
+      const pair = dom.pair
       order = new Array(input.order.length)
       for (let i = 0; i < input.order.length; i++) {
         const o = input.order[i]
         const key = dom.textOf(o.key)
-        order[i] = o.from === undefined ? { op: o.op, key, index: o.index } : { op: o.op, key, index: o.index, from: o.from }
+        if (pair !== undefined) {
+          const partition = pair.partOf(o.key)
+          order[i] = (o.from === undefined
+            ? { op: o.op, key, index: o.index, partition }
+            : { op: o.op, key, index: o.index, from: o.from, partition }) as unknown as OrderDelta
+        } else order[i] = o.from === undefined ? { op: o.op, key, index: o.index } : { op: o.op, key, index: o.index, from: o.from }
       }
     }
     const batch: CommitBatch<T> = { seq: input.seq, origin: input.origin, rows: out, order, scalar: undefined }
@@ -250,7 +280,7 @@ function textOrder(dom: RowDomain, o: readonly RowKey[]): RowKey[] {
 export function readable(n: DataNode<any>): void {
   if (n.domain !== null) n.domain.assertUsable()
   if (n.spoiledBy !== null) n.spoiledBy.assertUsable()
-  if (!n.noArrival) return
+  if (!n.numbered) return // a plain family of rows in two levels reads as a plain source's (clause 2b)
   if (n.disposed) throw disposedRead('the view itself')
   const ups = n.ups
   for (let i = 0; i < ups.length; i++)
@@ -275,12 +305,16 @@ export function keyOut(n: DataNode<any>, k: RowKey): RowKey {
 export function keyIn(n: DataNode<any>, k: RowKey): RowKey | -1 {
   const d = n.domain
   if (d === null) return k
-  return typeof k === 'string' ? d.numOfText(k) : -1
+  if (typeof k !== 'string') return -1
+  // data 5, D3: a row text names a row of a family only inside one
+  // partition: joined with it
+  if (d.pair !== undefined) return n.inPart === null ? -1 : d.pair.keyOf(n.inPart, k)
+  return d.numOfText(k)
 }
 
 // Every row of n, keys as they go out: in n's order when it has one, else in
 // arrival order (data 4) or, with no arrival order, text-key order.
-export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T) => void): void {
+export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T, partition?: string) => void): void {
   if (!n.noArrival) {
     n.each(fn)
     return
@@ -288,6 +322,22 @@ export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T) => void): v
   readable(n) // a broken source's views, or a disposed view, give no rows
   const d = n.domain
   const order = n.currentOrder()
+  const pair = d?.pair
+  if (pair !== undefined) {
+    // data 5, D3: a family of rows in two levels: the row's text, then its
+    // partition, in its order or pair order
+    const dom = d as RowDomain
+    if (order !== null) {
+      const snap = n.snapshot()
+      for (let i = 0; i < order.length; i++) fn(dom.textOf(order[i]), snap.get(order[i]) as T, pair.partOf(order[i]))
+      return
+    }
+    const ps: { t: string; k: RowKey; r: T }[] = []
+    n.each((k, r) => ps.push({ t: pair.orderOf(k), k, r }))
+    ps.sort((a, b) => cmpText(a.t, b.t))
+    for (let i = 0; i < ps.length; i++) fn(dom.textOf(ps[i].k), ps[i].r, pair.partOf(ps[i].k))
+    return
+  }
   if (order !== null) {
     // its order (a mirror's own rows may sit in another)
     const snap = n.snapshot()
@@ -328,6 +378,17 @@ export function materializeOut(n: DataNode<any>): unknown {
     return order.map((k) => snap.get(k))
   }
   const o: Record<string, unknown> = {}
+  // data 5, D3: over every row of a family of rows in two levels, the
+  // value nests, { [p]: { [r]: row } }; inside one partition it is flat
+  if (n.domain?.pair !== undefined && n.inPart === null) {
+    eachOut(n, (k, v, p) => {
+      const at = p as string
+      let inner = Object.hasOwn(o, at) ? (o[at] as Record<string, unknown>) : undefined
+      if (inner === undefined) setOwn(o, at, (inner = {}))
+      setOwn(inner, String(k), v)
+    })
+    return o
+  }
   eachOut(n, (k, v) => setOwn(o, String(k), v)) // a row keyed __proto__ is a field
   return o
 }
@@ -351,15 +412,21 @@ export function edgeKeyOut(n: DataNode<any>, first: boolean): string | undefined
 // Every user function is given text keys: on a numbered node, fn wrapped to
 // turn its key argument into text (made once, when the view is made); on any
 // other node, fn itself.
+// (data 5, D3: on a family of rows in two levels the partition comes after
+// the key, P2 (A): filter((row, key, partition) => …))
 export function textKeyed<R, F extends (a: any, k: RowKey) => R>(n: DataNode<any>, fn: F): F {
   const d = n.domain
   if (d === null || typeof fn !== 'function') return fn
+  const pair = d.pair
+  if (pair !== undefined) return ((a: any, k: RowKey) => (fn as any)(a, d.textOf(k), pair.partOf(k))) as F
   return ((a: any, k: RowKey) => fn(a, d.textOf(k))) as F
 }
 
 export function textKeyed3<F extends (acc: any, row: any, k: RowKey) => any>(n: DataNode<any>, fn: F): F {
   const d = n.domain
   if (d === null || typeof fn !== 'function') return fn
+  const pair = d.pair
+  if (pair !== undefined) return ((acc: any, row: any, k: RowKey) => (fn as any)(acc, row, d.textOf(k), pair.partOf(k))) as F
   return ((acc: any, row: any, k: RowKey) => fn(acc, row, d.textOf(k))) as F
 }
 
@@ -377,7 +444,11 @@ export function keyText(n: DataNode<any>): (k: RowKey) => string {
 export function keyOrderOf(n: DataNode<any>): ((k: RowKey) => string) | null {
   if (!n.noArrival) return null
   const d = n.domain
-  return d === null ? String : (k) => d.textOf(k)
+  if (d === null) return String
+  // data 5, D3: pair order, partition then row (a plain family's joined key)
+  const pair = d.pair
+  if (pair !== undefined) return (k) => pair.orderOf(k)
+  return (k) => d.textOf(k)
 }
 
 // Rows in the order of their keys as text (UTF-16 code units, JavaScript's
@@ -398,6 +469,21 @@ export function plainOf(n: DataNode<any>, snap: Map<RowKey, unknown>, order: rea
   if (order) return order.map((k) => snap.get(k))
   const str = keyText(n)
   const o: Record<string, unknown> = {}
+  // data 5, D3: over every row of a family of rows in two levels, nested
+  const pair = n.domain?.pair
+  if (pair !== undefined) {
+    for (const [k, v] of inTextOrder((k) => pair.orderOf(k), snap)) {
+      if (n.inPart !== null) {
+        setOwn(o, str(k), v)
+        continue
+      }
+      const p = pair.partOf(k)
+      let inner = Object.hasOwn(o, p) ? (o[p] as Record<string, unknown>) : undefined
+      if (inner === undefined) setOwn(o, p, (inner = {}))
+      setOwn(inner, str(k), v)
+    }
+    return o
+  }
   for (const [k, v] of n.noArrival ? inTextOrder(str, snap) : snap) setOwn(o, str(k), v)
   return o
 }

@@ -139,13 +139,15 @@ export interface NativeSink<T = unknown> {
 // row has none. A remove's is the version the remove named (undefined if it
 // named none); a row that left the view but stays in its source carries
 // the version the source holds for it. text() is JSON.stringify(recs()): it
-// loses what JSON loses and throws on bytes.
-export type DiffEntry<T = unknown> = RowDelta<T> & { readonly version: number | undefined }
+// loses what JSON loses and throws on bytes. Each diff entry and each order
+// entry carries its row's partition: at one level the row's own key.
+export type DiffEntry<T = unknown> = RowDelta<T> & { readonly version: number | undefined; readonly partition: RowKey }
+export type OrderEntry = OrderDelta & { readonly partition: RowKey }
 export interface Commit<T = unknown> {
   readonly first: boolean
   readonly origin: OriginToken | null // null on the first call
   readonly diff: readonly DiffEntry<T>[]
-  readonly order: readonly OrderDelta[] | undefined // undefined when nothing moved
+  readonly order: readonly OrderEntry[] | undefined // undefined when nothing moved
   recs(): readonly WireRecord[] // made once, the same array for every sink
   text(): string // JSON.stringify(recs()), made once; throws on bytes
 }
@@ -252,7 +254,7 @@ export interface Loop<out V, T = unknown> extends Link<V>, AsyncIterable<readonl
 // A scalar view's diff entry: a scalar has no rows, so its entry has no
 // key (undefined, as the runtime gives it); a scalar's c, turn and loop.
 export type ScalarEntry<V = unknown> = Unkeyed<DiffEntry<V>>
-type Unkeyed<E> = E extends unknown ? { readonly [P in keyof E]: P extends 'key' ? undefined : E[P] } : never
+type Unkeyed<E> = E extends unknown ? { readonly [P in keyof E]: P extends 'key' | 'partition' ? undefined : E[P] } : never
 export interface ScalarTurn<V = unknown> {
   readonly first: boolean
   readonly diff: readonly ScalarEntry<V>[]

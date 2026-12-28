@@ -228,7 +228,10 @@ function readerOf(view: any): () => unknown {
   }
   // a lens reads as its get() does (the handle's [value] at the same path)
   const lens = lensAt(view)
-  if (lens !== null) return () => lens.read()
+  if (lens !== null) {
+    if (lens.node.domain?.pair !== undefined) throw new Error('data: a DOM binding over rows in two levels is not built yet')
+    return () => lens.read()
+  }
   if (view != null && view[NODE] instanceof DataNode) return () => view[VALUE]
   throw new Error('data/render: text() expects a scalar view or a lens')
 }
@@ -888,6 +891,7 @@ class ListBinding {
     // section 5 item 6): refused, before anything is made. A filter or map
     // of an ordered view has no order of its own (data 4), so the message
     // says to order last.
+    if (this.view.domain?.pair !== undefined) throw new Error('data: list() over rows in two levels is not built yet')
     if (this.view.noArrival && this.view.currentOrder() === null)
       throw new Error(
         "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
@@ -1282,6 +1286,16 @@ export class MirrorNode<T> extends DataNode<T> {
     // data 5: a mirror keeps its target's keys, so it stays in one key
     // domain (BACKING.md section 5): a backed source's row numbers are its
     // own, and the views below the mirror keep them.
+    // data 5, D3: a mirror over a partition's rows keeps their partition (a
+    // row key coming in is joined with it), so it moves only within it
+    if (nextNode.domain === this.domain && nextNode.inPart !== this.inPart)
+      throw new Error(
+        `data: mirror.set() to a view of ${nextNode.inPart === null ? 'every row' : `the partition ${JSON.stringify(nextNode.inPart)}`} — this mirror is over ${this.inPart === null ? 'every row' : `the partition ${JSON.stringify(this.inPart)}`} of a source of rows in two levels, whose keys its views keep; point it at views of the same rows`,
+      )
+    if (nextNode.domain !== this.domain && (nextNode.domain?.pair !== undefined || this.domain?.pair !== undefined))
+      throw new Error(
+        'data: mirror.set() to a view of another family — a source of rows in two levels keys its rows by pair, partition then row, and the views below a mirror keep the keys of the views it points at; point it at views of the same source',
+      )
     if (nextNode.domain !== this.domain)
       throw new Error(
         'data: mirror.set() to a view of another key domain — a mirror keeps the keys of the views it points at, and a backed source keys its rows by its own row numbers; point it at views of one source kind',
@@ -1330,6 +1344,7 @@ export class MirrorNode<T> extends DataNode<T> {
     // read from (a data 4 mirror has none, before or after)
     if (this.noArrival) reup(this)
     this.ctl.write(MKEY, [], ++this.gen)
+    if (i >= 0) cur.childLeft() // data 5, D3: a partition's node goes with its last view
   }
 
   dispose(): void {

@@ -571,7 +571,7 @@ test("a path link's first call and a loop's first turn carry the row's version (
   h[node].write('r', ['n'], 2, undefined, 41)
   const cs: any[] = []
   h.r.n.connect((_v: unknown, c: any) => cs.push(c))
-  assert.deepEqual(cs[0].diff, [{ op: 'add', key: 'r', row: 2, version: 41 }])
+  assert.deepEqual(cs[0].diff, [{ op: 'add', key: 'r', row: 2, version: 41, partition: 'r' }])
   h.at('r').connect((_v: unknown, c: any) => cs.push(c))
   assert.equal(cs[1].diff[0].version, 41)
   const loop = h.r.n.connect()

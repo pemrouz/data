@@ -35,7 +35,7 @@ test('connect(fn) on a root: called at attach with the rows so far, then once pe
   assert.strictEqual(calls[0].value, f)
   same(c0.first, true)
   same(c0.origin, null)
-  same(c0.diff.map(plain), [{ op: 'add', key: 'b', row: { v: 2 }, version: undefined }])
+  same(c0.diff.map(plain), [{ op: 'add', key: 'b', row: { v: 2 }, version: undefined, partition: 'b' }])
   same(c0.order, undefined)
   // a commit that leaves the view as it was calls nothing
   d.at('a').at('v').set(0)
@@ -53,18 +53,18 @@ test('connect(fn) on a root: called at attach with the rows so far, then once pe
   assert.strictEqual(calls[1].value, f)
   assert.strictEqual(typeof c1.origin, 'symbol')
   same(c1.diff.map(plain), [
-    { op: 'add', key: 'a', row: { v: 5 }, version: undefined },
-    { op: 'update', key: 'b', row: { v: 4 }, prev: { v: 2 }, path: ['v'], version: undefined },
-    { op: 'add', key: 'c', row: { v: 9 }, version: undefined },
+    { op: 'add', key: 'a', row: { v: 5 }, version: undefined, partition: 'a' },
+    { op: 'update', key: 'b', row: { v: 4 }, prev: { v: 2 }, path: ['v'], version: undefined, partition: 'b' },
+    { op: 'add', key: 'c', row: { v: 9 }, version: undefined, partition: 'c' },
   ])
   // a field delete keeps clause 10a's marker
   d.at('c').at('w').set(1)
   d.at('c').at('w').remove()
   same(calls[3].c.diff.map(plain), [
-    { op: 'update', key: 'c', row: { v: 9 }, prev: { v: 9, w: 1 }, path: ['w'], deleted: true, version: undefined },
+    { op: 'update', key: 'c', row: { v: 9 }, prev: { v: 9, w: 1 }, path: ['w'], deleted: true, version: undefined, partition: 'c' },
   ])
   d.at('a').remove()
-  same(calls[4].c.diff.map(plain), [{ op: 'remove', key: 'a', prev: { v: 5 }, version: undefined }])
+  same(calls[4].c.diff.map(plain), [{ op: 'remove', key: 'a', prev: { v: 5 }, version: undefined, partition: 'a' }])
 })
 
 test('connect(fn) on a root: each diff entry carries its row\'s version after the commit, kept when read later', () => {
@@ -113,9 +113,9 @@ test('connect(fn) on a root: one commit object per view per commit, shared by it
   assert.strictEqual(two[1].c.text(), t)
   same(t, JSON.stringify(wires[1].records))
   assert.strictEqual(c.diff, two[1].c.diff)
-  same(c.order, [{ op: 'orderInsert', key: 'b', index: 0 }])
+  same(c.order, [{ op: 'orderInsert', key: 'b', index: 0, partition: 'b' }])
   // the first call: one orderInsert a row, records as wireSink's seq-0 batch
-  same(one[0].c.order, [{ op: 'orderInsert', key: 'a', index: 0 }])
+  same(one[0].c.order, [{ op: 'orderInsert', key: 'a', index: 0, partition: 'a' }])
   same(one[0].c.recs(), wires[0].records)
   assert.notStrictEqual(one[0].c, two[0].c) // each attach its own first state
   // an update that does not move: no order deltas
@@ -211,7 +211,7 @@ test('connect(fn) on a root: on a disposed view the first call has its last stat
   lane(d)([{ type: HOT.update, key: ['b'], value: { v: 2 } }], [6])
   const calls = record(f)
   same(calls.length, 1)
-  same(calls[0].c.diff.map(plain), [{ op: 'add', key: 'a', row: { v: 1 }, version: undefined }])
+  same(calls[0].c.diff.map(plain), [{ op: 'add', key: 'a', row: { v: 1 }, version: undefined, partition: 'a' }])
   lane(d)([{ type: HOT.update, key: ['c'], value: { v: 3 } }], [7])
   same(calls.length, 1)
 })

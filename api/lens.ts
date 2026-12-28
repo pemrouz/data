@@ -63,8 +63,9 @@ import '../ops/quantile.ts'
 
 import { registry, type OpDef } from '../ops/registry.ts'
 import { installReactive } from '../ops/reactive.ts'
-import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, type LensAt } from '../kernel/node.ts'
-import type { EffectEntry, SubscriptionHandle } from '../kernel/node.ts'
+import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, setOwn, type LensAt } from '../kernel/node.ts'
+import type { EffectEntry, PairKeys, RowDomain, SubscriptionHandle } from '../kernel/node.ts'
+import { joinPair } from '../kernel/pairkey.ts'
 import { currentScope, runInScope, type Owned, type Scope } from '../kernel/scope.ts'
 import { connectKey, type KeyEntry } from '../kernel/paths.ts'
 import { eachOut, edgeKeyOut, keyIn, keyOut, materializeOut, outward, readable } from '../kernel/textkeys.ts'
@@ -75,6 +76,7 @@ import { commitSink, noBytes, type Commit, type DiffEntry } from '../seam/commit
 import { raf as rafWriter, mirror as makeMirror, MirrorNode } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
 
 installReactive() // as api/index.ts does: reactive value-slot arguments (idempotent)
 
@@ -139,7 +141,9 @@ function link(up: Target | null, key: Key | Key[] | Root): Target {
 // The root lens of a node: a $() or backed() source's, or a view's.
 export function lensOf(n: DataNode<any>): any {
   if (!(n instanceof DataNode)) throw new Error('data: lensOf() takes a node')
-  return new Proxy(link(null, new Root(n)), HANDLER)
+  // data 5, D3: a node of a family of rows in two levels over every row
+  // (the source, a view over all of it) steps by partition, then row
+  return new Proxy(link(null, new Root(n)), n.domain?.pair !== undefined && n.inPart === null ? HANDLER2 : HANDLER)
 }
 
 function rootOf(t: Target): Root {
@@ -188,7 +192,7 @@ class At implements LensAt {
   // the value at the lens now (get()'s, and the read of every module that
   // meets a lens: render's bindings, a reactive argument)
   read(): unknown {
-    return readOn(this.#t)
+    return isPairs(rootOf(this.#t).node) ? readOn2(this.#t) : readOn(this.#t)
   }
 
   // The path's link for a module that shows the value at the lens (B7:
@@ -206,6 +210,7 @@ class At implements LensAt {
     const root = rootOf(t)
     const n = root.node
     if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(t).join('.')})`)
+    if (n.domain?.pair !== undefined) throw notBuilt('a DOM binding')
     const key = firstKey(t)
     const entry = new Follow(subOf(t), last, tell)
     const rt = n.runtime
@@ -1068,6 +1073,7 @@ function connectFn(on: Target, self: unknown, fn: LinkFn | null, opts: LinkOpts)
     n.assertUsable() // a broken backed source throws now, not at a deferred attach
     const core = new Core(self, null)
     const turns = fn === null ? (core.turns = new Turns(core, true)) : null
+    if (turns !== null && n.domain?.pair !== undefined) turns.pairs = true // data 5, D3: rows merged by pair
     const h = turns === null ? new Link(core) : new LoopLink(core, turns)
     if (!begin(core, opts.signal)) return h
     const call = fn ?? ((_v: unknown, c: unknown) => turns!.rows(c as Commit<unknown>))
@@ -1264,12 +1270,17 @@ class PathLink implements KeyEntry<any> {
   // whether core.value is a container a write made (an update below the
   // lens on a plain source made it), so plain data
   made = false
+  // data 5, D3: a row of a family of rows in two levels, keyed by its pair
+  // inside: its key and partition go out as texts
+  readonly pairs: RowDomain | null
   constructor(core: Core, node: DataNode<any>, rest: Path, fn: LinkFn | null) {
     this.core = core
     this.node = node
     this.rest = rest
     this.fn = fn
-    this.plain = node.kind === 'source' && node.domain === null
+    // (a source of rows in two levels is one: its writes are a plain source's)
+    this.plain = node.kind === 'source' && (node.domain === null || node.domain.pair !== undefined)
+    this.pairs = node.domain?.pair !== undefined ? node.domain : null
   }
 
   apply(d: RowDelta<any>, origin: OriginToken): void {
@@ -1311,11 +1322,14 @@ class PathLink implements KeyEntry<any> {
       else handOut(v)
       this.made = below
     }
-    const ver = versionOfRow(this.node, d.key)
-    if (this.fn !== null) this.fn(v, new PathCommit(false, origin, d.key, v, prev, d, rest, ver))
+    const pd = this.pairs
+    const key = pd === null ? d.key : pd.textOf(d.key)
+    const part = pd === null ? d.key : (pd.pair as PairKeys).partOf(d.key)
+    const ver = pd === null ? versionOfRow(this.node, d.key) : this.node.versionAt(d.key)
+    if (this.fn !== null) this.fn(v, new PathCommit(false, origin, key, v, prev, d, rest, ver, part))
     else {
       const rel = relPath(d, rest)
-      core.turns!.one(d.key, prev, v, rel === null ? EMPTY_PATH : rel, rel !== null && d.op === 'update' && d.deleted === true, ver)
+      core.turns!.one(key, prev, v, rel === null ? EMPTY_PATH : rel, rel !== null && d.op === 'update' && d.deleted === true, ver, part)
     }
   }
 }
@@ -1395,6 +1409,7 @@ class PathCommit {
   readonly #d: RowDelta<any> | null // the row delta; null on the first call and on a scalar view
   readonly #rest: Path
   readonly #version: number | undefined
+  readonly #part: RowKey | undefined // the row's partition (at one level its key)
   #diff: readonly DiffEntry<unknown>[] | null = null
   #recs: readonly ChangeRecordV2[] | null = null
   #text: string | null = null
@@ -1408,10 +1423,12 @@ class PathCommit {
     d: RowDelta<any> | null,
     rest: Path,
     version: number | undefined,
+    part: RowKey | undefined = key,
   ) {
     this.first = first
     this.origin = origin
     this.#key = key
+    this.#part = part
     this.#v = v
     this.#prev = prev
     this.#d = d
@@ -1432,19 +1449,20 @@ class PathCommit {
     const v = this.#v
     const prev = this.#prev
     const key = this.#key as RowKey
+    const partition = this.#part as RowKey
     const version = this.#version
     let e: DiffEntry<unknown>
     if (prev === undefined) {
       if (v === undefined) return (this.#diff = NONE)
-      e = Object.freeze({ op: 'add', key, row: v, version })
-    } else if (v === undefined) e = Object.freeze({ op: 'remove', key, prev, version })
+      e = Object.freeze({ op: 'add', key, row: v, version, partition })
+    } else if (v === undefined) e = Object.freeze({ op: 'remove', key, prev, version, partition })
     else {
       const d = this.#d
       const rel = relPath(d, this.#rest)
       e = Object.freeze(
         rel !== null && (d as UpdateDelta<any>).deleted === true
-          ? { op: 'update', key, row: v, prev, path: rel, deleted: true, version }
-          : { op: 'update', key, row: v, prev, path: rel ?? EMPTY_PATH, version },
+          ? { op: 'update', key, row: v, prev, path: rel, deleted: true, version, partition }
+          : { op: 'update', key, row: v, prev, path: rel ?? EMPTY_PATH, version, partition },
       )
     }
     return (this.#diff = Object.freeze([e]))
@@ -1482,10 +1500,14 @@ class Turns {
   readonly keyed: boolean // a root's: rows by key; else one value
   first = true // the next turn taken is the first
   has = false // a turn waits
-  // keyed: the merged entries by key
+  // keyed: the merged entries by key (a pair's, the two joined, on a family
+  // of rows in two levels: kernel/pairkey.ts)
   readonly byKey: Map<RowKey, DiffEntry<unknown>> | null
-  // one value: the first prev of the turn, its key, path, deleted, version
+  pairs = false
+  // one value: the first prev of the turn, its key and partition, path,
+  // deleted, version
   #key: RowKey | undefined = undefined
+  #part: RowKey | undefined = undefined
   #prev: unknown = undefined
   #path: Path = EMPTY_PATH
   #deleted = false
@@ -1505,18 +1527,20 @@ class Turns {
     const diff = c.diff
     for (let i = 0; i < diff.length; i++) {
       const e = diff[i]
-      const was = m.get(e.key)
+      const k = this.pairs ? joinPair(String(e.partition), String(e.key)) : e.key
+      const was = m.get(k)
       const to = was === undefined ? e : mergeEntry(was, e)
-      if (to === null) m.delete(e.key)
-      else m.set(e.key, to)
+      if (to === null) m.delete(k)
+      else m.set(k, to)
     }
     this.came()
   }
 
   // A path's or a scalar's change: the first prev of the turn kept.
-  one(key: RowKey | undefined, prev: unknown, v: unknown, path: Path, deleted: boolean, version: number | undefined): void {
+  one(key: RowKey | undefined, prev: unknown, v: unknown, path: Path, deleted: boolean, version: number | undefined, part: RowKey | undefined = key): void {
     if (!this.has) {
       this.#key = key
+      this.#part = part
       this.#prev = prev
       this.#path = path
       this.#deleted = deleted
@@ -1549,17 +1573,18 @@ class Turns {
       const v = core.value
       const prev = this.#prev
       const key = this.#key as RowKey
+      const partition = this.#part as RowKey
       const version = this.#version
       if (prev === undefined && v === undefined) diff = NONE
       else if (prev !== undefined && v !== undefined && readsAsBefore(prev, v, this.#path)) diff = NONE
-      else if (prev === undefined) diff = Object.freeze([Object.freeze({ op: 'add', key, row: v, version })])
-      else if (v === undefined) diff = Object.freeze([Object.freeze({ op: 'remove', key, prev, version })])
+      else if (prev === undefined) diff = Object.freeze([Object.freeze({ op: 'add', key, row: v, version, partition })])
+      else if (v === undefined) diff = Object.freeze([Object.freeze({ op: 'remove', key, prev, version, partition })])
       else
         diff = Object.freeze([
           Object.freeze(
             this.#deleted
-              ? { op: 'update', key, row: v, prev, path: this.#path, deleted: true, version }
-              : { op: 'update', key, row: v, prev, path: this.#path, version },
+              ? { op: 'update', key, row: v, prev, path: this.#path, deleted: true, version, partition }
+              : { op: 'update', key, row: v, prev, path: this.#path, version, partition },
           ),
         ]) as readonly DiffEntry<unknown>[]
       this.#prev = undefined
@@ -1610,24 +1635,25 @@ class Turn {
 // when the row reads as before (clause 8, readsAsBefore).
 function mergeEntry(a: DiffEntry<unknown>, b: DiffEntry<unknown>): DiffEntry<unknown> | null {
   const key = a.key
+  const partition = a.partition
   const version = b.version
   if (a.op === 'add') {
     if (b.op === 'remove') return null
-    return Object.freeze({ op: 'add', key, row: (b as { row: unknown }).row, version })
+    return Object.freeze({ op: 'add', key, row: (b as { row: unknown }).row, version, partition })
   }
   if (a.op === 'remove') {
     if (b.op !== 'add') return b
-    return Object.is(a.prev, b.row) ? null : Object.freeze({ op: 'update', key, row: b.row, prev: a.prev, path: EMPTY_PATH, version })
+    return Object.is(a.prev, b.row) ? null : Object.freeze({ op: 'update', key, row: b.row, prev: a.prev, path: EMPTY_PATH, version, partition })
   }
-  if (b.op === 'remove') return Object.freeze({ op: 'remove', key, prev: a.prev, version })
+  if (b.op === 'remove') return Object.freeze({ op: 'remove', key, prev: a.prev, version, partition })
   if (b.op === 'add') return b
   const same = samePath(a.path, b.path)
   const path = same ? b.path : commonPrefix(a.path, b.path)
   if (readsAsBefore(a.prev, b.row, path)) return null
   return Object.freeze(
     same && b.deleted === true
-      ? { op: 'update', key, row: b.row, prev: a.prev, path, deleted: true, version }
-      : { op: 'update', key, row: b.row, prev: a.prev, path, version },
+      ? { op: 'update', key, row: b.row, prev: a.prev, path, deleted: true, version, partition }
+      : { op: 'update', key, row: b.row, prev: a.prev, path, version, partition },
   )
 }
 
@@ -1669,6 +1695,7 @@ function connectRecords(on: Target, self: unknown, arr: ChangeRecordV2[], opts: 
     arr.push(r)
   }
   const v2: V2SinkOpts = { origin: opts.origin, clone: opts.clone, initial: opts.initial }
+  if (n.domain?.pair !== undefined) throw notBuilt('connect(records)')
   if (on[UP] === null) {
     n.assertUsable()
     const core = new Core(self, null)
@@ -1701,6 +1728,7 @@ const cloned = <V>(v: V): V => (v === undefined ? v : (structuredClone(v) as V))
 // as the handle keeps it: on a root, read again in each commit of the view;
 // at a path, a path link (data's rule).
 function connectProp(on: Target, self: unknown, obj: Record<string, unknown>, prop: string, opts: LinkOpts): Link {
+  if (rootOf(on).node.domain?.pair !== undefined) throw notBuilt('connect(obj, prop)')
   if (on[UP] !== null)
     return pathLink(on, rootOf(on), (v) => {
       obj[prop] = v
@@ -1736,10 +1764,370 @@ function sinkVerb(on: Target, args: unknown[]): SubscriptionHandle {
   if (typeof s?.apply !== 'function') throw new Error('data: sink() takes { apply(batch), wantsOrder?, origin?, init? }')
   const n = (on[KEY] as Root).node
   if (n.kind === 'scalar') throw new Error('data: sink() attaches to collection views — follow a scalar with connect(fn)')
+  if (n.domain?.pair !== undefined) throw notBuilt('sink(obj)')
   n.assertUsable()
   return attachSettled(n.runtime, () => {
     const e = outward(n)
     if (s.init) s.init(e.snapshot(), e.currentOrder() ?? undefined)
     return e.connect({ wantsOrder: s.wantsOrder === true, origin: s.origin ?? null, apply: (b: any) => s.apply(b) })
   })
+}
+
+// ── the lens at two levels (data 5, D3) ──────────────────────────────────────
+//
+// The root lens of a node of a family of rows in two levels over every row
+// (a source made by api/grouped.ts, or a view over all of its rows) has a
+// handler of its own, so a lens of one level runs no new check: its first
+// step is a partition, its second a row, and below that a path in the row
+// (STATUS.md, "fero's slice 4, part 2: sources in two levels", item 1's
+// table). A partition's operators and collection links are made over the
+// partition's node (GroupedSource.partNode), whose root lens is a lens of
+// one level whose keys are the partition's row keys. Every key that goes out
+// is a row's text with its partition beside it, in pair order
+// (kernel/textkeys.ts); the joined key inside never leaves.
+
+function isPairs(n: DataNode<any>): boolean {
+  return n.domain?.pair !== undefined && n.inPart === null
+}
+
+function notBuilt(what: string): Error {
+  return new Error(`data: ${what} over rows in two levels is not built yet`)
+}
+
+function rootWrite2(name: string): Error {
+  if (name === 'patch' || name === 'insert')
+    return new Error(
+      `data: ${name}() on the root of a source of rows in two levels — patch a partition's rows: d.at(p).patch([[r, row], …]), or set one: d.at(p, r).set(row)`,
+    )
+  const w = name === 'set' ? 'set(rows)' : `${name}()`
+  const r = name === 'set' ? 'set(row)' : `${name}()`
+  return new Error(
+    `data: ${name}() on the root of a source of rows in two levels — a write goes to a partition, d.at(p).${w}, or to a row, d.at(p, r).${r}`,
+  )
+}
+
+// the path below the row: steps past the partition and the row, frozen
+function below(steps: Key[]): Path {
+  return steps.length <= 2 ? EMPTY_PATH : (Object.freeze(steps.slice(2)) as unknown as Path)
+}
+
+// the key inside of a pair on node n of the family, or -1
+function pairKey(n: DataNode<any>, p: string, r: string): RowKey | -1 {
+  return (n.domain!.pair as PairKeys).keyOf(p, r)
+}
+
+// every row of n's partition p, in its order (an ordered view's) or pair
+// order: [key inside, row]
+function partRows(n: DataNode<any>, p: string): [RowKey, unknown][] {
+  readable(n)
+  const out: [RowKey, unknown][] = []
+  if (n instanceof GroupedSource) {
+    const ks = n.keysOf(p)
+    if (ks === undefined) return out
+    const keys = [...ks] as string[]
+    keys.sort()
+    for (let i = 0; i < keys.length; i++) out.push([keys[i], n.get(keys[i])])
+    return out
+  }
+  const pair = n.domain!.pair as PairKeys
+  const order = n.currentOrder()
+  if (order !== null) {
+    const snap = n.snapshot()
+    for (let i = 0; i < order.length; i++) if (pair.partOf(order[i]) === p) out.push([order[i], snap.get(order[i])])
+    return out
+  }
+  n.each((k, row) => {
+    if (pair.partOf(k) === p) out.push([k, row])
+  })
+  out.sort((a, b) => (pair.orderOf(a[0]) < pair.orderOf(b[0]) ? -1 : pair.orderOf(a[0]) > pair.orderOf(b[0]) ? 1 : 0))
+  return out
+}
+
+function readOn2(on: Target): unknown {
+  const n = rootOf(on).node
+  const steps = pathOf(on)
+  if (steps.length === 0) {
+    if (n.currentOrder() !== null) {
+      const v = materializeOut(n) as unknown[]
+      for (let i = 0; i < v.length; i++) handOut(v[i])
+      return v
+    }
+    const v = materializeOut(n) as Record<string, Record<string, unknown>>
+    for (const p in v) for (const r in v[p]) handOut(v[p][r])
+    return v
+  }
+  const p = String(steps[0])
+  if (steps.length === 1) {
+    const rows = partRows(n, p)
+    if (rows.length === 0) return undefined
+    const dom = n.domain as RowDomain
+    const o: Record<string, unknown> = {}
+    for (let i = 0; i < rows.length; i++) setOwn(o, dom.textOf(rows[i][0]), handOut(rows[i][1]))
+    return o
+  }
+  let cur: any = rowOf2(n, p, String(steps[1]))
+  for (let i = 2; i < steps.length; i++) {
+    const k = steps[i]
+    if (cur == null || !Object.hasOwn(cur, k)) return undefined
+    cur = cur[k]
+  }
+  return handOut(cur)
+}
+
+function rowOf2(n: DataNode<any>, p: string, r: string): unknown {
+  if (n instanceof GroupedSource) return n.rowOf(p, r)
+  readable(n)
+  const k = pairKey(n, p, r)
+  return k === -1 ? undefined : n.rowAt(k)
+}
+
+function atKeys2(on: Target, keys: unknown[]): unknown {
+  const n = keys.length
+  for (let j = 0; j < n; j++) {
+    const k = keys[j]
+    if (typeof k === 'string') continue
+    if (typeof k === 'number' && Number.isFinite(k)) keys[j] = String(k)
+    else
+      throw new Error(
+        `data: at() takes keys as text or finite numbers (key ${j + 1} is ${k === null ? 'null' : typeof k === 'number' ? String(k) : typeof k === 'object' ? 'an object' : `a ${typeof k}`})`,
+      )
+  }
+  if (n === 0) return new Proxy(on, HANDLER2)
+  return new Proxy(link(on, n === 1 ? (keys[0] as Key) : (keys as Key[])), HANDLER2)
+}
+
+function writable2(n: DataNode<any>): GroupedSource<any> {
+  if (!(n instanceof GroupedSource))
+    throw new Error('data: this view is a derived projection — write through its source (operator views are read-only)')
+  return n
+}
+
+// first() and last() at the root (the first or last pair) or at a partition
+// (its first or last row); the lens at '0' on none
+function edgeLens2(on: Target, steps: Key[], first: boolean): unknown {
+  const n = rootOf(on).node
+  if (n.kind === 'scalar') throw new Error(`data: ${first ? 'first' : 'last'}() applies to collection views — a scalar view has no rows`)
+  if (steps.length === 1) {
+    const rows = partRows(n, String(steps[0]))
+    const k = rows.length === 0 ? '0' : (n.domain as RowDomain).textOf(rows[first ? 0 : rows.length - 1][0])
+    return new Proxy(link(on, k), HANDLER2)
+  }
+  let at: [string, string] = ['0', '0']
+  const xs: [string, string][] = []
+  eachOut(n, (k, _row, p) => xs.push([p as string, String(k)]))
+  if (xs.length > 0) at = xs[first ? 0 : xs.length - 1]
+  return new Proxy(link(on, at as unknown as Key[]), HANDLER2)
+}
+
+// a partition's node, for its operator or collection link: made if need be,
+// dropped again if the call left nothing on it (a throw, a view ended as
+// it was made)
+function onPart<R>(src: GroupedSource<any>, p: string, fn: (pn: DataNode<any>) => R): R {
+  const pn = src.partNode(p)
+  try {
+    return fn(pn)
+  } finally {
+    if (pn.runtime.midBatch) pn.runtime.attachWhenSettled(() => pn.childLeft())
+    else pn.childLeft()
+  }
+}
+
+function verb2(on: Target, name: string, args: unknown[], self: unknown): unknown {
+  const n = rootOf(on).node
+  const steps = pathOf(on)
+  const L = steps.length
+  const p = L > 0 ? String(steps[0]) : ''
+  switch (name) {
+    case 'get':
+      if (args.length > 0) return verb(on, name, args, self) // its refusal
+      return readOn2(on)
+    case 'at':
+      return atKeys2(on, args)
+    case 'set': {
+      if (L === 0) {
+        if (n instanceof MirrorNode) return moveMirror(n, args)
+        if (n instanceof GroupedSource) throw rootWrite2('set')
+      }
+      const src = writable2(n)
+      if (L === 0) throw rootWrite2('set')
+      if (args.length !== 1)
+        throw new Error(`data: set(v) takes one value (got ${args.length} arguments) — d.at(p).set(rows), d.at(p, r).set(row)`)
+      if (L === 1) src.setPart(p, args[0])
+      else src.write(joinPair(p, String(steps[1])), below(steps), args[0])
+      return undefined
+    }
+    case 'remove': {
+      const src = writable2(n)
+      if (L === 0) throw rootWrite2('remove')
+      if (args.length > 0) throw new Error('data: remove() takes no argument — it removes the value at the lens: d.at(p, r).remove()')
+      if (L === 1) src.removePart(p)
+      else {
+        const sub = below(steps)
+        src.remove(joinPair(p, String(steps[1])), sub.length > 0 ? sub : undefined)
+      }
+      return undefined
+    }
+    case 'raf': {
+      const src = writable2(n)
+      if (L === 0) throw rootWrite2('raf')
+      if (L === 1) return rafWriter((v: unknown) => src.setPart(p, v))
+      const key = joinPair(p, String(steps[1]))
+      const sub = below(steps)
+      return rafWriter((v: unknown) => src.write(key, sub, v))
+    }
+    case 'patch': {
+      const src = writable2(n)
+      if (L === 0) throw rootWrite2('patch')
+      if (L > 1) throw new Error("data: patch() applies to a partition — d.at(p).patch([[r, row], …])")
+      src.patchPart(p, args[0])
+      return undefined
+    }
+    case 'insert':
+      if (L === 0) throw rootWrite2('insert')
+      writable2(n)
+      return (n as GroupedSource<any>).insert()
+    case 'ingest':
+      if (L === 0 && n instanceof GroupedSource) throw notBuilt('ingest() and the lane')
+      throw new Error(`data: ingest() applies to a source root`)
+    case 'promote':
+      if (L === 0 && n instanceof GroupedSource) return undefined // made with its index
+      throw new Error(`data: promote() applies to a source root`)
+    case 'update':
+    case 'tap':
+    case 'disconnect':
+    case 'changes':
+    case 'past':
+      return verb(on, name, args, self) // their refusals, as at one level
+    case 'sink':
+      if (typeof args[0] === 'function') return verb(on, name, args, self)
+      throw notBuilt('sink(obj)')
+    case 'connect': {
+      const a = args[0]
+      const fnForm = args.length === 0 || typeof a === 'function' || (args.length === 1 && isPlainObject(a))
+      if (!fnForm || (typeof a === 'function' && lensAt(a) !== null) || typeof args[1] === 'function')
+        return connectVerb(on, lensFor(on, self), args) // its refusals and the forms not built yet
+      if (args.length > 2) throw new Error('data: connect(fn, opts?) takes a function and its options')
+      const fn = typeof a === 'function' ? (a as LinkFn) : null
+      const opts = optsOf(typeof a === 'function' ? args[1] : a, false)
+      const value = lensFor(on, self)
+      if (L === 0) return connectFn(on, value, fn, opts)
+      if (L === 1) {
+        if (!(n instanceof GroupedSource)) throw notBuilt("a link at a view's partition")
+        return onPart(n, p, (pn) => connectFn(link(null, new Root(pn)), value, fn, opts))
+      }
+      return pathLink2(on, n, p, String(steps[1]), below(steps), fn, opts)
+    }
+    case 'snapshot': {
+      let v: unknown
+      if (L === 0) {
+        const m = new Map<string, Map<RowKey, unknown>>()
+        eachOut(n, (k, row, pp) => {
+          let inner = m.get(pp as string)
+          if (inner === undefined) m.set(pp as string, (inner = new Map()))
+          inner.set(k, handOut(row))
+        })
+        v = m
+      } else if (L === 1) {
+        const m = new Map<RowKey, unknown>()
+        const dom = n.domain as RowDomain
+        for (const [k, row] of partRows(n, p)) m.set(dom.textOf(k), handOut(row))
+        v = m
+      } else v = readOn2(on)
+      const o = args[0] as { freeze?: unknown } | null | undefined
+      if (o != null && o.freeze === true && v instanceof Map) {
+        if (L === 0) for (const inner of v.values()) Object.freeze(inner)
+        Object.freeze(v)
+      }
+      return v
+    }
+    case 'each': {
+      if (L > 1) return verb(on, name, args, self) // its refusal at a path
+      const fn = args[0]
+      if (typeof fn !== 'function' || lensAt(fn) !== null)
+        throw new Error("data: each(fn) takes a function (key, row, partition) => … — it visits the rows, keys as text, each with its partition")
+      const f = fn as (k: RowKey, row: unknown, p: string) => void
+      if (L === 0) eachOut(n, (k, row, pp) => f(k, handOut(row), pp as string))
+      else {
+        const dom = n.domain as RowDomain
+        for (const [k, row] of partRows(n, p)) f(dom.textOf(k), handOut(row), p)
+      }
+      return undefined
+    }
+    case 'rowCount':
+      if (L === 0) return rootNode(on, 'rowCount', true).rowCount()
+      if (L === 1) return n instanceof GroupedSource ? n.partCount(p) : partRows(n, p).length
+      return rootNode(on, 'rowCount', true) // its refusal at a path
+    case 'first':
+    case 'last':
+      if (L > 1) return rootNode(on, name, true)
+      return edgeLens2(on, steps, name === 'first')
+    case 'mirror':
+      if (L === 0) return lensOf(makeAll(() => makeMirror(n)))
+      if (L === 1 && n instanceof GroupedSource) return onPart(n, p, (pn) => lensOf(makeAll(() => makeMirror(pn))))
+      return rootNode(on, 'mirror', false)
+    case 'dispose':
+      rootNode(on, 'dispose', false).dispose()
+      return undefined
+  }
+  const def = RESERVED.has(name) ? registry.get(name) : undefined
+  if (def !== undefined) {
+    if (L === 0) return operatorCall(n, name, def, args)
+    if (L === 1 && n instanceof GroupedSource) return onPart(n, p, (pn) => operatorCall(pn, name, def, args))
+    throw new Error(
+      `data: ${name}() at ${L === 1 ? "a view's partition" : 'a row or below it'} — an operator runs on a source's or a view's root lens, or on a source's partition (${text(on)})`,
+    )
+  }
+  return verb(on, name, args, self) // no such verb: its refusal
+}
+
+// A link at a row of the family or below it: a reader of the row's key
+// inside, in the node's path index, its c keyed by the row's text with its
+// partition beside.
+function pathLink2(on: Target, n: DataNode<any>, p: string, r: string, rest: Path, fn: LinkFn | null, opts: LinkOpts): Link {
+  n.assertUsable()
+  const key = pairKey(n, p, r) as RowKey
+  const core = new Core(undefined, null)
+  const turns = fn === null ? (core.turns = new Turns(core, false)) : null
+  const h = turns === null ? new Link(core) : new LoopLink(core, turns)
+  if (!begin(core, opts.signal)) return h
+  const entry = new PathLink(core, n, rest, fn)
+  attachLink(core, n, () => {
+    const v = readOn2(on)
+    core.value = v
+    if (entry.plain) entry.deep = handOutDeep(v, undefined, LOOKS_ATTACH)
+    const ver = n.versionAt(key)
+    if (fn !== null) fn(v, new PathCommit(true, null, r, v, undefined, null, rest, ver, p))
+    else turns!.one(r, undefined, v, EMPTY_PATH, false, ver, p)
+    return core.ended ? NO_SUB : unowned(() => connectKey(n, key, entry))
+  })
+  return h
+}
+
+const HANDLER2: ProxyHandler<Target> = {
+  ...HANDLER,
+  get(t, k) {
+    if (typeof k === 'symbol') {
+      if (k === VALUE) return readOn2(t)
+      return (HANDLER.get as (t: Target, k: PropertyKey) => unknown)(t, k)
+    }
+    switch (k) {
+      case 'then':
+      case 'toJSON':
+      case 'constructor':
+      case '$$typeof':
+      case 'asymmetricMatch':
+      case 'nodeType':
+      case 'subscribe':
+        return undefined
+    }
+    return new Proxy(link(t, k), HANDLER2)
+  },
+  apply(t, self, args) {
+    const up = t[UP]
+    if (up === null)
+      throw new Error(`data: a root lens is not callable — call a verb on it (${text(t)}.get(), .at(p), .at(p, r), .filter(fn))`)
+    const key = t[KEY] as Key | Key[]
+    if (typeof key !== 'object') return verb2(up, String(key), args, self)
+    return verb2(key.length === 2 ? link(up, key[0]) : link(up, key.slice(0, -1)), String(key[key.length - 1]), args, undefined)
+  },
 }

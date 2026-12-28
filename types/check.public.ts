@@ -26,7 +26,7 @@ import type {
   AsyncSourceHandle, ContractManifest,
   IngestReport, IngestReject, HotLane, MountHandle,
   RowBacking, RowRead, RowNumber, Teller, BackedOpts, SourceOpts,
-  Commit, DiffEntry, OrderDelta,
+  Commit, DiffEntry, OrderDelta, OrderEntry,
 } from 'data'
 
 // No lib in this program declares AbortSignal (no DOM lib, no @types): one
@@ -388,13 +388,16 @@ const fnSink: Link<ReadonlyData<Rows>> = north.connect((v, c: Commit<Row>) => {
     if (e.op === 'update') { const r: Row = e.row; const path: readonly (string | number)[] = e.path; void r; void path }
     void ev; void ek
   }
-  const ord: readonly OrderDelta[] | undefined = c.order
+  const ord: readonly OrderEntry[] | undefined = c.order // expect: each order entry with its partition
   const recs: readonly WireRecord[] = c.recs() // expect: the native wire records
   const txt: string = c.text() // expect: their JSON text
   void same; void isFirst; void from; void ord; void recs; void txt
 })
 d.az('val').connect((v, c) => void [v.rowCount(), c.order?.length]) // expect: an ordered view's link
-const entry: DiffEntry<Row> = { op: 'add', key: 'a', row: rows.a, version: 3 } // expect: an entry is a delta and its version
+const entry: DiffEntry<Row> = { op: 'add', key: 'a', row: rows.a, version: 3, partition: 'a' } // expect: an entry is a delta, its version and its partition
+// @ts-expect-error — every entry carries its partition (at one level the row's own key)
+const noPartition: DiffEntry<Row> = { op: 'add', key: 'a', row: rows.a, version: 3 }
+void noPartition
 north.connect((v, c) => {
   // @ts-expect-error — a version is a number or undefined, never text
   const verText: string = c.diff[0].version

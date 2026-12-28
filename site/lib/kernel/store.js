@@ -56,6 +56,7 @@
 // two), which is what 50,000 to 100,000 keys read on Node 22.
 
                                                   
+import { partEscOf } from './pairkey.js'
 
 export class Store    {
                                   
@@ -69,6 +70,14 @@ export class Store    {
                                     // the version column, by slot (NaN = none); null until keepVersions()
                        // the key Map's room, as V8 sizes it (above)
                        // its removed entries since V8 last rebuilt it
+  // data 5, D3: a source of rows in two levels (kernel/grouped.ts) keys its
+  // rows by one joined key a pair (kernel/pairkey.ts), and its store keeps
+  // the partition index: each partition's escaped text (the joined key up
+  // to its separator) to the set of its rows' keys, kept in the store's own
+  // add and remove of a key, so no write misses it, and dropped with the
+  // partition's last row. null on every other store: one field check on an
+  // add or a remove, none on an update.
+                                                
 
   constructor() {
     this.slots = []
@@ -82,6 +91,25 @@ export class Store    {
     this.vers = null
     this.room = 4
     this.gone = 0
+    this.parts = null
+  }
+
+  // ── THE PARTITION INDEX (D3) ───────────────────────────────────────────────
+          partIn(key        )       {
+    const p = partEscOf(key)
+    const parts = this.parts                            
+    const s = parts.get(p)
+    if (s === undefined) parts.set(p, new Set        ([key]))
+    else s.add(key)
+  }
+
+          partOut(key        )       {
+    const p = partEscOf(key)
+    const parts = this.parts                            
+    const s = parts.get(p)
+    if (s === undefined) return
+    s.delete(key)
+    if (s.size === 0) parts.delete(p)
   }
 
   // ── THE KEY MAP'S ROOM ─────────────────────────────────────────────────────
@@ -309,6 +337,7 @@ export class Store    {
     this.keySlot.set(key, slot)
     if (typeof key === 'number' && key >= this.nextKey) this.nextKey = key + 1
     if (this.vers !== null) this.verAppend(slot)
+    if (this.parts !== null) this.partIn(key          )
     return undefined
   }
 
@@ -320,6 +349,7 @@ export class Store    {
     const prev = this.slots[s]
     this.slots[s] = undefined // tombstone — survivors never shift
     this.keySlot.delete(key)
+    if (this.parts !== null) this.partOut(key          )
     this.roomLeft()
     this.holes++
     if (this.holes > (this.slots.length >> 1) && this.slots.length > 16) this.compact()

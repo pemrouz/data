@@ -168,6 +168,12 @@ function optsOf(call        , opts         )                                    
       `data: ${call}, opts) takes opts as a plain object { runtime?, name? } (got ${opts === null ? 'null' : Array.isArray(opts) ? 'an array' : typeof opts === 'object' ? 'an object of a class' : typeof opts})`,
     )
   const { runtime: rt = defaultRuntime, name } = opts                                         
+  // data 5, D3: the option that makes a source of rows in two levels, kept
+  // refused until that source is given out
+  if (Object.hasOwn(opts          , 'rows'))
+    throw new Error(
+      `data: ${call}, { rows }) — a source of rows in two levels is not built yet; ${call}) makes a source of one level`,
+    )
   if (!(rt instanceof Runtime)) throw new Error(`data: ${call}, { runtime }) takes a Runtime`)
   if (name !== undefined && typeof name !== 'string')
     throw new Error(`data: ${call}, { name }) takes the name as text (got ${name === null ? 'null' : typeof name})`)
@@ -230,14 +236,21 @@ export function versionOf(target              , key        )                    
 // both are refused, as are a lens at a path and anything else. A free
 // function, so no name is reserved for it.
 export function bytesPerRow(target         )                     {
-  if (target instanceof SourceNode) return storeBytesPerRow(target) // a raw SourceNode
+  if (target instanceof SourceNode) return target.domain === null ? storeBytesPerRow(target) : twoLevels('bytesPerRow') // a raw SourceNode
   const lens = lensAt(target)
   if (lens === null) return bytesRefused(target)
   if (lens.path.length > 0)
     throw new Error(
       `data: bytesPerRow() counts a whole source's store, not a path below it — pass the source's root lens (bytesPerRow(d), not bytesPerRow(d.at(${JSON.stringify(String(lens.path[0]))})))`,
     )
+  if (lens.node.domain?.pair !== undefined) return twoLevels('bytesPerRow')
   return lens.node instanceof SourceNode ? storeBytesPerRow(lens.node) : bytesRefused(lens.node)
+}
+
+// data 5, D3: the free functions not built yet over a node of a family of
+// rows in two levels (a source made in api/grouped.ts and its views)
+function twoLevels(call        )        {
+  throw new Error(`data: ${call}() over rows in two levels is not built yet`)
 }
 
 function bytesRefused(n         )        {
@@ -255,6 +268,7 @@ function bytesRefused(n         )        {
 }
 
 function rowOfOther(target         , key        )          {
+  if (target instanceof DataNode && target.domain?.pair !== undefined) return twoLevels('rowOf')
   if (target instanceof SourceNode) return plainRow(target, key) // a raw SourceNode
   // a backed source: one find() and a new frozen value; a broken one throws
   if (target instanceof BackedSource) return target.get(typeof key === 'string' ? key : String(key))
