@@ -105,7 +105,9 @@
 // from data's own commit code outside a view's settle can do (BACKING.md
 // B2).
 
-import { DataNode, cutOff, backingFault, isBackingFault,                } from '../kernel/node.js'
+import { DataNode, PartNode, cutOff, backingFault, isBackingFault,                               } from '../kernel/node.js'
+import { joinPair, partOfKey, rowOfKey } from '../kernel/pairkey.js'
+import { runInScope } from '../kernel/scope.js'
                                                    
                                                                                             
 import { decodeValue, decodeFields } from './value.js'
@@ -119,6 +121,7 @@ const UNSET          = Symbol('unset')
 class ReadSlot                    {
   num = -1             
   key = ''
+  part = ''
   ver = NaN
   buf             = NO_BYTES
   at = 0
@@ -302,6 +305,43 @@ class BackedTeller                   {
   }
 }
 
+// data 5, D3 (P6 (a)): the keys of a backed source of rows in two levels.
+// Inside, a row is keyed by its number, as at one level; the key cache
+// holds its row text and its partition's (each partition's text kept
+// once). Pair order is the pair's texts joined (kernel/pairkey.ts), the
+// partition's first; a partition is filed by its text.
+class BackedPairs                     {
+           src                   
+  constructor(src                   ) {
+    this.src = src
+  }
+  partOf(num        )         {
+    return this.src.partText(num             )
+  }
+  orderOf(num        )         {
+    return joinPair(this.src.partText(num             ), this.src.textOf(num))
+  }
+  keyOf(part        , row        )              {
+    return this.src.numOfPair(part, row)
+  }
+  partIdOf(num        )         {
+    return this.src.partText(num             )
+  }
+  partId(part        )         {
+    return part
+  }
+}
+
+// The calls a backing of rows in two levels gives (seam/backing.ts,
+// RowBacking<'grouped'>): a row by its pair, a number's partition, a pass
+// over one partition.
+                     
+                                                        
+                                                  
+                                            
+                                                            
+ 
+
 export class BackedSource              extends DataNode                         {
                                       
                            // the runtime's dirty-list flag (Runtime.written)
@@ -313,10 +353,27 @@ export class BackedSource              extends DataNode                         
                                            // what data last asked: the fields, in order; null: whole rows (or not listening)
                                                               // each child node, and the fields it reads (null: whole)
                               // the first fault: once set, the source is broken (BACKING.md section 4)
+  // data 5, D3: rows in two levels (rows: 'grouped'): the family's keys, the
+  // key cache's partition texts by number (each text kept once: texts),
+  // and the partition nodes, by partition text (kernel/node.ts PartNode).
+  // At one level pair is absent and the rest unused.
+                                    
+                                       
+                                           
+                                                    
+                                     
 
-  constructor(runtime         , backing            , name = 'backed') {
+  constructor(runtime         , backing                 , name = 'backed', rows            ) {
+    if (rows === 'grouped') {
+      const b = backing                                      
+      const lacks = ['find', 'numOf', 'partOf', 'pass', 'read', 'keyOf', 'size', 'listen', 'bind'].filter((m) => typeof b[m] !== 'function')
+      if (lacks.length > 0)
+        throw new Error(
+          `data: backed(backing, { rows: 'grouped' }) takes a backing of rows in two levels — find(part, key, out), numOf(part, key), partOf(num) and pass(out, visit, part) beside read(), keyOf(), size(), listen() and bind() (it lacks ${lacks.join(', ')})`,
+        )
+    }
     super(runtime, 'source', name, [])
-    this.backing = backing
+    this.backing = backing              
     this.inDirty = false
     this.rr = new ReadSlot()
     this.keys = []
@@ -326,6 +383,15 @@ export class BackedSource              extends DataNode                         
     this.fields = null
     this.heard = new Map()
     this.fault = null
+    this.parts = []
+    this.texts = null
+    this.partNodes = null
+    this.pairCalls = null
+    if (rows === 'grouped') {
+      this.pair = new BackedPairs(this)
+      this.texts = new Map()
+      this.pairCalls = backing                        
+    }
     this.domain = this // its keys, and its views' keys, are this backing's row numbers
     this.noArrival = true // its pass order is its row numbers' order: never given out
     this.numbered = true // its keys are row numbers: a disposed view's read throws, no copy kept
@@ -354,8 +420,9 @@ export class BackedSource              extends DataNode                         
           relisten()       {
     if (this.fault !== null || this.disposed) return
     const kids = this.children
-    // an effect, and a path reader (kernel/paths.ts), listens to the whole row
-    const whole = this.effects.length > 0 || this.paths !== null
+    // an effect, and a path reader (kernel/paths.ts), listens to the whole
+    // row; so does a partition node (data 5, D3), which is not a child
+    const whole = this.effects.length > 0 || this.paths !== null || this.partNodes !== null
     const on = kids.length > 0 || whole
     let fields                           = null
     if (on && !whole) {
@@ -378,7 +445,7 @@ export class BackedSource              extends DataNode                         
     // have told the window at all (no take, or begin and end alone), so a
     // place may have gone to another key unseen. Every key after this comes
     // from a pass, a read or keyOf.
-    if (on && !this.on) this.keys = []
+    if (on && !this.on) this.dropKeys()
     this.on = on
     this.fields = fields
     this.tellListen(on, fields)
@@ -422,14 +489,51 @@ export class BackedSource              extends DataNode                         
     return k !== undefined ? k : this.readKey(num             )
   }
 
-  // A live row's number, from its text key (B1: as of the last take).
+  // A live row's number, from its text key (B1: as of the last take). Over
+  // rows in two levels the text is the pair joined (kernel/pairkey.ts), as
+  // a path reader of a row is filed (kernel/paths.ts).
   numOfText(key        )              {
+    if (this.pair !== undefined) return key.indexOf('\0\0') === -1 ? -1 : this.numOfPair(partOfKey(key), rowOfKey(key))
     if (this.fault !== null) throw this.brokenNow()
     try {
       return this.backing.numOf(key)
     } catch (e) {
       throw this.threw('numOf()', e)
     }
+  }
+
+  // data 5, D3: a live row's number by its pair (B1: as of the last take).
+  numOfPair(part        , row        )                 {
+    if (this.fault !== null) throw this.brokenNow()
+    try {
+      return (this.pairCalls             ).numOf(part, row)
+    } catch (e) {
+      throw this.threw('numOf()', e)
+    }
+  }
+
+  // data 5, D3: a row number's partition text, from the key cache, read
+  // with its row text (readKey) at most once a number.
+  partText(num           )         {
+    const p = this.parts[num]
+    if (p !== undefined) return p
+    this.readKey(num)
+    return this.parts[num]          
+  }
+
+  // The key cache dropped (B7): every row text and partition text.
+          dropKeys()       {
+    this.keys = []
+    if (this.pair !== undefined) this.parts = []
+  }
+
+  // A partition's text, kept once (one string a partition).
+          partOf(p        )         {
+    const m = this.texts                       
+    const had = m.get(p)
+    if (had !== undefined) return had
+    m.set(p, p)
+    return p
   }
 
   // B6: a number data holds keeps its key; one with none breaks the source.
@@ -441,8 +545,30 @@ export class BackedSource              extends DataNode                         
       throw this.threw('keyOf()', e)
     }
     if (typeof k !== 'string') throw this.fail(broken('B6', `row number ${num} has no key (keyOf gave ${String(k)})`))
+    if (this.pair !== undefined) {
+      let p         
+      try {
+        p = (this.pairCalls             ).partOf(num)
+      } catch (e) {
+        throw this.threw('partOf()', e)
+      }
+      if (typeof p !== 'string') throw this.fail(broken('B6', `row number ${num} has no partition (partOf gave ${String(p)})`))
+      this.parts[num] = this.partOf(p)
+    }
     this.keys[num] = k
     return k
+  }
+
+  // A read's or a pass's row into the key cache: its key, and over rows in
+  // two levels its partition, each text, or the source breaks (section 3).
+          cache(r          , from        )       {
+    const num = r.num
+    this.keys[num] = this.textKey(r.key, num, from)
+    if (this.pair !== undefined) {
+      if (typeof r.part !== 'string')
+        throw this.fail(broken('B6', `${from} gave row number ${num} the partition ${String(r.part)} (${typeof r.part}): every key the backing gives is text`))
+      this.parts[num] = this.partOf(r.part)
+    }
   }
 
   // A key the backing filled in a RowRead (read(), pass()): text, or the
@@ -466,6 +592,9 @@ export class BackedSource              extends DataNode                         
   get(key        )                {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof key !== 'string') return undefined
+    // over rows in two levels a text key alone names no row: a pair joined
+    // (kernel/pairkey.ts) does
+    if (this.pair !== undefined) return key.indexOf('\0\0') === -1 ? undefined : this.rowOfPair(partOfKey(key), rowOfKey(key))
     const r = this.rr
     r.key = key // find() leaves the key it is given: never a stale one
     try {
@@ -502,8 +631,95 @@ export class BackedSource              extends DataNode                         
     } catch (e) {
       throw this.threw('read()', e)
     }
-    this.keys[num] = this.textKey(r.key, num, 'read()')
+    this.cache(r, 'read()')
     return true
+  }
+
+  // ── rows in two levels (data 5, D3): reads by pair and by partition ──────
+
+  // A row by its pair: one find(), one value made.
+  rowOfPair(part        , row        )                {
+    if (this.fault !== null) throw this.brokenNow()
+    const r = this.rr
+    r.key = row // find() leaves the key and partition it is given
+    r.part = part
+    try {
+      if (!(this.pairCalls             ).find(part, row, r)) return undefined
+    } catch (e) {
+      throw this.threw('find()', e)
+    }
+    return this.rowOf(r)
+  }
+
+  // A row's version by its pair: one find(); undefined when the row is not
+  // there or has none.
+  versionOfPair(part        , row        )                     {
+    if (this.fault !== null) throw this.brokenNow()
+    const r = this.rr
+    r.key = row
+    r.part = part
+    try {
+      if (!(this.pairCalls             ).find(part, row, r)) return undefined
+    } catch (e) {
+      throw this.threw('find()', e)
+    }
+    const v = r.ver
+    return v === v ? v : undefined
+  }
+
+  // One pass over partition part (fero's call 6, form 3): each row's
+  // number, and its row made when make is true, in the backing's order.
+  // The pass fills the key cache as it goes. fn's own throw is passed back
+  // as each() passes it.
+  eachIn(part        , make         , fn                                              )       {
+    if (this.fault !== null) throw this.brokenNow()
+    const r = new ReadSlot()
+    let mine                        = null
+    try {
+      ;(this.pairCalls             ).pass(
+        r,
+        () => {
+          this.cache(r, 'pass()')
+          if (r.part !== part)
+            throw this.fail(new Error(`data: the backing's pass() over partition ${JSON.stringify(part)} visited a row of partition ${JSON.stringify(r.part)} (BACKING.md section 3)`))
+          const row = make ? this.rowOf(r) : undefined
+          try {
+            fn(r.num, row)
+          } catch (e) {
+            mine = { e }
+            throw e
+          }
+        },
+        part,
+      )
+    } catch (e) {
+      if (mine !== null && (mine                  ).e === e) throw e
+      throw this.threw('pass()', e)
+    }
+  }
+
+  // The node of partition p (kernel/node.ts PartNode), made on first use by
+  // an operator or a mirror at a partition lens, outside every scope. Its
+  // first state is one pass over its partition; while it lives the source
+  // listens to the whole row.
+  partNode(part        )              {
+    const had = this.partNodes?.get(part)                           
+    if (had !== undefined && !had.held) return had
+    return runInScope(null, () => new PartNode   (this, part, part))
+  }
+
+  // A partition node came (filed before its first pass, so the backing is
+  // told to listen before data reads, as a view's attach comes before its
+  // seed) or went (its last reader, or a dispose): the source may start or
+  // stop listening.
+  partCame(n             )       {
+    ;(this.partNodes ??= new Map()).set(n.ep, n)
+    this.relisten()
+  }
+
+  partLeft()       {
+    if (this.partNodes !== null && this.partNodes.size === 0) this.partNodes = null
+    this.relisten()
   }
 
   // data 5 (data-sink.4): the version of the row at a row number, as a
@@ -528,6 +744,10 @@ export class BackedSource              extends DataNode                         
   versionOf(key        )                     {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof key !== 'string') return undefined
+    if (this.pair !== undefined)
+      throw new Error(
+        "data: versionOf() over rows in two levels reads a row's version by its pair — versionOf(d, p, r) at the root of the source, or versionOf(d.at(p), r) at a partition",
+      )
     const r = this.rr
     r.key = key
     try {
@@ -556,11 +776,10 @@ export class BackedSource              extends DataNode                         
   each(fn                               )       {
     if (this.fault !== null) throw this.brokenNow()
     const r = new ReadSlot() // its own: fn may read rows by key while the pass runs
-    const keys = this.keys
     let mine                        = null // fn's throw
     try {
       this.backing.pass(r, () => {
-        keys[r.num] = this.textKey(r.key, r.num, 'pass()')
+        this.cache(r, 'pass()')
         const row = this.rowOf(r)
         try {
           fn(r.num, row)
@@ -792,7 +1011,7 @@ export class BackedSource              extends DataNode                         
     // Its window need not have named a row whose place went to another key
     // (B7), so the key cache is dropped, before the commit: no view is keyed
     // by these numbers, and the next listener's pass, or a read, fills it.
-    if (!take.listened) this.keys = []
+    if (!take.listened) this.dropKeys()
     // A key is read only for a row the take makes a delta for, when the
     // cache does not hold it: here, before the commit, so a number with no
     // key (B6) drops the take whole. B6's converse is checked here too: a
@@ -804,11 +1023,20 @@ export class BackedSource              extends DataNode                         
       for (const c of this.changes.values()) {
         if (c.op === null) continue
         dirty = true
-        const k = this.keys[c.key] ?? this.readKey(c.key)
+        const row = this.keys[c.key] ?? this.readKey(c.key)
         if (numOfKey === null) continue
+        // over rows in two levels a row's key is its pair (data 5, D3)
+        const k = this.pair === undefined ? row : joinPair(this.partText(c.key), row)
         const other = numOfKey.get(k)
         if (other !== undefined)
-          throw this.fail(broken('B6', `the key ${JSON.stringify(k)} came at two row numbers in one take (${other} and ${c.key}): within a take a key keeps its number`))
+          throw this.fail(
+            broken(
+              'B6',
+              this.pair === undefined
+                ? `the key ${JSON.stringify(k)} came at two row numbers in one take (${other} and ${c.key}): within a take a key keeps its number`
+                : `the pair ${JSON.stringify([partOfKey(k), row])} came at two row numbers in one take (${other} and ${c.key}): within a take a pair keeps its number`,
+            ),
+          )
         numOfKey.set(k, c.key)
       }
     } catch (e) {
@@ -915,7 +1143,10 @@ export class BackedSource              extends DataNode                         
     // place given to another key can never show the old key (BACKING.md
     // section 5). No key is read here: takeEnd reads it if the take makes a
     // delta for the row.
-    if (before && plen === 0) this.keys[num] = undefined
+    if (before && plen === 0) {
+      this.keys[num] = undefined
+      if (this.pair !== undefined) this.parts[num] = undefined
+    }
     let c = this.changes.get(num)
     if (c === undefined) {
       // B4: while data listens, a row's first notice in a take carries the
@@ -981,7 +1212,7 @@ export class BackedSource              extends DataNode                         
     } catch (e) {
       throw this.threw("a read-again item's read()", e)
     }
-    if (now) this.keys[num] = this.textKey(r.key, num, "a read-again item's read()") // the read gives the key; a row not there now needs none here
+    if (now) this.cache(r, "a read-again item's read()") // the read gives the key; a row not there now needs none here
     if (this.changes.has(num)) throw broken('B5', `row ${this.label(num)} came more than once in a take that reads again`)
     const c = new BackedChange(num, take)
     c.again = true

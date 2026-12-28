@@ -95,6 +95,17 @@
 // in their numbers' order, so the rows of one commit can come in two orders
 // too (C4 gives B that).
 //
+// Rows in two levels (data 5, D3; { pairs: true }): a row is named by its
+// pair, partition then row, each any text. The test's side names it by the
+// pair joined (pairKey, kernel/pairkey.ts's join), as data's own key inside
+// a plain source of two levels; data's side is RowBacking<'grouped'>:
+// find(part, key, out) and numOf(part, key) by pair, read() and pass() fill
+// the row's partition beside its key, partOf(num) beside keyOf(num), and
+// pass(out, visit, part) visits that partition's rows only (fero's call 6,
+// form 3), in number order. Numbering, B6 and every other promise are the
+// same, by pair. It counts its passes and the rows each visits, whole and
+// by partition (calls.pass, calls.passPart, visits, partVisits).
+//
 // To catch a reader that keeps bytes too long, the backing reuses its
 // buffers: each read copies the row into one shared read buffer, at an
 // offset that changes, and each take writes into one take buffer, cleared
@@ -104,6 +115,7 @@
 
 import type { RowBacking, RowNumber, RowRead, Teller } from '../seam/backing.ts'
 import { BEFORE, SAME, OUT } from '../seam/backing.ts'
+import { joinPair, partOfKey, rowOfKey } from '../kernel/pairkey.ts'
 import { encodeValue, decodeValue } from '../seam/value.ts'
 import { pathCopy, pathDelete, leafAt } from '../kernel/node.ts'
 import type { Path } from '../contract/delta.ts'
@@ -111,10 +123,16 @@ import { Rand } from './value-kit.ts'
 
 export type Numbering = 'arrival' | { readonly seed: number }
 
+// A row's name on the test's side of a backing of rows in two levels.
+export const pairKey = (part: string, row: string): string => joinPair(part, row)
+
 export interface RefBackingOpts {
   readonly numbering?: Numbering
-  // rows there before data binds: written, then taken (no one is told)
+  // rows there before data binds: written, then taken (no one is told); in
+  // two levels { [partition]: { [row]: row } }
   readonly rows?: Readonly<Record<string, unknown>>
+  // rows in two levels (RowBacking<'grouped'>): a row named by its pair
+  readonly pairs?: boolean
   // hand out Node Buffers (as a native shell may) for the take's bytes and
   // the read slot, instead of plain Uint8Arrays: a Buffer's slice() is a
   // view that shares memory, where a Uint8Array's is a copy
@@ -200,11 +218,19 @@ function pickByKey(key: string, take: number): boolean {
   return (h & 2) === 0
 }
 
-export class RefBacking implements RowBacking {
+export class RefBacking implements RowBacking, RowBacking<'grouped'> {
   // the counter each record takes its version from, unless one is passed
   nextVersion = 1
-  // every call data makes, counted (the one-read pins and C6 read these)
-  readonly calls = { bind: 0, size: 0, find: 0, read: 0, numOf: 0, keyOf: 0, pass: 0, listen: 0 }
+  // every call data makes, counted (the one-read pins and C6 read these);
+  // passPart: the passes over one partition (two levels)
+  readonly calls = { bind: 0, size: 0, find: 0, read: 0, numOf: 0, keyOf: 0, partOf: 0, pass: 0, passPart: 0, listen: 0 }
+  // the rows the passes visited: every pass's, and the passes over one partition's
+  visits = 0
+  partVisits = 0
+  readonly pairs: boolean
+  // two levels: the numbers given in each partition (a number given again
+  // to another key leaves its old partition)
+  private readonly byPart = new Map<string, Set<number>>()
   readonly listens: { on: boolean; fields: readonly string[] | null }[] = []
   // the last take's records that changed their row (no bit 3), by text key,
   // however the take told them: with one notice a row, a row's changing
@@ -258,10 +284,16 @@ export class RefBacking implements RowBacking {
     this.lean = opts.lean ?? 'told'
     this.overflow = opts.overflow ?? 0
     this.each = opts.notices ?? 'row'
+    this.pairs = opts.pairs === true
     this.takeBuf = this.alloc(256)
     this.readBuf = this.alloc(256)
     if (opts.rows) {
-      for (const k of Object.keys(opts.rows)) this.set(k, opts.rows[k])
+      if (this.pairs)
+        for (const p of Object.keys(opts.rows)) {
+          const rows = opts.rows[p] as Record<string, unknown>
+          for (const r of Object.keys(rows)) this.set(pairKey(p, r), rows[r])
+        }
+      else for (const k of Object.keys(opts.rows)) this.set(k, opts.rows[k])
       this.take()
     }
   }
@@ -348,9 +380,13 @@ export class RefBacking implements RowBacking {
       n = this.freed.values().next().value as number
       this.freed.delete(n)
       const old = this.numKey[n]
-      if (old !== undefined) this.keyNum.delete(old) // the old key, if it comes back, gets a new number
+      if (old !== undefined) {
+        this.keyNum.delete(old) // the old key, if it comes back, gets a new number
+        if (this.pairs) this.byPart.get(partOfKey(old))?.delete(n)
+      }
       this.keyNum.set(key, n)
       this.numKey[n] = key
+      this.filePart(key, n)
       return n
     }
     if (this.rand === null) n = this.arrivals
@@ -370,7 +406,17 @@ export class RefBacking implements RowBacking {
     this.arrivals++
     this.keyNum.set(key, n)
     this.numKey[n] = key
+    this.filePart(key, n)
     return n
+  }
+
+  // two levels: a number into its partition's set
+  private filePart(key: string, n: number): void {
+    if (!this.pairs) return
+    const p = partOfKey(key)
+    let set = this.byPart.get(p)
+    if (set === undefined) this.byPart.set(p, (set = new Set()))
+    set.add(n)
   }
 
   // ── the take ───────────────────────────────────────────────────────────────
@@ -537,8 +583,10 @@ export class RefBacking implements RowBacking {
     return this.takenSize
   }
 
-  find(key: string, out: RowRead): boolean {
+  // one level find(key, out); two levels find(part, key, out)
+  find(a: string, b: string | RowRead, c?: RowRead): boolean {
     this.calls.find++
+    const [key, out] = this.pairs ? [pairKey(a, b as string), c as RowRead] : [a, b as RowRead]
     const n = this.keyNum.get(key)
     return n !== undefined && this.fill(n, out, false)
   }
@@ -548,23 +596,50 @@ export class RefBacking implements RowBacking {
     return this.fill(num, out, true)
   }
 
-  numOf(key: string): RowNumber | -1 {
+  // one level numOf(key); two levels numOf(part, key)
+  numOf(a: string, b?: string): RowNumber | -1 {
     this.calls.numOf++
+    const key = this.pairs ? pairKey(a, b as string) : a
     const n = this.keyNum.get(key)
     return n !== undefined && this.taken[n] != null ? (n as RowNumber) : -1
   }
 
   keyOf(num: RowNumber): string | undefined {
     this.calls.keyOf++
-    return this.numKey[num]
+    const k = this.numKey[num]
+    return k === undefined || !this.pairs ? k : rowOfKey(k)
   }
 
-  pass(out: RowRead, visit: () => void): void {
-    this.calls.pass++
+  partOf(num: RowNumber): string | undefined {
+    this.calls.partOf++
+    const k = this.numKey[num]
+    return k === undefined || !this.pairs ? undefined : partOfKey(k)
+  }
+
+  // every live row; two levels, given a partition, its rows only (in number
+  // order both)
+  pass(out: RowRead, visit: () => void, part?: string): void {
     this.passing++
     try {
+      if (part !== undefined && this.pairs) {
+        this.calls.passPart++
+        const set = this.byPart.get(part)
+        if (set === undefined) return
+        const nums = [...set].sort((x, y) => x - y)
+        for (const n of nums)
+          if (this.fill(n, out, true)) {
+            this.partVisits++
+            visit()
+          }
+        return
+      }
+      this.calls.pass++
       const last = this.numKey.length
-      for (let n = 0; n < last; n++) if (this.fill(n, out, true)) visit()
+      for (let n = 0; n < last; n++)
+        if (this.fill(n, out, true)) {
+          this.visits++
+          visit()
+        }
     } finally {
       this.passing--
     }
@@ -586,7 +661,13 @@ export class RefBacking implements RowBacking {
     if (at + b.length > this.readBuf.length) this.readBuf = this.alloc(2 * (at + b.length))
     this.readBuf.set(b, at)
     out.num = n as RowNumber
-    if (withKey) out.key = this.numKey[n] as string
+    if (withKey) {
+      const k = this.numKey[n] as string
+      if (this.pairs) {
+        out.key = rowOfKey(k)
+        out.part = partOfKey(k)
+      } else out.key = k
+    }
     out.ver = this.takenVer[n]
     out.buf = this.readBuf
     out.at = at

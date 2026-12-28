@@ -6,7 +6,7 @@
 // graphs by construction.
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import type { DataNode, EffectEntry, RowDomain, SourceNode } from './node.ts'
+import type { DataNode, EffectEntry, PairKeys, RowDomain, SourceNode } from './node.ts'
 import { isBackingFault } from './node.ts'
 import { translateEarly } from './textkeys.ts'
 import { partEscOf } from './pairkey.ts'
@@ -661,18 +661,22 @@ export class Runtime {
   // then one lookup; a partition node is handed only its partition's
   // deltas, in their order, and the source's own batch when they are all of
   // it. A partition with no node is passed by.
+  // A backed source's deltas are keyed by row number: each one's partition
+  // comes from the key cache (filled at the take's end), by the family's
+  // partIdOf.
   private toParts(s: SourceNode<any>, pn: Map<string, DataNode<any>>, batch: CommitBatch<any>, seq: number): void {
     const rows = batch.rows
+    const pair = s.numbered ? ((s.domain as RowDomain).pair as PairKeys) : null
     if (rows.length === 1) {
-      const k = rows[0].key as string
-      const c = pn.get(partEscOf(k))
+      const k = rows[0].key
+      const c = pn.get(pair === null ? partEscOf(k as string) : pair.partIdOf(k))
       if (c !== undefined) this.toPart(c, s, batch, seq)
       return
     }
     let by: Map<DataNode<any>, RowDelta<any>[]> | null = null
     for (let i = 0; i < rows.length; i++) {
-      const k = rows[i].key as string
-      const c = pn.get(partEscOf(k))
+      const k = rows[i].key
+      const c = pn.get(pair === null ? partEscOf(k as string) : pair.partIdOf(k))
       if (c === undefined) continue
       by ??= new Map()
       const rs = by.get(c)

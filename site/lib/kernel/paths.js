@@ -499,6 +499,9 @@ export class PathIndex    {
     const dom = this.dom 
     const byKey = this.byKey
     const waiting = this.waiting 
+    // data 5, D3: a numbered family files a row by its pair joined
+    // (kernel/pairkey.ts), its pair order's text
+    const pair = this.pair
     let hits = 0
     for (let i = 0; i < rows.length; i++) {
       const d = rows[i]
@@ -510,13 +513,13 @@ export class PathIndex    {
       }
       // a guard only (above): under B6, with every remove told, a hit's
       // number still names its key
-      if (s !== undefined && dom.textOf(d.key) !== s.text) {
+      if (s !== undefined && (pair === null ? dom.textOf(d.key) : pair.orderOf(d.key)) !== s.text) {
         this.wait(s)
         s = undefined
       }
       if (s === undefined) {
         if (waiting.size === 0 || d.op === 'remove') continue
-        const t = dom.textOf(d.key)
+        const t = pair === null ? dom.textOf(d.key) : pair.orderOf(d.key)
         this.lookups++
         s = waiting.get(t)
         if (s === undefined) continue
@@ -616,7 +619,7 @@ export class PathIndex    {
       if (r.dead || r.bornSeq === seq) continue
       const o = r.origin
       if (o !== null && o === origin) continue // echo suppression (clause 6)
-      if (given === null) given = text ? textDelta(d, s.text) : d
+      if (given === null) given = text ? (this.pair === null ? textDelta(d, s.text) : pairText(d, this.dom , this.pair)) : d
       this.told[this.count] = r
       this.deltas[this.count++] = given
     }
@@ -704,6 +707,20 @@ function keyBit(k        )         {
 // A numbered node's delta as its readers are given it: the text key, and
 // its rows made (a backed source's change record makes them from the take's
 // bytes as they are read), as the translator gives a sink (textkeys.ts).
+// data 5, D3: a numbered family's delta as its readers get it: the row's
+// text where its key goes, its partition beside it.
+function pairText   (d             , dom           , pair          )              {
+  const key = dom.textOf(d.key)
+  const partition = pair.partOf(d.key)
+  return (d.op === 'add'
+    ? { op: 'add', key, row: d.row, partition }
+    : d.op === 'remove'
+      ? { op: 'remove', key, prev: d.prev, partition }
+      : d.deleted === true
+        ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true, partition }
+        : { op: 'update', key, row: d.row, prev: d.prev, path: d.path, partition })                          
+}
+
 function textDelta   (d             , key        )              {
   return d.op === 'add'
     ? { op: 'add', key, row: d.row }

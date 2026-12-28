@@ -232,11 +232,13 @@ export function rowOf(target         , key        , row         )          {
 // the root names a partition, which has no version, so it is refused,
 // naming the row's forms; a view is refused as at one level.
 export function versionOf(target              , key        , row         )                     {
-  if (target instanceof SourceNode) return target.domain === null ? target.versionOf(key) : twoVersion(target, [], key, row) // a raw SourceNode
+  if (target instanceof SourceNode) return target.domain === null ? target.versionOf(key) : twoVersion(target                      , [], key, row) // a raw SourceNode
   const n = typeof target === 'function' ? ((target       )[ROOT_NODE]                                    ) : undefined
   if (n instanceof SourceNode && n.domain === null) return n.versionOf(key)
+  if (target instanceof BackedSource && target.pair !== undefined) return twoVersion(target, [], key, row) // a raw backed source of two levels
   const lens = lensAt(target)
-  if (lens !== null && lens.node instanceof GroupedSource) return twoVersion(lens.node, lens.path, key, row)
+  if (lens !== null && (lens.node instanceof GroupedSource || (lens.node instanceof BackedSource && lens.node.pair !== undefined)))
+    return twoVersion(lens.node, lens.path, key, row)
   return sourceVersionOf(lensNode(target, 'versionOf')                , key) // a backed source, or refused there
 }
 
@@ -271,12 +273,13 @@ function twoRow(n               , path                    , key         , row   
   } else if (path.length > 1) throw new Error(`data: rowOf() reads a row of a view, not of a path below it — a lens at a row reads with get() (${TWO_ROW_FORMS})`)
   else throw new Error(`data: rowOf() over rows in two levels takes ${path.length === 0 ? 'two keys at the root' : 'one key at a partition'} (got ${given}) — ${TWO_ROW_FORMS}`)
   if (n instanceof GroupedSource) return n.rowOf(p, r)
+  if (n instanceof BackedSource) return n.rowOfPair(p, r) // one find()
   readable(n)
   const k = (n.domain             ).pair .keyOf(p, r)
   return k === -1 ? undefined : n.rowAt(k)
 }
 
-function twoVersion(src                 , path                    , key         , row         )                     {
+function twoVersion(src                                        , path                    , key         , row         )                     {
   const given = row === undefined ? 1 : 2
   let p        
   let r        
@@ -291,7 +294,7 @@ function twoVersion(src                 , path                    , key         
   else if (path.length > 1)
     throw new Error(`data: versionOf() reads the version of a source's row, not of a path below it — ${TWO_VERSION_FORMS}`)
   else throw new Error(`data: versionOf() over rows in two levels takes two keys at the root, one at a partition (got ${given}) — ${TWO_VERSION_FORMS}`)
-  return (src                      ).versionOfPair(p, r)
+  return src.versionOfPair(p, r) // a backed source's: one find()
 }
 
 // ── bytesPerRow (data 5, fero's data-store.9) ────────────────────────────────

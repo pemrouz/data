@@ -11,6 +11,8 @@
 
 import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
+import { BackedSource } from '../seam/backed.ts'
+import type { RowBacking } from '../seam/backing.ts'
 import { runtime as defaultRuntime } from './index.ts'
 import { lensOf } from './lens.ts'
 
@@ -29,6 +31,15 @@ export function grouped(value: unknown, opts?: GroupedOpts): any {
   if (name !== undefined && typeof name !== 'string')
     throw new Error('data: grouped(value, { name }) takes the name as text')
   return lensOf(new GroupedSource(rt, value, name))
+}
+
+// groupedBacked(backing, { runtime?, name? }): a backed source of rows in
+// two levels (seam/backed.ts), its backing's rows named by pair
+// (RowBacking<'grouped'>), and its root lens.
+export function groupedBacked(backing: RowBacking<'grouped'>, opts: GroupedOpts = {}): any {
+  const rt = opts.runtime ?? defaultRuntime()
+  if (!(rt instanceof Runtime)) throw new Error('data: groupedBacked(backing, { runtime }) takes a Runtime')
+  return lensOf(new BackedSource(rt, backing as unknown as RowBacking<any>, opts.name ?? 'backed', 'grouped'))
 }
 
 // The source behind a lens of grouped(): the tests' way to its own reads

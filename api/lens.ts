@@ -219,7 +219,7 @@ class At implements LensAt {
       const steps = pathOf(t)
       if (n.inPart !== null) {
         const f = new Follow(subOf(t), last, tell)
-        const inside = keyIn(n, String(steps[0])) as RowKey
+        const inside = joinPair(n.inPart, String(steps[0]))
         entry = f
         file = () => connectKey(n, inside, f)
         read = () => readOn(t)
@@ -231,7 +231,7 @@ class At implements LensAt {
         read = () => readOn2(t)
       } else {
         const f = new Follow(below(steps), last, tell)
-        const key = pairKey(n, String(steps[0]), String(steps[1])) as RowKey
+        const key = joinPair(String(steps[0]), String(steps[1]))
         entry = f
         file = () => connectKey(n, key, f)
         read = () => readOn2(t)
@@ -1286,8 +1286,8 @@ function pathLink(on: Target, root: Root, fn: LinkFn | null, opts: LinkOpts): Li
     else turns!.one(key, undefined, v, EMPTY_PATH, false, versionOfRow(n, key), part ?? key)
     if (core.ended) return NO_SUB
     if (part !== undefined) {
-      const inside = keyIn(n, String(k))
-      return unowned(() => connectKey(n, inside as RowKey, entry))
+      const inside = joinPair(part, String(k))
+      return unowned(() => connectKey(n, inside, entry))
     }
     return fileReader(n, root, k, entry)
   })
@@ -1365,9 +1365,12 @@ class PathLink implements KeyEntry<any> {
       this.made = below
     }
     const pd = this.pairs
-    const key = pd === null ? d.key : pd.textOf(d.key)
-    const part = pd === null ? d.key : (pd.pair as PairKeys).partOf(d.key)
-    const ver = pd === null ? versionOfRow(this.node, d.key) : this.node.versionAt(d.key)
+    // a numbered family's reader is handed the row's text and its partition
+    // (kernel/paths.ts); a plain family's, the key inside
+    const told = pd !== null && this.node.numbered
+    const key = pd === null || told ? d.key : pd.textOf(d.key)
+    const part = pd === null ? d.key : told ? ((d as { partition?: string }).partition as string) : (pd.pair as PairKeys).partOf(d.key)
+    const ver = pd === null ? versionOfRow(this.node, d.key) : told ? pairVersion(this.node, part as string, key as string) : this.node.versionAt(d.key)
     if (this.fn !== null) this.fn(v, new PathCommit(false, origin, key, v, prev, d, rest, ver, part))
     else {
       const rel = relPath(d, rest)
@@ -1431,6 +1434,13 @@ class Follow implements KeyEntry<any> {
     if (d.op === 'update' && beside(d.path, rest)) return
     this.tell(handOut(v))
   }
+}
+
+// The version of a family's row by its pair (data 5, D3): its number
+// first on a numbered node.
+function pairVersion(n: DataNode<any>, p: string, r: string): number | undefined {
+  const k = (n.domain!.pair as PairKeys).keyOf(p, r)
+  return k === -1 ? undefined : n.versionAt(k)
 }
 
 // The version of a node's row at the key a reader names, read while the
@@ -1790,7 +1800,7 @@ function connectRecords(on: Target, self: unknown, arr: ChangeRecordV2[], opts: 
   attachLink(core, n, () => {
     if (opts.initial) push({ type: 'update', key: [], value: clone(readOn(on)) })
     const entry = new PathRecords(push, rest, clone, opts.origin)
-    if (inPart) return unowned(() => connectKey(n, keyIn(n, String(key)) as RowKey, entry))
+    if (inPart) return unowned(() => connectKey(n, joinPair(n.inPart as string, String(key)), entry))
     return fileReader(n, root, key, entry)
   })
   return h
@@ -1829,7 +1839,7 @@ function pairsRecords(on: Target, n: DataNode<any>, push: (r: ChangeRecordV2) =>
     })
     return h
   }
-  const key = pairKey(n, p, String(steps[1])) as RowKey
+  const key = joinPair(p, String(steps[1]))
   const rest = below(steps)
   attachLink(core, n, () => {
     if (opts.initial) push({ type: 'update', key: [], value: clone(readOn2(on)) })
@@ -1998,6 +2008,14 @@ function partRows(n: DataNode<any>, p: string): [RowKey, unknown][] {
     for (let i = 0; i < keys.length; i++) out.push([keys[i], n.get(keys[i])])
     return out
   }
+  if (n instanceof BackedSource) {
+    // one pass over the partition (fero's call 6, form 3), in row order
+    const ts: { t: string; k: RowKey; row: unknown }[] = []
+    n.eachIn(p, true, (num, row) => ts.push({ t: n.textOf(num), k: num, row }))
+    ts.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
+    for (let i = 0; i < ts.length; i++) out.push([ts[i].k, ts[i].row])
+    return out
+  }
   const pair = n.domain!.pair as PairKeys
   const order = n.currentOrder()
   if (order !== null) {
@@ -2045,6 +2063,7 @@ function readOn2(on: Target): unknown {
 
 function rowOf2(n: DataNode<any>, p: string, r: string): unknown {
   if (n instanceof GroupedSource) return n.rowOf(p, r)
+  if (n instanceof BackedSource) return n.rowOfPair(p, r) // one find()
   readable(n)
   const k = pairKey(n, p, r)
   return k === -1 ? undefined : n.rowAt(k)
@@ -2065,7 +2084,9 @@ function atKeys2(on: Target, keys: unknown[]): unknown {
   return new Proxy(link(on, n === 1 ? (keys[0] as Key) : (keys as Key[])), HANDLER2)
 }
 
-function writable2(n: DataNode<any>): GroupedSource<any> {
+function writable2(n: DataNode<any>, name: string): GroupedSource<any> {
+  if (n instanceof BackedSource)
+    throw new Error(`data: ${name}() on a backed source — its rows change only in its backing, and reach data through the backing's takes`)
   if (!(n instanceof GroupedSource))
     throw new Error('data: this view is a derived projection — write through its source (operator views are read-only)')
   return n
@@ -2092,7 +2113,12 @@ function edgeLens2(on: Target, steps: Key[], first: boolean): unknown {
 // again if the call left nothing on it (a throw, a view ended as it was
 // made). A link at a partition makes no node: it is a reader of the
 // partition in its node's path index (partLink).
-function onPart<R>(src: GroupedSource<any>, p: string, fn: (pn: PartNode<any>) => R): R {
+// A source of rows in two levels: a plain one, or a backed one (data 5, D3).
+function famSource(n: DataNode<any>): n is GroupedSource<any> | BackedSource<any> {
+  return n instanceof GroupedSource || (n instanceof BackedSource && n.pair !== undefined)
+}
+
+function onPart<R>(src: GroupedSource<any> | BackedSource<any>, p: string, fn: (pn: PartNode<any>) => R): R {
   const pn = src.partNode(p)
   try {
     return fn(pn)
@@ -2171,7 +2197,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
         if (n instanceof MirrorNode) return moveMirror(n, args)
         if (n instanceof GroupedSource) throw rootWrite2('set')
       }
-      const src = writable2(n)
+      const src = writable2(n, name)
       if (L === 0) throw rootWrite2('set')
       if (args.length !== 1)
         throw new Error(`data: set(v) takes one value (got ${args.length} arguments) — d.at(p).set(rows), d.at(p, r).set(row)`)
@@ -2180,7 +2206,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
       return undefined
     }
     case 'remove': {
-      const src = writable2(n)
+      const src = writable2(n, name)
       if (L === 0) throw rootWrite2('remove')
       if (args.length > 0) throw new Error('data: remove() takes no argument — it removes the value at the lens: d.at(p, r).remove()')
       if (L === 1) src.removePart(p)
@@ -2191,7 +2217,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
       return undefined
     }
     case 'raf': {
-      const src = writable2(n)
+      const src = writable2(n, name)
       if (L === 0) throw rootWrite2('raf')
       if (L === 1) return rafWriter((v: unknown) => src.setPart(p, v))
       const key = joinPair(p, String(steps[1]))
@@ -2199,7 +2225,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
       return rafWriter((v: unknown) => src.write(key, sub, v))
     }
     case 'patch': {
-      const src = writable2(n)
+      const src = writable2(n, name)
       if (L === 0) throw rootWrite2('patch')
       if (L > 1) throw new Error("data: patch() applies to a partition — d.at(p).patch([[r, row], …])")
       src.patchPart(p, args[0])
@@ -2207,13 +2233,15 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
     }
     case 'insert':
       if (L === 0) throw rootWrite2('insert')
-      writable2(n)
+      writable2(n, name)
       return (n as GroupedSource<any>).insert()
     case 'ingest':
       if (L === 0 && n instanceof GroupedSource) return seamIngest(n, args[0] as any, args[1] as any)
+      if (L === 0 && n instanceof BackedSource) return verb(on, name, args, self) // its refusal, as at one level
       throw new Error(`data: ingest() applies to a source root`)
     case 'promote':
       if (L === 0 && n instanceof GroupedSource) return undefined // made with its index
+      if (L === 0 && n instanceof BackedSource) return verb(on, name, args, self) // its refusal, as at one level
       throw new Error(`data: promote() applies to a source root`)
     case 'update':
     case 'tap':
@@ -2282,7 +2310,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
       return edgeLens2(on, steps, name === 'first')
     case 'mirror':
       if (L === 0) return lensOf(makeAll(() => makeMirror(n)))
-      if (L === 1 && n instanceof GroupedSource) return onPart(n, p, (pn) => lensOf(makeAll(() => makeMirror(pn))))
+      if (L === 1 && famSource(n)) return onPart(n, p, (pn) => lensOf(makeAll(() => makeMirror(pn))))
       return rootNode(on, 'mirror', false)
     case 'dispose':
       rootNode(on, 'dispose', false).dispose()
@@ -2291,7 +2319,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
   const def = RESERVED.has(name) ? registry.get(name) : undefined
   if (def !== undefined) {
     if (L === 0) return operatorCall(n, name, def, args)
-    if (L === 1 && n instanceof GroupedSource) return onPart(n, p, (pn) => operatorCall(pn, name, def, args))
+    if (L === 1 && famSource(n)) return onPart(n, p, (pn) => operatorCall(pn, name, def, args))
     throw new Error(
       `data: ${name}() at ${L === 1 ? "a view's partition" : 'a row or below it'} — an operator runs on a source's or a view's root lens, or on a source's partition (${text(on)})`,
     )
@@ -2304,7 +2332,9 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
 // partition beside.
 function pathLink2(on: Target, n: DataNode<any>, p: string, r: string, rest: Path, fn: LinkFn | null, opts: LinkOpts): Link {
   n.assertUsable()
-  const key = pairKey(n, p, r) as RowKey
+  // the reader is filed under the pair joined: the key inside on a plain
+  // family, and the text a numbered node files by (kernel/paths.ts)
+  const key = joinPair(p, r)
   const core = new Core(undefined, null)
   const turns = fn === null ? (core.turns = new Turns(core, false)) : null
   const h = turns === null ? new Link(core) : new LoopLink(core, turns)
@@ -2314,7 +2344,7 @@ function pathLink2(on: Target, n: DataNode<any>, p: string, r: string, rest: Pat
     const v = readOn2(on)
     core.value = v
     if (entry.plain) entry.deep = handOutDeep(v, undefined, LOOKS_ATTACH)
-    const ver = n.versionAt(key)
+    const ver = pairVersion(n, p, r)
     if (fn !== null) fn(v, new PathCommit(true, null, r, v, undefined, null, rest, ver, p))
     else turns!.one(r, undefined, v, EMPTY_PATH, false, ver, p)
     return core.ended ? NO_SUB : unowned(() => connectKey(n, key, entry))

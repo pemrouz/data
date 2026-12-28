@@ -23,20 +23,33 @@ export type RowNumber = number & { readonly [rowNumberBrand]: true }
 export interface RowRead {
   num: RowNumber
   key: string // filled by read() and pass(); find() leaves the key it was given
+  part: string // over rows in two levels, the row's partition, as key (one level: unread)
   ver: number // the row's version, an opaque number; NaN: none
   buf: Uint8Array
   at: number
   len: number
 }
 
-export interface RowBacking {
+// data 5, D3 (P6 (a)): a backing of rows in two levels (backed(backing, {
+// rows: 'grouped' })) is the same interface with a row named by its pair,
+// partition then row: RowBacking<'grouped'>. Its find() and numOf() take
+// the partition before the row's key, read() and pass() fill the row's
+// partition beside its key, partOf() gives a number's partition beside
+// keyOf()'s row key, and pass() given a partition visits that partition's
+// rows only (fero's call 6, form 3). The Teller is the same: a notice names
+// a number. A backing of one level leaves partOf out.
+export interface RowBacking<Rows extends 'grouped' | undefined = undefined> {
   bind(t: Teller): void // data calls it once, from backed()
   size(): number // live rows
-  find(key: string, out: RowRead): boolean // a row by text key
-  read(num: RowNumber, out: RowRead): boolean // a row by number, with its key
-  numOf(key: string): RowNumber | -1 // a live row's number, or -1
+  // a row by text key (two levels: by its pair)
+  find: Rows extends 'grouped' ? (part: string, key: string, out: RowRead) => boolean : (key: string, out: RowRead) => boolean
+  read(num: RowNumber, out: RowRead): boolean // a row by number, with its key (and partition)
+  // a live row's number, or -1 (two levels: by its pair)
+  numOf: Rows extends 'grouped' ? (part: string, key: string) => RowNumber | -1 : (key: string) => RowNumber | -1
   keyOf(num: RowNumber): string | undefined // the key of a number the backing gave out
-  pass(out: RowRead, visit: () => void): void // every live row, one visit each
+  partOf?(num: RowNumber): string | undefined // two levels: the partition of a number the backing gave out
+  // every live row, one visit each (two levels: given a partition, its rows only)
+  pass: Rows extends 'grouped' ? (out: RowRead, visit: () => void, part?: string) => void : (out: RowRead, visit: () => void) => void
   listen(on: boolean, fields: readonly string[] | null): void // call 7: switches at the next take
 }
 

@@ -889,6 +889,17 @@ export function cutOff(src               )                  {
   const over                  = []
   const seen = new Set               ([src])
   const stack                  = [src]
+  // data 5, D3: a source's partition nodes are its children too, kept apart
+  const pn = (src                   ).partNodes
+  if (src.kind === 'source' && pn != null) {
+    ;(src                   ).partNodes = null
+    for (const c of pn.values())
+      if (!seen.has(c)) {
+        seen.add(c)
+        over.push(c)
+        stack.push(c)
+      }
+  }
   while (stack.length > 0) {
     const x = stack.pop()                 
     for (const c of x.children)
@@ -2349,19 +2360,25 @@ export class SourceNode    extends DataNode    {
 export class PartNode    extends DataNode    {
                                      
                                 // the partition's text
-                              // its escaped text, the index's key
+                              // its escaped text, the index's key (a backed source's: its text)
                          // dropped idle: nothing reads it, so no copy
+  // over a backed source (numbered): its partition's row numbers, filled by
+  // one pass over its partition as it is made and kept by the deltas it is
+  // handed; its rows are read by number. null over a plain source, whose
+  // store keeps the partition index.
+                                  
   // for the tests: partition nodes settled (a commit settles only those of
   // the partitions it touched)
   static settled = 0
 
-  constructor(src               , part        , ep        ) {
+  constructor(src             , part        , ep        ) {
     src.assertUsable()
     super(src.runtime, 'operator', 'partition', [])
-    this.src = src
+    this.src = src                 
     this.part = part
     this.ep = ep
     this.quiet = false
+    this.nums = null
     // its one parent, kept out of the parent's children
     ;(this                                         ).parents = [src]
     ;(this                      ).height = 1
@@ -2370,6 +2387,15 @@ export class PartNode    extends DataNode    {
     this.numbered = src.numbered
     this.inPart = part
     this.ups = upsOf(this.parents)
+    if (this.numbered && !src.held) {
+      // a backed source's: filed first, so the source listens before the
+      // pass, then one pass over its partition
+      const b = src                             
+      b.partCame(this)
+      const nums = new Set        ()
+      b.eachIn(part, false, (num) => nums.add(num))
+      this.nums = nums
+    }
     const rt = src.runtime
     if (src.held) {
       hold(this, true)
@@ -2381,7 +2407,14 @@ export class PartNode    extends DataNode    {
   }
 
           keys()                          {
+    if (this.numbered) return this.nums ?? undefined
     return (this.src.store.parts                            ).get(this.ep)
+  }
+
+  // a row of its partition: from the store, or over a backed source one
+  // read by number
+          row(k        )                {
+    return this.nums !== null ? this.src.rowAt(k) : this.src.store.get(k)
   }
 
   // its partition's change since it was made in the open batch (its birth
@@ -2398,7 +2431,14 @@ export class PartNode    extends DataNode    {
 
   settle()                        {
     PartNode.settled++
-    return this.in0                         
+    const b = this.in0                         
+    const nums = this.nums
+    if (b !== null && nums !== null)
+      for (const d of b.rows) {
+        if (d.op === 'add') nums.add(d.key)
+        else if (d.op === 'remove') nums.delete(d.key)
+      }
+    return b
   }
 
   readsThrough()          {
@@ -2410,8 +2450,7 @@ export class PartNode    extends DataNode    {
     const m = new Map           ()
     const ks = this.keys()
     if (ks === undefined) return m
-    const st = this.src.store
-    for (const k of ks) m.set(k, st.get(k)     )
+    for (const k of ks) m.set(k, this.row(k)     )
     return m
   }
 
@@ -2422,8 +2461,7 @@ export class PartNode    extends DataNode    {
     }
     const ks = this.keys()
     if (ks === undefined) return
-    const st = this.src.store
-    for (const k of ks) fn(k, st.get(k)     )
+    for (const k of ks) fn(k, this.row(k)     )
   }
 
   rowCount()         {
@@ -2438,11 +2476,13 @@ export class PartNode    extends DataNode    {
 
   rowAt(key        )                {
     if (this.kept !== null) return this.kept.rows.get(key)                 
-    return this.keys()?.has(key) === true ? this.src.store.get(key) : undefined
+    return this.keys()?.has(key) === true ? this.row(key) : undefined
   }
 
   // at its last commit: the open batch's writes to its partition undone
+  // (over a backed source no copy is kept, BACKING.md section 4: its keys)
   lastKeys()                   {
+    if (this.numbered) return new Set        (this.keys())
     const keys = new Set        (this.keys())
     for (const d of this.src.pending.values()) {
       if (partOf(d.key) !== this.ep) continue
@@ -2453,6 +2493,7 @@ export class PartNode    extends DataNode    {
   }
 
   lastRow(key        )          {
+    if (this.numbered) return this.keys()?.has(key) === true ? this.row(key) : NONE
     return partOf(key) === this.ep ? this.src.lastRow(key) : NONE
   }
 
@@ -2468,12 +2509,21 @@ export class PartNode    extends DataNode    {
     if (this.disposed) return
     super.dispose()
     const m = this.src.partNodes
-    if (m !== null && m.get(this.ep) === this) {
+    if (m != null && m.get(this.ep) === this) {
       m.delete(this.ep)
       if (m.size === 0) this.src.partNodes = null
+      if (this.numbered) (this.src                             ).partLeft() // a backed source may stop listening
     }
   }
 }
+
+// What a partition node asks of a backed source of rows in two levels
+// (seam/backed.ts).
+                          
+                                
+                  
+                                                                                          
+ 
 
 // the escaped partition of a joined key
 function partOf(key        )         {

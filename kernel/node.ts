@@ -889,6 +889,17 @@ export function cutOff(src: DataNode<any>): DataNode<any>[] {
   const over: DataNode<any>[] = []
   const seen = new Set<DataNode<any>>([src])
   const stack: DataNode<any>[] = [src]
+  // data 5, D3: a source's partition nodes are its children too, kept apart
+  const pn = (src as SourceNode<any>).partNodes
+  if (src.kind === 'source' && pn != null) {
+    ;(src as SourceNode<any>).partNodes = null
+    for (const c of pn.values())
+      if (!seen.has(c)) {
+        seen.add(c)
+        over.push(c)
+        stack.push(c)
+      }
+  }
   while (stack.length > 0) {
     const x = stack.pop() as DataNode<any>
     for (const c of x.children)
@@ -2349,19 +2360,25 @@ export class SourceNode<T> extends DataNode<T> {
 export class PartNode<T> extends DataNode<T> {
   declare readonly src: SourceNode<T>
   declare readonly part: string // the partition's text
-  declare readonly ep: string // its escaped text, the index's key
+  declare readonly ep: string // its escaped text, the index's key (a backed source's: its text)
   declare quiet: boolean // dropped idle: nothing reads it, so no copy
+  // over a backed source (numbered): its partition's row numbers, filled by
+  // one pass over its partition as it is made and kept by the deltas it is
+  // handed; its rows are read by number. null over a plain source, whose
+  // store keeps the partition index.
+  declare nums: Set<RowKey> | null
   // for the tests: partition nodes settled (a commit settles only those of
   // the partitions it touched)
   static settled = 0
 
-  constructor(src: SourceNode<T>, part: string, ep: string) {
+  constructor(src: DataNode<T>, part: string, ep: string) {
     src.assertUsable()
     super(src.runtime, 'operator', 'partition', [])
-    this.src = src
+    this.src = src as SourceNode<T>
     this.part = part
     this.ep = ep
     this.quiet = false
+    this.nums = null
     // its one parent, kept out of the parent's children
     ;(this as { parents: readonly DataNode<any>[] }).parents = [src]
     ;(this as { height: number }).height = 1
@@ -2370,6 +2387,15 @@ export class PartNode<T> extends DataNode<T> {
     this.numbered = src.numbered
     this.inPart = part
     this.ups = upsOf(this.parents)
+    if (this.numbered && !src.held) {
+      // a backed source's: filed first, so the source listens before the
+      // pass, then one pass over its partition
+      const b = src as unknown as BackedParts<T>
+      b.partCame(this)
+      const nums = new Set<RowKey>()
+      b.eachIn(part, false, (num) => nums.add(num))
+      this.nums = nums
+    }
     const rt = src.runtime
     if (src.held) {
       hold(this, true)
@@ -2381,7 +2407,14 @@ export class PartNode<T> extends DataNode<T> {
   }
 
   private keys(): Set<RowKey> | undefined {
+    if (this.numbered) return this.nums ?? undefined
     return (this.src.store.parts as Map<string, Set<RowKey>>).get(this.ep)
+  }
+
+  // a row of its partition: from the store, or over a backed source one
+  // read by number
+  private row(k: RowKey): T | undefined {
+    return this.nums !== null ? this.src.rowAt(k) : this.src.store.get(k)
   }
 
   // its partition's change since it was made in the open batch (its birth
@@ -2398,7 +2431,14 @@ export class PartNode<T> extends DataNode<T> {
 
   settle(): CommitBatch<T> | null {
     PartNode.settled++
-    return this.in0 as CommitBatch<T> | null
+    const b = this.in0 as CommitBatch<T> | null
+    const nums = this.nums
+    if (b !== null && nums !== null)
+      for (const d of b.rows) {
+        if (d.op === 'add') nums.add(d.key)
+        else if (d.op === 'remove') nums.delete(d.key)
+      }
+    return b
   }
 
   readsThrough(): boolean {
@@ -2410,8 +2450,7 @@ export class PartNode<T> extends DataNode<T> {
     const m = new Map<RowKey, T>()
     const ks = this.keys()
     if (ks === undefined) return m
-    const st = this.src.store
-    for (const k of ks) m.set(k, st.get(k) as T)
+    for (const k of ks) m.set(k, this.row(k) as T)
     return m
   }
 
@@ -2422,8 +2461,7 @@ export class PartNode<T> extends DataNode<T> {
     }
     const ks = this.keys()
     if (ks === undefined) return
-    const st = this.src.store
-    for (const k of ks) fn(k, st.get(k) as T)
+    for (const k of ks) fn(k, this.row(k) as T)
   }
 
   rowCount(): number {
@@ -2438,11 +2476,13 @@ export class PartNode<T> extends DataNode<T> {
 
   rowAt(key: RowKey): T | undefined {
     if (this.kept !== null) return this.kept.rows.get(key) as T | undefined
-    return this.keys()?.has(key) === true ? this.src.store.get(key) : undefined
+    return this.keys()?.has(key) === true ? this.row(key) : undefined
   }
 
   // at its last commit: the open batch's writes to its partition undone
+  // (over a backed source no copy is kept, BACKING.md section 4: its keys)
   lastKeys(): Iterable<RowKey> {
+    if (this.numbered) return new Set<RowKey>(this.keys())
     const keys = new Set<RowKey>(this.keys())
     for (const d of this.src.pending.values()) {
       if (partOf(d.key) !== this.ep) continue
@@ -2453,6 +2493,7 @@ export class PartNode<T> extends DataNode<T> {
   }
 
   lastRow(key: RowKey): unknown {
+    if (this.numbered) return this.keys()?.has(key) === true ? this.row(key) : NONE
     return partOf(key) === this.ep ? this.src.lastRow(key) : NONE
   }
 
@@ -2468,11 +2509,20 @@ export class PartNode<T> extends DataNode<T> {
     if (this.disposed) return
     super.dispose()
     const m = this.src.partNodes
-    if (m !== null && m.get(this.ep) === this) {
+    if (m != null && m.get(this.ep) === this) {
       m.delete(this.ep)
       if (m.size === 0) this.src.partNodes = null
+      if (this.numbered) (this.src as unknown as BackedParts<T>).partLeft() // a backed source may stop listening
     }
   }
+}
+
+// What a partition node asks of a backed source of rows in two levels
+// (seam/backed.ts).
+interface BackedParts<T> {
+  partCame(n: PartNode<T>): void
+  partLeft(): void
+  eachIn(part: string, make: boolean, fn: (num: RowKey, row: T | undefined) => void): void
 }
 
 // the escaped partition of a joined key

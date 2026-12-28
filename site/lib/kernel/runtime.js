@@ -6,7 +6,7 @@
 // graphs by construction.
 
                                                                                       
-                                                                             
+                                                                                       
 import { isBackingFault } from './node.js'
 import { translateEarly } from './textkeys.js'
 import { partEscOf } from './pairkey.js'
@@ -661,18 +661,22 @@ export class Runtime {
   // then one lookup; a partition node is handed only its partition's
   // deltas, in their order, and the source's own batch when they are all of
   // it. A partition with no node is passed by.
+  // A backed source's deltas are keyed by row number: each one's partition
+  // comes from the key cache (filled at the take's end), by the family's
+  // partIdOf.
           toParts(s                 , pn                            , batch                  , seq        )       {
     const rows = batch.rows
+    const pair = s.numbered ? ((s.domain             ).pair            ) : null
     if (rows.length === 1) {
-      const k = rows[0].key          
-      const c = pn.get(partEscOf(k))
+      const k = rows[0].key
+      const c = pn.get(pair === null ? partEscOf(k          ) : pair.partIdOf(k))
       if (c !== undefined) this.toPart(c, s, batch, seq)
       return
     }
     let by                                             = null
     for (let i = 0; i < rows.length; i++) {
-      const k = rows[i].key          
-      const c = pn.get(partEscOf(k))
+      const k = rows[i].key
+      const c = pn.get(pair === null ? partEscOf(k          ) : pair.partIdOf(k))
       if (c === undefined) continue
       by ??= new Map()
       const rs = by.get(c)
