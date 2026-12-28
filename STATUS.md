@@ -6655,6 +6655,81 @@ what it builds, not for a depth.
   read again on the laptop at its next sitting, with the other timed
   bars.
 
+### fero's slice 4, part 2: sources in two levels, T1 to T4, decided before the code
+
+This run builds D3's T1 to T4 (the frame and the owner's answers above).
+T5 to T9 come after, so nothing is exported yet: `$(value, { rows:
+'grouped' })` is not built into `$()` until T7.
+
+**T1. The readings before any code** (perf/m8-two.ts; its header gives
+the method, the ways and what it decided). E-55's method (claim 19's
+bench/depth2.mjs), E-54's mix, on data at the base (bf876bc), each way
+and cell in a fresh process, three runs, the cells taking turns; this
+box: 4 cores, 15 GB, Node 22.23 (V8 12.4). The median of the three runs; the
+lowest and the highest are in the gate's output.
+
+The fold, ns a record (1,000,000 records at 10^6 rows, 200,000 below):
+
+| rows / a partition | flat | flat with the index | a source a partition | two-level Map |
+|---|---|---|---|---|
+| 10^3 / 1 | 556.0 | 624.8 | 845.2 | 171.3 |
+| 10^3 / 100 | 538.3 | 602.0 | 588.6 | 154.7 |
+| 10^5 / 1 | 1,596.3 | 1,772.7 | 3,108.8 | 746.8 |
+| 10^5 / 100 | 1,371.1 | 1,583.9 | 1,586.5 | 556.5 |
+| 10^5 / 10^4 | 1,388.2 | 1,411.3 | 1,396.0 | 581.2 |
+| 10^6 / 1 | 2,437.2 | 2,665.0 | 4,647.9 | 1,537.8 |
+| 10^6 / 100 | 2,274.8 | 2,470.3 | 2,600.8 | 1,230.0 |
+| 10^6 / 10^4 | 2,102.1 | 2,209.4 | 2,029.8 | 1,064.6 |
+
+A row write, ns (100,000 whole rows, the median of 5):
+
+| rows / a partition | flat | flat with the index | a source a partition | two-level Map |
+|---|---|---|---|---|
+| 10^3 / 1 | 453.8 | 464.9 | 513.6 | 190.8 |
+| 10^3 / 100 | 414.9 | 453.8 | 474.3 | 174.4 |
+| 10^5 / 1 | 1,599.4 | 1,729.8 | 3,495.4 | 1,097.8 |
+| 10^5 / 100 | 1,442.0 | 1,501.7 | 1,719.8 | 746.5 |
+| 10^5 / 10^4 | 1,470.6 | 1,475.4 | 1,472.7 | 566.0 |
+| 10^6 / 1 | 2,321.2 | 2,384.4 | 5,591.4 | 2,089.9 |
+| 10^6 / 100 | 2,435.7 | 2,450.3 | 2,984.1 | 1,681.1 |
+| 10^6 / 10^4 | 2,227.0 | 2,150.6 | 2,128.8 | 1,478.6 |
+
+The store's bytes a row over the rows alone (the rows: 184 B each at
+10^6), and a source keyed by the row's text alone:
+
+| rows / a partition | flat | flat with the index | a source a partition | two-level Map | row text alone |
+|---|---|---|---|---|---|
+| 10^3 / 1 | 179.7 | 408.5 | 1,757.7 | 296.8 | 172.3 |
+| 10^3 / 100 | 172.4 | 223.6 | 223.6 | 97.4 | 172.3 |
+| 10^5 / 1 | 142.5 | 379.2 | 1,410.4 | 261.1 | 134.5 |
+| 10^5 / 100 | 142.5 | 193.3 | 147.6 | 53.5 | 134.5 |
+| 10^5 / 10^4 | 141.7 | 198.5 | 118.1 | 62.4 | 134.5 |
+| 10^6 / 1 | 124.6 | 354.0 | 1,391.4 | 253.4 | 116.6 |
+| 10^6 / 100 | 124.6 | 175.6 | 84.7 | 53.3 | 116.6 |
+| 10^6 / 10^4 | 124.5 | 181.3 | 117.4 | 61.9 | 116.6 |
+
+A partition's first state, ms (21 partitions drawn, the median): flat
+walks every row, 0.020 to 0.022 at 10^3, 2.1 to 2.2 at 10^5 and 16.2 to 17.6 at
+10^6; flat with the index 0.001 to 0.074 at 1 and 100 rows a partition,
+1.8 and 4.9 at 10^4; a source a partition walks its own, 0.001 to 0.014
+at 1 and 100, 0.19 and 0.20 at 10^4, and its lens's `get()` 0.005 to
+0.138 at 1 and 100 rows a partition (0.138 at 10^6 rows, 100 a
+partition: the bar's cell, bar 0.74), 5.6 and 6.4 at 10^4.
+
+A source a partition over flat with the index, the record's ratios read
+again: the fold 1.38 to 1.81 at one-row partitions, 0.90 to 1.07 at 100
+and 10^4; bytes a partition +1,031 to +1,349 at one-row partitions, and at 100
+and more no more than flat with the index (whose index costs 51 to 57 B
+a row); a row write over flat 1.14 to 2.30 at one-row partitions, 0.96 to
+1.25 at 100 and 10^4. A record's key in JSON over flat's `p/r`: +2 B.
+Flat keyed `p/r` over row text alone: 7.2 to 8.0 B a row (0.1 at 10^3
+rows, 100 a partition). The build: flat 2.1 to 2.3 s at 10^6 rows, with
+the index 2.3 to 3.1, a source a partition 1.1 to 5.9.
+
+So at the base, E-55's picture holds on this box: a source a partition
+costs at one-row partitions, and two levels cost nothing in themselves
+(the plain Map is the cheapest store at every cell).
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
