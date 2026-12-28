@@ -34,7 +34,8 @@
                                                                                                   
                                                       
 import { handOut,                                 } from '../kernel/node.js'
-import { eachOut,              } from '../kernel/textkeys.js'
+import { eachOut, pairDelta,              } from '../kernel/textkeys.js'
+                                                            
 import { wireRecords } from './index.js'
 
 // A diff entry: the row delta, the version of its row after the commit, and
@@ -44,6 +45,7 @@ import { wireRecords } from './index.js'
                                                                     
 
 const NONE                   = Object.freeze([])
+const NO_VERSION                       = Object.freeze([undefined]) // one entry's, with none
 
 export class Commit              {
            first         
@@ -57,6 +59,10 @@ export class Commit              {
            #batch                       
   #firstRecs                     
            #pairs          // a family of rows in two levels' (data 5, D3)
+  // a partition's link (data 5, D3): its rows are its node's deltas, keyed
+  // inside; each entry's key is made from its domain, with this partition
+           #dom                  
+           #part                    
   #diff                                 = null
   #orderOut                                           = null
   #recs                               = null
@@ -71,6 +77,8 @@ export class Commit              {
     batch                       ,
     firstRecs                     ,
     pairs = false,
+    dom                   = null,
+    part         ,
   ) {
     this.first = first
     this.origin = origin
@@ -80,6 +88,8 @@ export class Commit              {
     this.#batch = batch
     this.#firstRecs = firstRecs
     this.#pairs = pairs
+    this.#dom = dom
+    this.#part = part
     Object.freeze(this)
   }
 
@@ -89,7 +99,12 @@ export class Commit              {
     const rows = this.#rows
     const vers = this.#vers
     const out                 = new Array(rows.length)
-    for (let i = 0; i < rows.length; i++) out[i] = entry(rows[i], vers[i])
+    const dom = this.#dom
+    if (dom === null) for (let i = 0; i < rows.length; i++) out[i] = entry(rows[i], vers[i])
+    else {
+      const part = this.#part          
+      for (let i = 0; i < rows.length; i++) out[i] = entry(pairDelta(rows[i], dom.textOf(rows[i].key), part), vers[i])
+    }
     return (this.#diff = rows.length === 0 ? (NONE                           ) : Object.freeze(out))
   }
 
@@ -293,4 +308,96 @@ export function commitSink   (
     origin: null,
     apply: (batch                ) => fn(value, commitOf(n, batch)),
   }
+}
+
+// ── a partition's link (data 5, D3) ─────────────────────────────────────────
+//
+// A link at a partition of a node of a family of rows in two levels over
+// every row is a reader of the partition in the node's path index
+// (kernel/paths.ts connectPart). Its c is the commit object above, made of
+// its partition's deltas of the node's batch: each delta's row text where
+// its key goes and the partition beside it, in pair order (a plain family's
+// joined keys compare as their pairs), each with its row's version after
+// the commit; c.order is undefined (a partition's value is an object by row
+// key). The readers of one partition share one c in a commit (the slot's
+// memo, kept only while the partition has more than one reader).
+
+                    
+                
+               
+                  
+               
+ 
+
+export function partCommitOf   (n             , part        , cut                , origin             , slot          )            {
+  const shared = slot.first !== slot.last
+  if (shared && slot.memoFor === cut) return slot.memo             
+  const dom = n.domain             
+  const rows = cut.rows
+  // the deltas as the node made them, keyed inside, in pair order; their
+  // row texts are made when c.diff is first read
+  let out                        
+  let vers                                 
+  if (rows.length === 1) {
+    out = rows
+    const v = n.versionAt(rows[0].key)
+    vers = v === undefined ? NO_VERSION : [v]
+  } else {
+    const pair = dom.pair            
+    const ts                                                         = new Array(rows.length)
+    for (let i = 0; i < rows.length; i++) {
+      const d = rows[i]
+      ts[i] = { t: pair.orderOf(d.key), d, v: n.versionAt(d.key) }
+    }
+    ts.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
+    const o                = new Array(ts.length)
+    const vs                         = new Array(ts.length)
+    for (let i = 0; i < ts.length; i++) {
+      o[i] = ts[i].d
+      vs[i] = ts[i].v
+    }
+    out = o
+    vers = vs
+  }
+  const c = partCommit(false, origin, out, vers, n, dom, part)
+  if (shared) {
+    slot.memoFor = cut
+    slot.memo = c
+  }
+  return c
+}
+
+// The first call's object of a partition's link: one add a row of the
+// partition, in the order given ([key inside, row], the node's order or
+// pair order), each with its partition and its version (none on a node
+// disposed or cut off: its last state, as a view cut off gives it).
+export function partFirstOf   (n             , part        , rows                                         )            {
+  const dom = n.domain             
+  const out                = new Array(rows.length)
+  const vers                         = new Array(rows.length)
+  const gone = n.disposed || n.held
+  for (let i = 0; i < rows.length; i++) {
+    const k = rows[i][0]
+    out[i] = { op: 'add', key: k, row: rows[i][1] }
+    vers[i] = gone ? undefined : n.versionAt(k)
+  }
+  return partCommit(true, null, out, vers, n, dom, part)
+}
+
+// A plain family's row texts are made from its keys alone, so c.diff makes
+// them when it is first read; a numbered node's come from the key cache,
+// which a later take changes, so they are made now.
+function partCommit   (
+  first         ,
+  origin                    ,
+  rows                        ,
+  vers                                 ,
+  n             ,
+  dom           ,
+  part        ,
+)            {
+  if (!n.numbered) return new Commit   (first, origin, rows, undefined, vers, null, null, true, dom, part)
+  const out                = new Array(rows.length)
+  for (let i = 0; i < rows.length; i++) out[i] = pairDelta(rows[i], dom.textOf(rows[i].key), part)
+  return new Commit   (first, origin, out, undefined, vers, null, null, true)
 }

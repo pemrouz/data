@@ -104,11 +104,16 @@ export function lensAt(x         )                {
 // data 5, D3: the keys of a family of rows in two levels, partition then
 // row. A key's partition text; the text a key is ordered by (pair order:
 // on a plain family the joined key itself); and the key of a pair, or -1
-// when there is no such key.
+// when there is no such key. A partition's id is what the family files a
+// partition by (a partition node, a partition's reader in the path index):
+// on a plain family its escaped text, found in a joined key with no
+// unescape (kernel/pairkey.ts); partIdOf gives a key's, partId a text's.
                            
                              
                               
                                                
+                               
+                              
  
 
 // The backed source n is, or null: only a backed source is its own domain.
@@ -2327,12 +2332,13 @@ export class SourceNode    extends DataNode    {
 // ── a partition's node (data 5, D3) ─────────────────────────────────────────
 //
 // The node whose rows are one partition's of a source of rows in two levels
-// (kernel/grouped.ts): what an operator or a collection link at a partition
-// lens is made over. Made on first use, one for each partition of a source,
-// outside every scope (GroupedSource.partNode); kept in the source's
-// partNodes, never among its children: the runtime hands it only its
-// partition's deltas, one lookup a delta (Runtime.toParts), so a commit
-// settles only the touched partitions' nodes. It is a view at height 1 whose
+// (kernel/grouped.ts): what an operator or a mirror at a partition lens is
+// made over (a link at a partition is a reader in its source's path
+// index, kernel/paths.ts, and makes none). Made on first use, one for each
+// partition of a source, outside every scope (GroupedSource.partNode); kept
+// in the source's partNodes, never among its children: the runtime hands
+// it only its partition's deltas, one lookup a delta (Runtime.toParts), so
+// a commit settles only the touched partitions' nodes. It is a view at height 1 whose
 // rows are its source's (readsThrough), read through the partition index:
 // a disposed one keeps a copy as a filter does (clause 2b). Every walk that
 // follows children meets it as a child of its source (cutBelow, the
@@ -2345,9 +2351,6 @@ export class PartNode    extends DataNode    {
                                 // the partition's text
                               // its escaped text, the index's key
                          // dropped idle: nothing reads it, so no copy
-  // the calls made on it inside an open batch whose links attach at the
-  // commit: while one waits, it is not dropped (api/lens.ts onPart)
-                         
   // for the tests: partition nodes settled (a commit settles only those of
   // the partitions it touched)
   static settled = 0
@@ -2359,7 +2362,6 @@ export class PartNode    extends DataNode    {
     this.part = part
     this.ep = ep
     this.quiet = false
-    this.waiting = 0
     // its one parent, kept out of the parent's children
     ;(this                                         ).parents = [src]
     ;(this                      ).height = 1
@@ -2455,9 +2457,9 @@ export class PartNode    extends DataNode    {
   }
 
   // its last child or effect went: nothing reads it now, so it goes, with no
-  // copy, and the next operator or link at its partition makes another
+  // copy, and the next operator or mirror at its partition makes another
   childLeft()       {
-    if (this.disposed || this.waiting > 0 || this.children.length > 0 || this.effects.length > 0 || this.paths !== null) return
+    if (this.disposed || this.children.length > 0 || this.effects.length > 0 || this.paths !== null) return
     this.quiet = true
     this.dispose()
   }

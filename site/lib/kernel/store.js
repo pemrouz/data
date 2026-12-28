@@ -78,6 +78,12 @@ export class Store    {
   // partition's last row. null on every other store: one field check on an
   // add or a remove, none on an update.
                                                 
+  // data 5, D3: a word a slot that the node's path index keeps for the
+  // slot's row (kernel/paths.ts: the partition readers of the row's
+  // partition, found once), moved with the row and cleared with it; null
+  // until the index asks (tagsOn), and again after the slots are made anew
+  // other than by compact().
+                                
 
   constructor() {
     this.slots = []
@@ -92,6 +98,15 @@ export class Store    {
     this.room = 4
     this.gone = 0
     this.parts = null
+    this.tags = null
+  }
+
+  // The tag column, made on first ask with a word for every slot.
+  tagsOn()            {
+    if (this.tags !== null) return this.tags
+    const t            = []
+    for (let i = 0; i < this.slots.length; i++) t.push(undefined)
+    return (this.tags = t)
   }
 
   // ── THE PARTITION INDEX (D3) ───────────────────────────────────────────────
@@ -239,6 +254,7 @@ export class Store    {
     this.roomOf(okeys.length)
     this.obj = null
     this.okeys = null
+    this.tags = null // the slots made anew
   }
 
   get size()         {
@@ -312,6 +328,7 @@ export class Store    {
         this.slots.push(row)
         this.nextKey = (key          ) + 1
         if (this.vers !== null) this.verAppend(key          )
+        if (this.tags !== null) this.tags.push(undefined)
         return undefined
       }
       this.materializeKeys() // non-append new key — leave the ident lane
@@ -337,6 +354,7 @@ export class Store    {
     this.keySlot.set(key, slot)
     if (typeof key === 'number' && key >= this.nextKey) this.nextKey = key + 1
     if (this.vers !== null) this.verAppend(slot)
+    if (this.tags !== null) this.tags.push(undefined)
     if (this.parts !== null) this.partIn(key          )
     return undefined
   }
@@ -348,6 +366,7 @@ export class Store    {
     if (s === undefined) return undefined
     const prev = this.slots[s]
     this.slots[s] = undefined // tombstone — survivors never shift
+    if (this.tags !== null) this.tags[s] = undefined
     this.keySlot.delete(key)
     if (this.parts !== null) this.partOut(key          )
     this.roomLeft()
@@ -360,17 +379,20 @@ export class Store    {
     const slots                    = []
     const slotKey           = []
     const v = this.vers // moves with its row: a survivor's new slot is never above its old one
+    const tg = this.tags // so does its tag
     for (let i = 0; i < this.slots.length; i++) {
       const k = this.slotKey[i]
       if (this.keySlot.get(k) === i) {
         this.keySlot.set(k, slots.length)
         if (v !== null) v[slots.length] = v[i]
+        if (tg !== null) tg[slots.length] = tg[i]
         slots.push(this.slots[i])
         slotKey.push(k)
       }
     }
     this.slots = slots
     this.slotKey = slotKey
+    if (tg !== null) tg.length = slots.length
     this.holes = 0
   }
 

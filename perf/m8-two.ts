@@ -51,7 +51,8 @@
 //      linksReading); and by count, a write tells its partition's links
 //      once and no other partition's
 //   7. the partition nodes a commit settles: by count, exactly those of the
-//      partitions it touched
+//      partitions it touched (read on a filter at every partition, with no
+//      link: a link makes no partition node)
 // Recorded, not judged: the build of each store
 // (a source of two levels made of 10^6 rows among them), the bytes a row of
 // each store over the rows alone, and two's bytes a row over rowtext's;
@@ -482,10 +483,10 @@ async function gate(): Promise<boolean> {
         `with a link a partition ${f0(med(l.nsK))} (${f0(Math.min(...l.nsK))} to ${f0(Math.max(...l.nsK))}; ${l.WK} writes a sample); every run's ratio ${l.ratio.map(r3).join(', ')}`,
     )
     judge(`line 6, 10,000 partitions each with a link over none, ${l.ratio.length} runs (≤ ${LINKS_BAR})`, span(l.ratio, 3), med(l.ratio) <= LINKS_BAR)
-    judge(`line 6, by count: each link called once at its making and once a write into its partition, never for another's (${l.writes} writes)`, l.toldOk ? 'exact' : l.toldBad, l.toldOk)
+    judge(`line 6, by count: each link called once at its making and once a write or a batch into its partition, never for another's (${l.writes} writes, ${l.batches} batches a case)`, l.toldOk ? 'exact' : l.toldBad, l.toldOk)
     const settledOk = l.settledWrites === l.settledDue && l.batchSettledOk
     judge(
-      `line 7, by count: the partition nodes a commit settles are those of the partitions it touched (${l.writes} single writes, ${l.batches} batches a case)`,
+      `line 7, by count: the partition nodes a commit settles are those of the partitions it touched (a filter at every partition, no link: ${l.opWrites} single writes, ${l.batches} batches a case)`,
       settledOk ? `exact (${l.settledWrites} settled over the single writes)` : l.batchBad || `${l.settledWrites} settled over the single writes, ${l.settledDue} due`,
       settledOk,
     )

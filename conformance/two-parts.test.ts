@@ -178,6 +178,7 @@ interface LinkPair {
   partLevel: boolean // a collection link on the partition lens itself
   m2view?: any // a link at a partition: the view of M2's source its twin is on
   ordered: boolean // its c.order compared
+  bornGone?: boolean // made on a disposed source: no reader is filed
 }
 
 // a collection link's c, made comparable: each entry's partition checked
@@ -280,6 +281,7 @@ class World {
       if (rand.chance(0.5)) {
         lp.what = `a link at partition ${JSON.stringify(p)}`
         lp.partLevel = true
+        lp.bornGone = this.sourceGone // made on a disposed source: called once, never filed
         lp.fam = this.d.at(p).connect((_v: unknown, c: any) => lp.famCalls.push(cOf(c, p, true, false, probs)))
         // its twin: a link on a view of M2's source that passes every row,
         // as the partition's node is a view of its partition's rows. (So a
@@ -355,18 +357,19 @@ class World {
       checkView(v, at)
     }
     for (const l of this.links) assert.deepStrictEqual(l.famCalls, l.m2Calls, `${where}: ${l.what}: its calls`)
-    // a partition has a node exactly while a live view over its lens, or a
-    // live collection link on its lens, is on it (inside a batch, a node
-    // made for a link waits for the commit, where the link attaches, so
-    // one whose link ended first goes there)
+    // a partition has a node exactly while a live view over its lens is on
+    // it; a link at the partition makes none: it is a reader in the
+    // source's path index, filed while it lives (inside a batch a link made
+    // there is filed at the commit, where it attaches)
     const inBatch = this.rt.midBatch
     for (const p of PARTS) {
-      const want =
-        !this.sourceGone &&
-        (this.views.some((v) => v.p === p && v.base && World.live(v.m2)) || this.links.some((l) => l.p === p && l.partLevel && l.live))
+      const want = !this.sourceGone && this.views.some((v) => v.p === p && v.base && World.live(v.m2))
       const has = this.src.partNodes?.has(partEsc(p)) === true
-      if (inBatch && has && !want) continue
-      assert.equal(has, want, `${where}: partition ${JSON.stringify(p)} has a node (${has}) exactly while something reads it (${want})`)
+      assert.equal(has, want, `${where}: partition ${JSON.stringify(p)} has a node (${has}) exactly while a view reads it (${want})`)
+      if (inBatch) continue
+      const readers = this.links.filter((l) => l.p === p && l.partLevel && l.live && !l.bornGone).length
+      const filed = this.src.paths?.partReaders(p) ?? 0
+      assert.equal(filed, this.sourceGone ? 0 : readers, `${where}: partition ${JSON.stringify(p)}'s readers in the source's index`)
     }
   }
 }
@@ -495,7 +498,7 @@ test('two levels, T3: views and links at a partition against M2, seeded — writ
 
 // ── by hand ──────────────────────────────────────────────────────────────────
 
-test('two levels, T3: a commit settles only the partition nodes it touched, and one link a partition over none costs one node each', () => {
+test('two levels, T3: a commit settles only the partition nodes it touched; a link a partition over none makes no node, one reader each', () => {
   const rt = new Runtime()
   const v: Record<string, Record<string, unknown>> = {}
   for (let i = 0; i < 10_000; i++) v['p' + i] = { r: { n: i } }
@@ -504,24 +507,33 @@ test('two levels, T3: a commit settles only the partition nodes it touched, and 
   const calls = new Array<number>(10_000).fill(0)
   const links = []
   for (let i = 0; i < 10_000; i++) links.push(d.at('p' + i).connect(() => calls[i]++))
-  assert.equal(src.partNodes!.size, 10_000)
+  assert.equal(src.partNodes?.size ?? 0, 0, 'a link makes no partition node')
+  assert.equal(src.paths!.partSlots, 10_000, 'one partition reader each')
   assert.equal(calls.reduce((a, b) => a + b, 0), 10_000, 'each link called once, at once')
-  const s0 = PartNode.settled
   d.at('p7', 'r', 'n').set(-1)
-  assert.equal(PartNode.settled - s0, 1, 'one write settles one partition node')
   assert.equal(calls[7], 2)
   assert.equal(calls.reduce((a, b) => a + b, 0), 10_001)
+  // the operators make nodes, and a commit settles those it touched only
+  const sums = []
+  for (let i = 0; i < 100; i++) sums.push(d.at('p' + i).sum('n'))
+  assert.equal(src.partNodes!.size, 100)
+  const s0 = PartNode.settled
+  d.at('p8', 'r', 'n').set(-1)
+  assert.equal(PartNode.settled - s0, 1, 'one write settles one partition node')
   const s1 = PartNode.settled
   rt.batch(() => {
     d.at('p1', 'r', 'n').set(-1)
     d.at('p2', 'r', 'n').set(-1)
     d.at('p2', 'x').set(1)
-    d.at('q', 'x').set(1) // a partition with no node
+    d.at('p500', 'r', 'n').set(-1) // a partition with a link and no node
+    d.at('q', 'x').set(1) // a partition with neither
   })
   assert.equal(PartNode.settled - s1, 2, 'a batch settles the nodes of the partitions it touched')
-  assert.deepEqual([calls[1], calls[2], calls[3]], [2, 2, 1])
+  assert.deepEqual([calls[1], calls[2], calls[3], calls[500]], [2, 2, 1, 2])
   for (const l of links) l.disconnect()
-  assert.equal(src.partNodes?.size ?? 0, 0, 'every node went with its last link')
+  assert.ok(src.paths === null, 'the index went with its last reader') // (a boolean: the index is too big to print)
+  for (const x of sums) x.dispose()
+  assert.equal(src.partNodes?.size ?? 0, 0, 'every node went with its last view')
 })
 
 test("two levels, T3: a partition node is handed its partition's deltas only, one batch a touched partition", () => {
@@ -621,7 +633,7 @@ test('two levels, T3: an operator at a partition is deduped on its node, and a n
   assert.equal(pn.height, 1)
 })
 
-test('two levels, T3: inside a batch a partition node waits for the links that attach at the commit', () => {
+test('two levels, T3: inside a batch a link at a partition attaches at the commit, as a reader, with no node', () => {
   const rt = new Runtime()
   const d = grouped({ p: { r: { n: 1 } } }, { runtime: rt })
   const src = d[node] as GroupedSource<any>
@@ -629,16 +641,18 @@ test('two levels, T3: inside a batch a partition node waits for the links that a
   rt.batch(() => {
     const f = d.at('p').filter(() => true)
     d.at('p').connect((_v: unknown, c: any) => calls.push(c.diff.length))
-    f.dispose() // the node's last child goes before the link attaches
+    f.dispose() // the node's last view goes before the link attaches
     d.at('p', 's').set({ n: 2 })
   })
-  assert.equal(src.partNodes?.size ?? 0, 1, 'the link holds the node')
+  assert.equal(src.partNodes?.size ?? 0, 0, 'the link holds no node')
+  assert.equal(src.paths!.partReaders('p'), 1)
   d.at('p', 't').set({ n: 3 })
   assert.deepEqual(calls, [2, 1])
-  // a link made and ended inside the batch leaves no node at its commit
+  // a link made and ended inside the batch leaves no reader at its commit
   rt.batch(() => {
     const l = d.at('q').connect(() => {})
     l.disconnect()
   })
-  assert.equal(src.partNodes?.size ?? 0, 1)
+  assert.equal(src.paths!.partReaders('q'), 0)
+  assert.equal(src.paths!.partSlots, 1)
 })

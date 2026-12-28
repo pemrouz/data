@@ -22,7 +22,7 @@
 
                                                   
 import { PartNode, SourceNode,                               } from './node.js'
-import { joinPair, partEsc, partOfKey, rowOfKey } from './pairkey.js'
+import { joinPair, partEsc, partEscOf, partOfKey, rowOfKey } from './pairkey.js'
                                            
 import { runInScope } from './scope.js'
 import { Store } from './store.js'
@@ -69,6 +69,12 @@ export class PairDomain                                {
   }
   keyOf(part        , row        )         {
     return joinPair(part, row)
+  }
+  partIdOf(key        )         {
+    return partEscOf(key          )
+  }
+  partId(part        )         {
+    return partEsc(part)
   }
 }
 

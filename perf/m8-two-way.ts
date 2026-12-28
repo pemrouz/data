@@ -92,11 +92,15 @@ export function twoWay(
 //
 // The counts (machine-independent): each link is called once at its
 // making and then once for each write into its partition, and never for a
-// write into another (line 6's count); every commit settles exactly the
-// partition nodes of the partitions it touched (line 7): one a write into
-// a partition with a link, none for one with none (no node), and in seeded
-// batches of 1 to 64 writes, the count of distinct partitions with a link
-// they wrote.
+// write into another, in the timed writes and in seeded batches of 1 to 64
+// writes (line 6's count). A link makes no partition node (it is a reader
+// in its node's path index), so line 7 is read on cases of its own, not
+// timed: the same two geometries, each on a source and a runtime of its
+// own, with an operator (d.at(p).filter(fn), fn keeping every row) at every
+// partition and no link; every commit settles exactly the partition nodes
+// of the partitions it touched: one a single write (two passes over every
+// row in turn), and in 2,000 seeded batches of 1 to 64 writes, the count of
+// distinct partitions they wrote.
 
 export interface LinksReading {
   ns0: number[] // ns a write, K = 0, each run
@@ -107,8 +111,9 @@ export interface LinksReading {
   writes: number // timed and warm writes at K = 10,000, every case
   toldOk: boolean // every link's calls exact
   toldBad: string // the first link off, when one is
-  settledWrites: number // partition nodes settled over the single writes
-  settledDue: number // the single writes into a partition with a link
+  settledWrites: number // line 7: partition nodes settled over the single writes
+  settledDue: number // the single writes (each into a partition with a node)
+  opWrites: number // line 7's single writes, every case
   batches: number
   batchSettledOk: boolean
   batchBad: string
@@ -184,7 +189,6 @@ export async function linksReading(): Promise<LinksReading> {
     return full + Math.floor(rest / c.P) + (p < rest % c.P ? 1 : 0)
   }
   const cases = [make(0, 10_000), make(10_000, 10_000), make(0, N), make(10_000, N)]
-  const s0 = PartNode.settled
   for (const c of cases) timed(c, 100)
   for (const c of cases) {
     gc()
@@ -204,8 +208,6 @@ export async function linksReading(): Promise<LinksReading> {
     ratio.push(cases[1].ns[r] / cases[0].ns[r])
     ratioB.push(cases[3].ns[r] / cases[2].ns[r])
   }
-  const settledWrites = PartNode.settled - s0
-  let settledDue = 0
   let toldOk = true
   let toldBad = ''
   let writesAll = 0
@@ -213,25 +215,22 @@ export async function linksReading(): Promise<LinksReading> {
     writesAll += c.written
     for (let p = 0; p < c.P; p++) {
       const linked = c.K > 0 && p % c.every === 0
-      const n = into(c, p)
-      if (linked) settledDue += n
-      const want = linked ? 1 + n : 0
+      const want = linked ? 1 + into(c, p) : 0
       if (c.told[p] !== want) {
         toldOk = false
         toldBad ||= `${c.P} partitions, K = ${c.K}, p${p}: ${c.told[p]} calls, ${want} due`
       }
     }
   }
-  // line 7 in batches: seeded, 1 to 64 writes each
+  // seeded batches, 1 to 64 writes each: a link is called once a batch
+  // that writes its partition
   let seed = 7
   const rand = (n: number): number => {
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
     return seed % n
   }
-  const before = cases.map((c) => c.told.slice())
-  let batchSettledOk = true
-  let batchBad = ''
   const BATCHES = 2_000
+  const before = cases.map((c) => c.told.slice())
   for (let b = 0; b < BATCHES; b++) {
     for (let ci = 0; ci < cases.length; ci++) {
       const c = cases[ci]
@@ -244,25 +243,64 @@ export async function linksReading(): Promise<LinksReading> {
         const p = i % c.P
         if (c.K > 0 && p % c.every === 0) linked.add(p)
       }
-      const s = PartNode.settled
       c.rt.batch(() => {
         for (const i of rows) c.leaves[i].set(++c.v)
       })
-      const got = PartNode.settled - s
-      if (got !== linked.size) {
-        batchSettledOk = false
-        batchBad ||= `${c.P} partitions, K = ${c.K}, batch ${b}: ${got} partition nodes settled, ${linked.size} touched with a node`
-      }
       for (const p of linked) before[ci][p]++
     }
   }
   for (let ci = 0; ci < cases.length; ci++) {
     const c = cases[ci]
     for (let p = 0; p < c.P; p++)
-      if (c.told[p] !== before[ci][p]) {
-        batchSettledOk = false
-        batchBad ||= `in batches, ${c.P} partitions, K = ${c.K}, p${p}: ${c.told[p]} calls, ${before[ci][p]} due`
+      if (toldOk && c.told[p] !== before[ci][p]) {
+        toldOk = false
+        toldBad = `in batches, ${c.P} partitions, K = ${c.K}, p${p}: ${c.told[p]} calls, ${before[ci][p]} due`
       }
+  }
+  // line 7, on cases of its own: a filter at every partition, no link
+  gc()
+  let settledWrites = 0
+  let settledDue = 0
+  let opWrites = 0
+  let batchSettledOk = true
+  let batchBad = ''
+  for (const P of [10_000, N]) {
+    const v: Record<string, Record<string, unknown>> = {}
+    for (let i = 0; i < N; i++) (v['p' + (i % P)] ??= {})[rOf(i)] = row(i)
+    const rt = new RT()
+    const d = lensOf(new GroupedSource<any>(rt, v))
+    const keep = () => true
+    const views: any[] = []
+    for (let p = 0; p < P; p++) views.push(d.at('p' + p).filter(keep))
+    const leaves: any[] = new Array(N)
+    for (let i = 0; i < N; i++) leaves[i] = d.at('p' + (i % P), rOf(i), 'n')
+    let x = 1e9
+    const s0 = PartNode.settled
+    for (let w = 0; w < 2 * N; w++) leaves[w % N].set(++x)
+    settledWrites += PartNode.settled - s0
+    settledDue += 2 * N
+    opWrites += 2 * N
+    seed = 7
+    for (let b = 0; b < BATCHES; b++) {
+      const n = 1 + rand(64)
+      const touched = new Set<number>()
+      const rows: number[] = []
+      for (let k = 0; k < n; k++) {
+        const i = rand(N)
+        rows.push(i)
+        touched.add(i % P)
+      }
+      const s = PartNode.settled
+      rt.batch(() => {
+        for (const i of rows) leaves[i].set(++x)
+      })
+      const got = PartNode.settled - s
+      if (got !== touched.size && batchSettledOk) {
+        batchSettledOk = false
+        batchBad = `${P} partitions, a filter at each, batch ${b}: ${got} partition nodes settled, ${touched.size} touched`
+      }
+    }
+    for (const view of views) view.dispose()
   }
   return {
     ns0: cases[0].ns,
@@ -275,6 +313,7 @@ export async function linksReading(): Promise<LinksReading> {
     toldBad,
     settledWrites,
     settledDue,
+    opWrites,
     batches: BATCHES,
     batchSettledOk,
     batchBad,

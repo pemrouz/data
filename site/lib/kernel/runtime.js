@@ -952,7 +952,9 @@ export class Runtime {
         if (r.dead) continue
         if (this.broke !== null && this.broke.has(n)) break
         try {
-          r.entry.apply(d, batch.origin)
+          // a key's reader is given its delta; a partition's (data 5, D3)
+          // its partition's batch
+          ;(r                                              ).tell(d, batch.origin)
         } catch (e) {
           this.named(errors, e)
         }

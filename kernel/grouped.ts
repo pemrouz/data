@@ -22,7 +22,7 @@
 
 import type { RowKey } from '../contract/delta.ts'
 import { PartNode, SourceNode, type PairKeys, type RowDomain } from './node.ts'
-import { joinPair, partEsc, partOfKey, rowOfKey } from './pairkey.ts'
+import { joinPair, partEsc, partEscOf, partOfKey, rowOfKey } from './pairkey.ts'
 import type { Runtime } from './runtime.ts'
 import { runInScope } from './scope.ts'
 import { Store } from './store.ts'
@@ -69,6 +69,12 @@ export class PairDomain implements RowDomain, PairKeys {
   }
   keyOf(part: string, row: string): RowKey {
     return joinPair(part, row)
+  }
+  partIdOf(key: RowKey): string {
+    return partEscOf(key as string)
+  }
+  partId(part: string): string {
+    return partEsc(part)
   }
 }
 

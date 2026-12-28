@@ -49,9 +49,23 @@
 // effect of the commit runs (the runtime's early pass, where translateEarly
 // runs), so a fault in its bytes breaks the source before any sink of its
 // family is told. A row no reader is told of is not made.
+//
+// data 5, D3: a node of a family of rows in two levels (kernel/grouped.ts)
+// over every row also files readers of one partition (connectPart: a link
+// at a partition lens, `d.at(p)` or a view's `v.at(p)`, that has no
+// operator on it), by the partition's id (PairKeys.partId: a plain family's
+// escaped text, found in a joined key with no unescape). A commit finds
+// each delta's partition once (on a plain family's source by the row's tag,
+// below; else by its id) and tells each such reader one batch, its
+// partition's deltas of the node's batch in their order (the node's own
+// batch when they are all of it), when it tells the readers of keys, by the
+// same rules (when, who; one stamp order with them and the node's effects).
+// No partition node is made for them (the runtime's partition nodes are for
+// operators and mirrors).
 
 import type { CommitBatch, OriginToken, RowDelta, RowKey } from '../contract/delta.ts'
-import type { DataNode, RowDomain, SubscriptionHandle } from './node.ts'
+import type { DataNode, PairKeys, RowDomain, SubscriptionHandle } from './node.ts'
+import type { Store } from './store.ts'
 import { backedOf, nextStamp } from './node.ts'
 import { currentScope } from './scope.ts'
 
@@ -88,7 +102,77 @@ export class KeyReader<T> implements SubscriptionHandle {
   dispose(): void {
     this.index.leave(this)
   }
+
+  // its turn in a commit: its key's delta
+  tell(d: RowDelta<T>, origin: OriginToken): void {
+    this.entry.apply(d, origin)
+  }
 }
+
+// A reader of one partition, and its handle (data 5, D3): as a KeyReader,
+// filed in its partition's slot, and its own entry: the api's reader is a
+// subclass with tell(), so a commit reaches one object for it. It is told
+// its partition's deltas of a commit as one batch, with the commit's
+// origin (its slot's memo is where the api keeps one commit object for
+// every reader of the partition in that commit).
+export abstract class PartReader<T> implements SubscriptionHandle {
+  readonly origin: OriginToken | null
+  readonly at: number
+  readonly bornSeq: number
+  readonly slot: PartSlot<T>
+  readonly index: PathIndex<T>
+  dead = false
+  next: PartReader<T> | null = null
+  constructor(origin: OriginToken | null, at: number, bornSeq: number, slot: PartSlot<T>, index: PathIndex<T>) {
+    this.origin = origin
+    this.at = at
+    this.bornSeq = bornSeq
+    this.slot = slot
+    this.index = index
+  }
+
+  dispose(): void {
+    this.index.leavePart(this)
+  }
+
+  abstract tell(b: CommitBatch<T>, origin: OriginToken): void
+}
+
+// How the api makes its partition reader, given its place
+export type MakePart<T> = (at: number, bornSeq: number, slot: PartSlot<T>, index: PathIndex<T>) => PartReader<T>
+
+// The readers of one partition, in the order they attached, and the commit
+// in flight: its deltas of the partition, and the batch made of them.
+export class PartSlot<T> {
+  readonly id: string // the partition's id (PairKeys.partId)
+  readonly part: string // its text
+  readonly index: PathIndex<T> // the index it is filed in
+  gone = false // out of its index (its last reader left, or the index went)
+  first: PartReader<T> | null = null
+  last: PartReader<T> | null = null
+  rows: RowDelta<T>[] | null = null
+  // for the api: one commit object a commit, for every reader of the slot
+  memoFor: unknown = null
+  memo: unknown = null
+  constructor(id: string, part: string, index: PathIndex<T>) {
+    this.id = id
+    this.part = part
+    this.index = index
+  }
+}
+
+// A plain family's rows are each tagged (Store.tags, by slot) with the slot
+// of their partition's readers, found once by the partition's id, so a
+// commit finds a row's partition readers from its store slot (which the
+// write just found: no cold Map of partitions, no id cut from the key).
+// A tag is a PartSlot, good while it is not gone and is this index's, or a
+// number: no slot, as of that epoch. A new PartSlot takes a new epoch from
+// one counter for every index, so no tag of none outlives a slot made.
+let epochs = 0
+
+// Whom the runtime tells in a node's effect phase: a key's reader (its
+// delta) or a partition's (its batch).
+type Told<T> = KeyReader<T> | PartReader<T>
 
 // The readers of one key, in the order they attached: a list through each
 // reader's next, so a key with one reader is one object to reach.
@@ -113,7 +197,14 @@ export class PathIndex<T> {
   // with no row, by text
   private readonly byText: Map<string, Slot<T>> | null
   private readonly waiting: Map<string, Slot<T>> | null
-  private size = 0 // readers
+  private size = 0 // readers, of keys and of partitions
+  // data 5, D3: a family's partition readers, by the partition's id, and
+  // the id of a key's partition (null on a node whose keys are not pairs)
+  private byPart: Map<string, PartSlot<T>> | null = null
+  private readonly pair: PairKeys | null
+  // a plain family's store (its rows tagged, above), else null
+  private readonly store: Store<T> | null
+  private epoch = 0
   // A filter in front of byKey (speed only; never decides who is told): a
   // bit for each key filed, by a cheap hash of the key (keyBit). Most row
   // deltas name a key no reader holds, and a miss in a big Map costs cache
@@ -137,8 +228,10 @@ export class PathIndex<T> {
   // they are told (done). An index dropped while its readers are told (its
   // node disposed by one of them) gives up these lists for new ones, and
   // the runtime tells on from the ones it holds (each reader checked dead).
-  told: KeyReader<T>[] = []
-  deltas: RowDelta<T>[] = []
+  // The first count entries are the commit's; the rest hold NOBODY.
+  told: Told<T>[] = []
+  deltas: (RowDelta<T> | CommitBatch<T>)[] = []
+  count = 0
   private for: CommitBatch<T> | null = null
 
   constructor(node: DataNode<T>) {
@@ -148,14 +241,28 @@ export class PathIndex<T> {
     this.dom = node.numbered ? node.domain : null
     this.byText = this.dom === null ? null : new Map()
     this.waiting = this.dom === null ? null : new Map()
+    this.pair = node.domain?.pair ?? null
+    const st = (node as unknown as { store?: Store<T> }).store
+    this.store = this.pair !== null && st !== undefined && st.parts instanceof Map ? st : null
   }
 
-  // Its readers, and the keys they hold (slots filed), for the tests.
+  // Its readers, and the keys they hold (slots filed), for the tests; and
+  // the partitions its partition readers hold.
   get readers(): number {
     return this.size
   }
   get slots(): number {
     return (this.byText ?? this.byKey).size
+  }
+  get partSlots(): number {
+    return this.byPart?.size ?? 0
+  }
+  // the live readers of partition part (for the tests)
+  partReaders(part: string): number {
+    const s = this.byPart?.get((this.pair as PairKeys).partId(part))
+    let n = 0
+    if (s !== undefined) for (let r = s.first; r !== null; r = r.next) if (!r.dead) n++
+    return n
   }
 
   // ── readers coming and going ───────────────────────────────────────────────
@@ -219,10 +326,59 @@ export class PathIndex<T> {
     backedOf(this.node)?.effectsMoved() // data 5: a backed source's listener left
   }
 
+  // A reader of partition part (data 5, D3), filed at the end of its
+  // partition's list.
+  filePart(part: string, make: MakePart<T>, at: number, bornSeq: number): PartReader<T> {
+    const id = (this.pair as PairKeys).partId(part)
+    const by = (this.byPart ??= new Map())
+    let s = by.get(id)
+    if (s === undefined) {
+      by.set(id, (s = new PartSlot<T>(id, part, this)))
+      this.epoch = ++epochs
+    }
+    const r = make(at, bornSeq, s, this)
+    if (s.last === null) s.first = r
+    else s.last.next = r
+    s.last = r
+    this.size++
+    return r
+  }
+
+  // A partition reader's dispose, as leave() for a key's.
+  leavePart(r: PartReader<T>): void {
+    if (r.dead) return
+    r.dead = true
+    if (this.node.paths !== this) return // dropped with its node
+    const s = r.slot
+    let prev: PartReader<T> | null = null
+    let x = s.first
+    while (x !== null && x !== r) {
+      prev = x
+      x = x.next
+    }
+    if (x !== null) {
+      if (prev === null) s.first = r.next
+      else prev.next = r.next
+      if (s.last === r) s.last = prev
+    }
+    if (s.first === null) {
+      const by = this.byPart as Map<string, PartSlot<T>>
+      if (by.get(s.id) === s) by.delete(s.id)
+      s.gone = true
+      if (by.size === 0) this.byPart = null
+    }
+    if (--this.size > 0) return
+    this.node.paths = null
+    this.drop()
+    backedOf(this.node)?.effectsMoved() // data 5: a backed source's listener left
+  }
+
   // The node's dispose: every reader is told nothing more.
   dropAll(): void {
     const all = this.byText !== null ? this.byText : this.byKey
     for (const s of all.values()) for (let r = s.first; r !== null; r = r.next) r.dead = true
+    if (this.byPart !== null)
+      for (const s of this.byPart.values()) for (let r = s.first; r !== null; r = r.next) r.dead = true
     this.size = 0
     this.drop()
   }
@@ -233,8 +389,11 @@ export class PathIndex<T> {
     this.stale = 0
     this.byText?.clear()
     this.waiting?.clear()
+    if (this.byPart !== null) for (const s of this.byPart.values()) s.gone = true
+    this.byPart = null
     this.told = []
     this.deltas = []
+    this.count = 0
     this.for = null
   }
 
@@ -296,6 +455,7 @@ export class PathIndex<T> {
   // key filed). The runtime asks it for a plain node's one-row batch with no
   // effect, the most common commit, before it calls withPaths at all.
   mayHold(key: RowKey): boolean {
+    if (this.byPart !== null) return true // a partition's reader may hold it
     const b = keyBit(key) & this.mask
     return (this.bits[b >>> 5] & (1 << (b & 31))) !== 0
   }
@@ -306,13 +466,8 @@ export class PathIndex<T> {
   // then read again at its turn (for: a plain node's is made at its turn
   // only, so it keeps no note of the batch).
   collect(b: CommitBatch<T>, seq: number): number {
-    if (this.for === b) return this.told.length
-    const told = this.told
-    const deltas = this.deltas
-    if (told.length > 0) {
-      told.length = 0
-      deltas.length = 0
-    }
+    if (this.for === b) return this.count
+    if (this.count > 0) this.done()
     const rows = b.rows
     const origin = b.origin
     let hits = 0
@@ -331,9 +486,10 @@ export class PathIndex<T> {
       }
       this.lookups += looks
     } else hits = this.numbered(rows, seq, origin)
+    if (this.byPart !== null) hits += this.parts(b, seq, origin)
     if (hits > 1) this.inStampOrder()
     if (this.byText !== null) this.for = b
-    return told.length
+    return this.count
   }
 
   // A numbered node's rows against its slots (above): a hit checked against
@@ -374,6 +530,81 @@ export class PathIndex<T> {
     return hits
   }
 
+  // A family's partition readers (data 5, D3): each delta's partition
+  // looked up once; each slot touched told one batch of its partition's
+  // deltas, in their order (the node's own batch when they are all of it).
+  // The number of readers told.
+  private parts(b: CommitBatch<T>, seq: number, origin: OriginToken): number {
+    const by = this.byPart as Map<string, PartSlot<T>>
+    const pair = this.pair as PairKeys
+    const rows = b.rows
+    let hits = 0
+    if (rows.length === 1) {
+      const s = this.partOf(rows[0], by, pair)
+      return s === undefined ? 0 : this.pickPart(s, b, seq, origin)
+    }
+    let touched: PartSlot<T>[] | null = null
+    for (let i = 0; i < rows.length; i++) {
+      const s = this.partOf(rows[i], by, pair)
+      if (s === undefined) continue
+      if (s.rows === null) {
+        s.rows = [rows[i]]
+        ;(touched ??= []).push(s)
+      } else s.rows.push(rows[i])
+    }
+    if (touched === null) return 0
+    for (let i = 0; i < touched.length; i++) {
+      const s = touched[i]
+      const rs = s.rows as RowDelta<T>[]
+      s.rows = null
+      hits += this.pickPart(s, rs.length === rows.length ? b : { seq: b.seq, origin: b.origin, rows: rs, order: undefined, scalar: undefined }, seq, origin)
+    }
+    return hits
+  }
+
+  // The slot of delta d's partition, if it has readers: by the row's tag
+  // when the row is in a plain family's store (a remove's is not), else
+  // by the partition's id (a lookup counted).
+  private partOf(d: RowDelta<T>, by: Map<string, PartSlot<T>>, pair: PairKeys): PartSlot<T> | undefined {
+    const st = this.store
+    if (st !== null && d.op !== 'remove') {
+      const at = st.slotOf(d.key)
+      if (at !== undefined) {
+        const tags = st.tags ?? st.tagsOn()
+        const t = tags[at]
+        if (typeof t === 'number') {
+          if (t === this.epoch) return undefined
+        } else if (t !== undefined) {
+          const s = t as PartSlot<T>
+          if (!s.gone && s.index === this) return s
+        }
+        this.lookups++
+        const s = by.get(pair.partIdOf(d.key))
+        tags[at] = s ?? this.epoch
+        return s
+      }
+    }
+    this.lookups++
+    return by.get(pair.partIdOf(d.key))
+  }
+
+  // (1 when a reader of s is told, as pick() counts a key's slot)
+  private pickPart(s: PartSlot<T>, cut: CommitBatch<T>, seq: number, origin: OriginToken): number {
+    let hits = 0
+    let seen = 0
+    for (let r = s.first; r !== null; r = r.next) {
+      seen++
+      if (r.dead || r.bornSeq === seq) continue
+      const o = r.origin
+      if (o !== null && o === origin) continue // echo suppression (clause 6)
+      this.told[this.count] = r
+      this.deltas[this.count++] = cut
+      hits = 1
+    }
+    this.visited += seen
+    return hits
+  }
+
   // The readers of slot s that delta d tells, onto told; true if any. A
   // numbered node's readers share one delta made with the text key, made
   // only if one is told.
@@ -386,8 +617,8 @@ export class PathIndex<T> {
       const o = r.origin
       if (o !== null && o === origin) continue // echo suppression (clause 6)
       if (given === null) given = text ? textDelta(d, s.text) : d
-      this.told.push(r)
-      this.deltas.push(given)
+      this.told[this.count] = r
+      this.deltas[this.count++] = given
     }
     this.visited += seen
     return given !== null
@@ -400,7 +631,7 @@ export class PathIndex<T> {
   private inStampOrder(): void {
     const told = this.told
     const deltas = this.deltas
-    const n = told.length
+    const n = this.count
     if (n <= 32) {
       for (let i = 1; i < n; i++) {
         const r = told[i]
@@ -421,23 +652,33 @@ export class PathIndex<T> {
     const ix = new Array<number>(n)
     for (let i = 0; i < n; i++) ix[i] = i
     ix.sort((a, b) => told[a].at - told[b].at || a - b)
-    const t = told.slice()
-    const d = deltas.slice()
+    const t = told.slice(0, n)
+    const d = deltas.slice(0, n)
     for (let i = 0; i < n; i++) {
       told[i] = t[ix[i]]
       deltas[i] = d[ix[i]]
     }
   }
 
-  // The commit's readers are told: let go of them and their deltas.
+  // The commit's readers are told: let go of them and their deltas (the
+  // lists keep their length, so a commit makes no new ones).
   done(): void {
-    if (this.told.length > 0) {
-      this.told.length = 0
-      this.deltas.length = 0
+    const n = this.count
+    if (n > 0) {
+      const told = this.told
+      const deltas = this.deltas
+      for (let i = 0; i < n; i++) {
+        told[i] = NOBODY as Told<T>
+        deltas[i] = NOBODY as RowDelta<T>
+      }
+      this.count = 0
     }
     if (this.for !== null) this.for = null
   }
 }
+
+// what a told list holds past its commit's entries: no reader, no delta
+const NOBODY: unknown = Object.freeze({})
 
 // The filter's hash of a key: an int key's own bits, mixed; a text key's
 // length and up to seven of its characters (its last four, its first two,
@@ -481,6 +722,22 @@ function textDelta<T>(d: RowDelta<T>, key: string): RowDelta<T> {
 // call with a NaN key finds the row the Store holds at NaN: both Maps
 // compare keys by SameValueZero (get() never makes such a key: it gives
 // text, or a whole number for an array-born source).
+// A reader of every row of partition part of n, a node of a family of
+// rows in two levels over every row (data 5, D3): told, from the next
+// commit (or this one, made outside one), its partition's deltas of each
+// commit of n as one batch, by the rules above. The handle is owned by the
+// scope it is made in, as connectKey's is.
+export function connectPart<T>(n: DataNode<T>, part: string, make: MakePart<T>): SubscriptionHandle {
+  n.assertUsable()
+  let idx = n.paths
+  const made = idx === null
+  if (idx === null) idx = n.paths = new PathIndex<T>(n)
+  const r = idx.filePart(part, make, nextStamp(), n.runtime.connectSeq())
+  currentScope()?.add(r)
+  if (made && !r.dead) backedOf(n)?.effectsMoved()
+  return r
+}
+
 export function connectKey<T>(n: DataNode<T>, key: RowKey, entry: KeyEntry<T>): SubscriptionHandle {
   n.assertUsable()
   let idx = n.paths

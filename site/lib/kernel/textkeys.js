@@ -198,7 +198,7 @@ class Translator    {
 
 // A family's delta as its subscriptions get it: the row's text where its key
 // goes, its partition beside it.
-function pairDelta   (d             , key        , partition        )              {
+export function pairDelta   (d             , key        , partition        )              {
   return (d.op === 'add'
     ? { op: 'add', key, row: d.row, partition }
     : d.op === 'remove'

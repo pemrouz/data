@@ -67,12 +67,12 @@ import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep,
                                                                                              
 import { joinPair } from '../kernel/pairkey.js'
 import { currentScope, runInScope,                        } from '../kernel/scope.js'
-import { connectKey,               } from '../kernel/paths.js'
+import { connectKey, connectPart, PartReader,                                              } from '../kernel/paths.js'
 import { eachOut, edgeKeyOut, keyIn, keyOut, materializeOut, outward, readable } from '../kernel/textkeys.js'
                                                                                                          
 import { RESERVED,                     } from '../contract/index.js'
 import { materialize, PathRecords, V2RecordSink,                 } from '../compat/v2-records.js'
-import { commitSink, noBytes,                             } from '../seam/commit.js'
+import { commitSink, noBytes, partCommitOf, partFirstOf,                             } from '../seam/commit.js'
 import { raf as rafWriter, mirror as makeMirror, MirrorNode } from '../render/index.js'
 import { ingest as seamIngest } from '../seam/index.js'
 import { BackedSource } from '../seam/backed.js'
@@ -988,7 +988,7 @@ function unowned(fn                          )                     {
 // a new lens at the same address.
 function lensFor(on        , self         )          {
   if (typeof self === 'function' && (self       )[TARGET] === on) return self
-  return new Proxy(on, HANDLER)
+  return new Proxy(on, isPairs(rootOf(on).node) ? HANDLER2 : HANDLER)
 }
 
                     
@@ -1936,28 +1936,70 @@ function edgeLens2(on        , steps       , first         )          {
   return new Proxy(link(on, at                    ), HANDLER2)
 }
 
-// a partition's node, for its operator or collection link: made if need be,
-// dropped again if the call left nothing on it (a throw, a view ended as
-// it was made)
-// (inside an open batch a link attaches at the commit: the node waits for
-// it there, so a view on it disposed before then does not drop it)
+// a partition's node, for its operator or mirror: made if need be, dropped
+// again if the call left nothing on it (a throw, a view ended as it was
+// made). A link at a partition makes no node: it is a reader of the
+// partition in its node's path index (partLink).
 function onPart   (src                    , p        , fn                          )    {
   const pn = src.partNode(p)
-  if (!pn.runtime.midBatch) {
-    try {
-      return fn(pn)
-    } finally {
-      pn.childLeft()
-    }
-  }
-  pn.waiting++
   try {
     return fn(pn)
   } finally {
-    pn.runtime.attachWhenSettled(() => {
-      pn.waiting--
-      pn.childLeft()
-    })
+    pn.childLeft()
+  }
+}
+
+// ── a partition's links: readers in the node's path index ───────────────────
+//
+// A link at a partition of a node of the family over every row (the source,
+// or a view of all of its rows: v.at(p)) is a reader of the partition in
+// the node's path index (kernel/paths.ts connectPart), told its
+// partition's deltas of each of the node's commits, one lookup a delta,
+// when the node's readers and effects are told (clause 4, in attach
+// order). Its first call holds the partition's rows now. On a node that
+// is disposed or cut off it is called once, from the rows the node holds,
+// and never again: no reader is filed.
+
+// The partition's rows now, [key inside, row], in the node's order or pair
+// order.
+function partNow(n               , p        )                      {
+  return partRows(n, p)
+}
+
+function partLink(n               , p        , value         , fn               , opts          )       {
+  n.assertUsable()
+  const core = new Core(value, null)
+  const turns = fn === null ? (core.turns = new Turns(core, true)) : null
+  const h = turns === null ? new Link(core) : new LoopLink(core, turns)
+  if (!begin(core, opts.signal)) return h
+  const call = fn ?? ((_v         , c         ) => turns .rows(c                   ))
+  // on a node disposed or cut off, the rows it holds now, whatever is
+  // written after (inside a batch too), as a view cut off as it is made
+  const gone = n.disposed || n.held ? partNow(n, p) : null
+  attachLink(core, n, () => {
+    call(value, partFirstOf(n, p, gone ?? partNow(n, p)))
+    if (core.ended || gone !== null || n.disposed || n.held) return NO_SUB
+    return unowned(() =>
+      connectPart(n, p, (at, born, slot               , index                ) => new PartLink(n, p, value, call, at, born, slot, index)),
+    )
+  })
+  return h
+}
+
+class PartLink extends PartReader      {
+           n               
+           p        
+           value         
+           call        
+  constructor(n               , p        , value         , call        , at        , born        , slot               , index                ) {
+    super(null, at, born, slot, index)
+    this.n = n
+    this.p = p
+    this.value = value
+    this.call = call
+  }
+  tell(b                  , origin             )       {
+    this.call(this.value, partCommitOf(this.n, this.p, b, origin, this.slot))
   }
 }
 
@@ -2040,10 +2082,7 @@ function verb2(on        , name        , args           , self         )        
       const opts = optsOf(typeof a === 'function' ? args[1] : a, false)
       const value = lensFor(on, self)
       if (L === 0) return connectFn(on, value, fn, opts)
-      if (L === 1) {
-        if (!(n instanceof GroupedSource)) throw notBuilt("a link at a view's partition")
-        return onPart(n, p, (pn) => connectFn(link(null, new Root(pn)), value, fn, opts))
-      }
+      if (L === 1) return partLink(n, p, value, fn, opts)
       return pathLink2(on, n, p, String(steps[1]), below(steps), fn, opts)
     }
     case 'snapshot': {
