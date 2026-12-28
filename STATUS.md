@@ -6730,6 +6730,120 @@ So at the base, E-55's picture holds on this box: a source a partition
 costs at one-row partitions, and two levels cost nothing in themselves
 (the plain Map is the cheapest store at every cell).
 
+**Decided before the code** (the calls the frame leaves open; each is
+held to the frame, and none is looser):
+
+T2, the store and the source:
+
+- Decided: the maker is `grouped(value, { runtime?, name? })` in
+  api/grouped.ts, which api/index.ts does not import; it gives the
+  source's root lens. The tests reach a source of two levels only
+  through it. `$()` and `backed()` refuse the option `rows` with any
+  value until T7 (today an unknown option is let through, so
+  `$(value, { rows: 'grouped' })` would make a source of one level).
+- Decided: the kernel's part is kernel/grouped.ts (the joined key, the
+  source, its partition nodes and its key domain); the lens at two
+  levels is a second Proxy handler in api/lens.ts, given to the root
+  lens of a node of the family whose keys are pairs, so a lens of one
+  level runs no new check.
+- Decided: the index is kept by the store itself, in its own add and
+  remove of a key (Store.set of a new key, Store.del), so no write path
+  can miss it: a Map from the partition's escaped text (the joined key
+  up to its separator) to the Set of its rows' joined keys, an entry
+  dropped with its partition's last row.
+- Decided: making walks the value once, in its key order, into the
+  store's packed lane (no adopted object). The value and each partition
+  must be plain objects (of prototype `Object.prototype` or null); an
+  array or any other value is refused, naming the partition. A row may
+  be any value, kept by reference, as at one level.
+- Decided: the writes. A row and below it: `set`, `remove` and `raf` as
+  at one level, the row's key the joined pair. A partition: `set(rows)`
+  takes a plain object (anything else refused), and `set({})` is its
+  `remove()`; `patch(pairs)` takes `[row key, row]` tuples, all checked
+  before any write; `raf()` is a writer of `set(rows)`; `insert`,
+  `ingest` and `promote` are refused there, naming the row's `set` and
+  the root. The root: `set`, `remove` and `raf` refused, naming a
+  partition's `set(rows)` and a row's `set(row)`; `insert` and `patch`
+  refused, naming a partition's `patch`; `promote()` does nothing;
+  `ingest` and the lane are T5's, refused until then as not built yet.
+  The lens's writes carry no version, as at one level; until T5's lane,
+  the tests write versions through the source's own write.
+- Decided: the reads. `get()` at the root gives `{ [p]: { [r]: row } }`
+  and at a partition `{ [r]: row }` (or undefined): the rows frozen as
+  they are handed out, the containers not (as at one level;
+  `snapshot({ freeze: true })` freezes them), filled in pair order (a
+  key of digits is put first by JavaScript, as at one level). `first()`
+  and `last()` at the root give a lens at the first or last pair, at a
+  partition at its first or last row; on none, the lens at `'0'` (the
+  pair `'0'`, `'0'` at the root), as at one level.
+- Decided: the family's keys. A node of the family has the source's
+  domain object (it listens to nothing; `backedOf()` stays as it is).
+  A new node field, `numbered`, is true for a backed source and every
+  node whose rows come from one; the checks that mean "numbered" read it
+  where they read `noArrival` or `domain` now (a read of a disposed
+  view, the views a read checks, a cut-off view's copy, a set operator's
+  cut-off), so a plain family keeps clause 2b as a plain source does. A
+  node whose rows are all in one partition knows it (`inPart`), so a
+  row key coming in at a partition is joined with it.
+- Decided: `partition` goes on every entry of `c.diff` and `c.order`,
+  on the first call too, and on a path link's `c` (at one level the
+  row's own key, a number on an array-born source); a scalar's entries
+  have none, as they have no key. The shipped types: `DiffEntry` gains
+  it, and `c.order` is typed with a new `OrderEntry`.
+- Decided: not built in this run at two levels, and refused as not
+  built yet (T5 and T7 replace each): `ingest` and the lane,
+  `connect(records)`, `connect(obj, prop)`, `sink(obj)`, `wireSink`,
+  `c.recs()` and `c.text()`, `rowOf` and `versionOf`, `bytesPerRow`,
+  and the DOM's bindings over a node of the family.
+
+T3, partition nodes:
+
+- Decided: a partition node is an operator named `partition`, at height
+  1, made by a partition lens's first operator or collection link (and
+  by nothing else: a read at a partition goes to the index). It is kept
+  in its source's map by the partition's escaped text, never among the
+  source's children, and joins no scope (a scope's end disposes the
+  views made in it, and their partition node goes with the last). It is
+  made for a partition with no row too (its rows come as they are
+  written). Its last child or effect gone, it is disposed with no copy
+  (nothing reads it); cut off with its source, it keeps its copy as a
+  filter does. One made inside a batch after a write above it keeps its
+  partition's rows then as its birth, never the whole source's, and its
+  rebirth takes its partition's change since.
+- Decided: a source with partition nodes cuts each commit's batch by
+  partition after it settles: the partition of each delta is found by a
+  scan of its joined key to the separator, then one lookup; a one-row
+  batch is handed on as it is, and a longer one as one batch a touched
+  partition, its deltas in their order.
+- Decided: a view's partition lens (`v.at(p)` on a view over every row)
+  reads (a pass over the view's rows), and takes no operator, as the
+  frame says; its links are not built in this run (refused as not built
+  yet).
+- Decided: a mirror over a node of one partition moves only to a view
+  of that partition, and one over every row only to a view over every
+  row of the same source; any other move is refused, naming it.
+
+T4, views over every row:
+
+- Decided: pair order on a plain family is the joined key's order as
+  text, which the escape keeps (NUL is the smallest code unit), so a
+  tie, `limit`, `reverse` and every output with no order of its own
+  compare one string a row. A user function given a key gets the row
+  key and then the partition (`filter((row, key, partition) => …)`,
+  `reduce((acc, row, key, partition) => …)`, a group's function,
+  `each((key, row, partition) => …)`).
+- Decided: a view over every row gives its value as the source does
+  (`{ [p]: { [r]: row } }`) when it has no order and as its rows in
+  order when it has one; `v.at(p)` gives the view's rows of p as an
+  object in the view's order, `v.at(p, r)` the row. `keys()` gives each
+  row key as its row, under its partition. `to()` gives the nested
+  value. A bucket's rows (group) are nested by partition over every
+  row and flat inside a partition. A set operator's operands must all
+  be of one family; the view over two partitions' views is keyed by
+  pair (its rows in one partition only when all its operands' are).
+- Decided: a row a view's function threw on is named in the flush's
+  error by its pair, `["p","r"]`.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
