@@ -114,7 +114,10 @@ export class Store<T> {
     const p = partEscOf(key)
     const parts = this.parts as Map<string, Set<RowKey>>
     const s = parts.get(p)
-    if (s === undefined) parts.set(p, new Set<RowKey>([key]))
+    // made empty, then added to: a Set made from a list starts with room
+    // for 8 keys, one made empty with room for 4 (80 B less a partition of
+    // one row, read on Node 22)
+    if (s === undefined) parts.set(p, new Set<RowKey>().add(key))
     else s.add(key)
   }
 
