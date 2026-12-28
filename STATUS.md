@@ -7293,6 +7293,293 @@ T7 and T8:
   live rows; a partition lens is refused (its rows share one store), as
   are a view and a backed source.
 
+### fero's slice 4, part 2: sources in two levels, T5 to T9, as built
+
+This run built D3's T5 to T9 on 91e0759, 2026-12-28: the base's bug
+(b9e3a1d), the calls decided before the code (7cf21db), T9's partition
+links (a910053), T5 (33fef9a), T6 (76beb4c), T7 (48633f2), T8 (f7df378,
+f5aca56) and a page fix (fa67496). No SCHEDULE clause changed
+(`SCHEDULE_VERSION` stays 6). The shipped types gained the two-level
+forms (T7, T8); at one level every type reads as before.
+
+**The base's bug** (b9e3a1d): a versioned add outside a batch gave its
+`c.diff` entry no version, since the source stored the version after it
+told the runtime of the write. Its tests (conformance/versions.test.ts,
+an add, an update and an add in a batch, on the source and through a
+filter; conformance/two.test.ts, its versioned add now outside a batch)
+were red on the code before and are green after.
+
+**What each step built.**
+
+- T9's links (a910053): a link at a partition (`connect(fn)`, the loop,
+  `connect(records)`, `connect(obj, prop)`, a DOM binding) is a reader in
+  the path index of the node it is made on, filed by its partition, and
+  makes no partition node; a row of a plain family carries a tag of its
+  partition's reader slot, so a commit finds the slot from the row's
+  store slot. Partition nodes are for operators and mirrors.
+- T5 (33fef9a): what goes out and comes in. `connect(records)` at every
+  level (`PairRecords`, `partRecords`), `connect(obj, prop)`, `ingest()`
+  and `lane()` at the lane's paths, `rowOf()` and `versionOf()` by their
+  forms, the refusals of what names one key a row, DOM bindings and
+  `list()` with the partition; `exportContract()` pinned to the base's.
+- T6 (76beb4c): a backed source of two levels: the backing's two-level
+  forms, the key cache with each row's text and partition, pair order,
+  B6 by pair, a partition node's row numbers from one pass over its
+  partition, `rowOf`/`versionOf` by pair one `find()` each; the
+  reference backing's `pairs: true`.
+- T7 (48633f2): `$(value, { rows: 'grouped' })` and `backed(backing, {
+  rows: 'grouped' })`, any other `rows` refused naming both forms;
+  api/grouped.ts gone; the shipped types of two levels (`GroupedData`,
+  `ReadonlyGroupedData`, `Partition`, `ReadonlyPartition`,
+  `ViewPartition`, `InPartition`, `PairCommit`, `PairEntry`, `Grouped`;
+  `Ops<T, O, F>`); `RowBacking` one interface for both levels; the
+  README's chat example.
+- T8 (f7df378, f5aca56): a partition's Set made empty and then added to
+  (80 B less a partition of one row: 783 to 704 B a row at 10^5 rows in
+  10^5 partitions); `bytesPerRow(d)` at two levels, the partition index
+  among the store's tables, a partition's lens, a view and a backed
+  source refused.
+
+**Decided while building**, each in its commit's body (none looser than
+the frame):
+
+- a910053: a row's tag holds its partition's reader slot or the epoch at
+  which it had none, epochs from one counter for every index; a
+  partition commit object on a plain family makes its row texts when
+  `c.diff` is first read, on a numbered node at once.
+- T5: an insert's `at` names the row whenever it is not undefined or
+  null (`''` is a key); `ingest()` of a native wire record names v2
+  records and `lane()`; over an ordered view of every row the records
+  find a row's place by its pair in the sink's own copy of the order;
+  `rowOf()` and `versionOf()` count two keys when the third argument is
+  not undefined; the root lens's `ingest()` takes records as the free
+  function does; a partition's link on a node disposed or cut off reads
+  the rows it holds at the making, never told again; `list()` inside one
+  partition gives that partition as the third argument.
+- T6: a partition's id in a backed family is its text (a plain family's
+  its escaped text); a path reader on a numbered family is filed by its
+  pair order's text and finds its number by `numOf(part, key)`; a pass
+  over one partition that visits another's row breaks the source,
+  naming both; a remove's entry carries no version over a backed source,
+  as at one level; `ingest()` and `promote()` at its root are refused as
+  at one level, every other write naming the backing; a broken source's
+  `cutOff()` cuts its partition nodes; until T7, the tests' maker in
+  api/grouped.ts.
+- T7: a source made by `$()` is named 'grouped' when no name is given;
+  `RowBacking` is one interface (`find` and `numOf` a rest of either
+  tuple, `partOf?`, `pass`'s optional partition), so C5 is unchanged;
+  `Ops<T, O, F>` types the two-level operators by F, and the two-level
+  lens types are their own; `union()` at a partition is typed as a view
+  inside it (with operands of other partitions the runtime gives a view
+  over every row, which the types do not tell); `list()`'s two-level
+  forms come first; a partition's `mirror()` is left out of the types,
+  and `SourceOpts`/`BackedOpts` keep no `rows`.
+- T8: a row's share of its partition (its Set and text over its rows) is
+  read for each row the store's walk reads, so no call walks the
+  partitions; the index's Map and Sets are counted with the room V8
+  gives a table that only gains keys, with no counter kept (a table that
+  lost entries holds at most four times its entries' room, up to 60 B a
+  row more, which the 25 % line cannot tell); a partition's text as V8
+  keeps a cut of the joined key; the path index's tag column left out; a
+  partition's lens refused in words of its own; the shipped types take a
+  `GroupedData<R>` only.
+
+**Tests, and the plants each is red on** (each plant put in, the tests
+run, the plant taken out):
+
+- conformance/two-parts.test.ts with a910053's links: a reader told
+  another partition's delta (2 tests red), told the whole batch (2), not
+  dropped when its link ends (2), told in the commit it was made in (2);
+  T3's node plants again, each still red (3, 3, 5, 2, 3).
+- conformance/two-out.test.ts (T5, 7 tests, 40 seeds): 13 plants, each
+  red: an add keyed by the row at the partition, a partition's update
+  without its row, an ordered sink that loses a move, `rowOf` by the row
+  key alone, a partition's remove through the lane without its version,
+  a whole-value update that keeps rows it does not hold, `list()` given
+  no partition, `list()` keying rows by key alone, an object set once at
+  a partition, a partition's records cut to the first, a number step
+  given the wrong text, a path dropped from an update, and the empty row
+  key refused (a fault the seeded replay found while building).
+- conformance/two-backed.test.ts (T6, 11 tests, about 3 s): a row
+  number going out as a key (3 tests red), a tie broken by row number
+  (1), the partition cached by row key alone (4), a partition node's
+  first state from a pass over every row (1).
+- T7: the type fixtures' negatives bite by `@ts-expect-error`
+  (check.public.ts, check.negative.ts); conformance/two.test.ts's
+  `rows` test, every value refused on `$()` and `backed()`.
+- conformance/two-bytes.test.ts (T8, 5 tests, about 13 s): the index
+  left out (every case of a partition a row, 0.68 to 0.73, and the
+  count by hand), a partition counted whole for each row drawn (1.32 to
+  5,198, and the count by hand), the partitions the draws meet counted
+  once each, times the partitions (the skewed case, 9.67).
+
+**bytesPerRow at two levels**, by the bytes step's heap method and its
+25 % line: 0.924 to 1.009 in 23 cases (small and mixed rows at 10^5 in
+1 to 10^5 partitions, nested rows, a store walked whole, a source made
+by `$()`, skewed and log-even sizes, long, wide, NUL-holding, empty and
+one-character names, rows removed alone and partitions whole). The
+index costs about 26 B a row in one partition and 220 in a partition a
+row (small rows at 10^5). One call: 0.20 to 0.23 ms at 10^5 and 10^6
+rows, the median of 21 (0.18 at one level), the first 1.8 to 3.3 ms.
+
+**Line 6, before and after its cut** (perf/m8-two.ts `--links`, the
+median of 9 runs a process): before (b9e3a1d) 1.620, 1.753 and 1.257;
+after (a910053) 1.407, 1.397 and 1.514; at the tip, taking turns with
+a910053, three processes each: a910053 1.416, 1.128 and 1.539, the tip
+1.420, 1.678 and 1.625 (a write with no link 1,603 to 2,107 ns, with a
+link a partition 2,292 to 2,707; the box had other jobs beside
+it, load 2 to 3.5).
+
+**m8, five gate runs at the tip** (fa67496, three runs each; the median
+of the five runs' medians, the lowest and the highest run):
+
+| rows / a partition | line 1, the fold (≤ 1.10) | line 2, bytes a partition (≤ 300 B) | line 4, a row write (≤ 1.2) |
+|---|---|---|---|
+| 10^3 / 1 | 1.121 (0.944 to 1.156), passes in 2 of 5 | −6.3 | 1.146 (1.039 to 1.566), 4 of 5 |
+| 10^3 / 100 | 1.049 (0.985 to 1.103), 4 of 5 | −695 | 1.048 (1.023 to 1.110) |
+| 10^5 / 1 | 1.009 (0.958 to 1.069) | −78.1 | 1.099 (1.095 to 1.158) |
+| 10^5 / 100 | 0.989 (0.966 to 1.095) | −8,616 | 1.065 (0.986 to 1.105) |
+| 10^5 / 10^4 | 1.015 (1.013 to 1.023) | −854,322 | 1.017 (0.994 to 1.199) |
+| 10^6 / 1 | 0.965 (0.961 to 0.984) | −74 | 1.006 (0.963 to 1.042) |
+| 10^6 / 100 | 1.039 (1.011 to 1.062) | −7,232 | 1.037 (1.008 to 1.053) |
+| 10^6 / 10^4 | 1.071 (1.014 to 1.082) | −741,836 | 0.987 (0.976 to 1.063) |
+
+- Line 3 (≤ 0.74 ms): `get()` 0.220 (0.217 to 0.222) ms, a link's first
+  call 0.190 (0.186 to 0.195) ms; passes in every run.
+- Line 5 (≤ 8 B): +2 B in every run.
+- Line 6 (≤ 1.3): 1.488 (1.316 to 1.598); misses in every run. By count,
+  exact in every run.
+- Line 7: exact in every run (400,000 nodes settled over the single
+  writes, and the seeded batches).
+- Recorded: m6's own geometry 1.179 to 1.312 over none; a filter at a
+  partition over the same on a depth-1 source 1.587 (1,206 ns a write
+  against 745); `each()` over every row 4.72 times flat's; bytes a
+  watched partition −393 B (a link no longer makes a node).
+
+The cell of 10^3 rows, one a partition, is the box's noise: read alone
+(`M8_ONLY=1000/1`), four processes each way taking turns, the base
+91e0759 gives line 1 0.948 to 1.062 and line 4 1.011 to 1.305 (one
+over), the tip 0.961 to 1.111 (one over) and 0.972 to 1.117. Every
+other cell passes lines 1 and 4 in every run but the fold at 10^3 rows,
+100 a partition, 1.103 once.
+
+**m1 to m7, the base 91e0759 against the tip fa67496** (the lens
+frame's rule: three rounds taking turns, the tip's median over the
+base's, a second set of three deciding any number over 1.10; every m1
+to m6 run passes at both):
+
+- m1: chain over bare 1.049, bare 0.906, chain 1.145 (the second set
+  1.012; nine rounds 1.012).
+- m2: brush 0.995, batch 0.833.
+- m3: frame-16 best 0.990, with versions 1.111 (the second set 0.882),
+  10^6 keys 1.011.
+- m4: B1 1.002 and 0.998; B2 −1.09 to −1.25 B a record (fewer bytes
+  kept); B3 1.043, its marginal 1.046; B4 1.035 (the second set 1.143,
+  a third 1.080, nine rounds 1.098; the effect loop it times is the
+  base's); B5 1.000.
+- m5: D1 0.984, D2 0.991, D3 0.965, D4 1.023.
+- m6: K=10,000 over K=0 1.018 (1.193 at the base, 1.215 at the tip),
+  K=0 0.857.
+- m7: every line 0.765 to 1.098 but line 7 at 10^6 rows, 1.557 (the
+  second set 0.864). Line 7 at 10^5 rows, a write through two steps
+  less the direct write, read 2.371 in the second set (six rounds
+  1.279) where the direct write got faster (0.902): by its own time the
+  write through two steps is 0.979 (1,372 ns against 1,402). m7 exits 1
+  at both in every run, over the same bars: lines 3 and 4, 5 and 10 at
+  10^5 rows in every run, line 10 at 10^3 in 4 runs of 6 at the tip and
+  5 at the base, line 12 in 3 at the tip and 1 at the base (1.068 over
+  the base), line 9 once each.
+
+**fero** (origin/v5 at b36e626b, a scratch checkout, data's `dist`
+built from this tree and linked as its `data`, the patch applied):
+client 532 of 532, derive 86 of 86, server 205 of 205 (its native addon
+built as the ts-server gate builds it), world 235 of 235, and the
+`walls` gate `ok walls: 196 files, walls 1 to 7 hold`. No fero test
+compares whole `c.diff` entries, so the patch did not change (three
+files, 4,695 bytes, `git apply --check` clean on b36e626b).
+
+**Gates at the tip** (fa67496; this section changes no code)
+*(checked)*: `npm test` 922 of 922 pass; `npm run typecheck`, the four
+programs, pass (TypeScript 5.7.2); `npm run perf` passes, m1 to m6
+(m6's K=10,000 over K=0 1.207); `node contract/build-id.mjs --check` is
+`ok`; `npm run pack:check` builds 44 `dist` modules (gates and the
+consumer smoke ok) and packs 51 files; examples/first-app's check,
+installed from a packed tarball, ends `ok first-app`; `site/lib` and
+`site/gen` made again are the same but for their build times, and the
+site's audit, in a headless Chromium, reads 257 attested elements and
+0 problems with `--proofs 30`.
+
+**Texts users read, added** (each a refusal or a fault):
+
+- `$(value, { rows })` and `backed(b, { rows })`: "data: $(value, {
+  rows }) takes 'grouped', for rows in two levels: $(value, { rows:
+  'grouped' }) or backed(backing, { rows: 'grouped' }); leave rows out
+  for one level (got …)", and the same for `backed(backing`;
+- `$(value, { rows: 'grouped' })`'s value: "takes a plain object {
+  [partition]: { [row]: row } } (got …)", "takes each partition as a
+  plain object { [row]: row } (partition "p" is …)";
+- `backed(backing, { rows: 'grouped' })`: "takes a backing of rows in
+  two levels — find(part, key, out), numOf(part, key), partOf(num) and
+  pass(out, visit, part) beside read(), keyOf(), size(), listen() and
+  bind() (it lacks …)";
+- a backed source's faults (B6): "row number n has no partition (partOf
+  gave …)", "… gave row number n the partition … (…): every key the
+  backing gives is text", "the pair ["p","r"] came at two row numbers in
+  one take (a and b): within a take a pair keeps its number", "the
+  backing's pass() over partition "p" visited a row of partition "q"
+  (BACKING.md section 3)", and every write on it: "name() on a backed
+  source — its rows change only in its backing, and reach data through
+  the backing's takes";
+- what names one key a row (`sink(obj)`, `wireSink()`, `c.recs()`,
+  `c.text()`): "… over rows in two levels — a wire record names one key
+  a row, and a row here has two (its partition and its key): read each
+  change from c.diff in connect(fn), which gives each row's partition
+  beside its key, or take v2 records with connect(records)";
+- `ingest()` and `lane()`: a native wire record ("write v2 records ({
+  type, key: [p, r, ...path], value }) or use lane()"), a key that is
+  not an array of steps, a step that is not text or a finite number, an
+  update at a partition (`ingest()`: "write its rows as row records ([p,
+  r]), each its own"; `lane()`: "an update names a row ([p, r,
+  ...path])"), an insert with no row key ("names a partition with the
+  row's key in at ([p], at: r), or a row ([p, r])", "insert at a
+  partition [p] … names its row's key in at"), a remove at `[]`
+  ("remove a partition ([p]) or a row ([p, r])"), a move ("it has no
+  order of its own"), a whole-value update that is not `{ [partition]: {
+  [row]: row } }`, and a record type that is not one of update, insert,
+  remove, move;
+- `rowOf()` and `versionOf()`: two keys at the root, one at a partition
+  (each "… takes two keys at the root, one at a partition (got n) —"
+  and the forms), one key inside one partition, a path below a row, a
+  partition's version ("one key names a partition, which has none"),
+  and the kernel's own `versionOf()` ("reads a row's version by its pair
+  — versionOf(d, p, r) at the root of the source, or versionOf(d.at(p),
+  r) at a partition");
+- `list()` over an unordered view of two levels: "it has no order of its
+  own to show its rows in; order the view (az or za, after any filter)";
+- `bytesPerRow()` at a partition: "counts a whole source's store, and a
+  partition's rows share their source's — pass the source's root lens
+  (bytesPerRow(d), not bytesPerRow(d.at("p")))", and at a row, the path
+  text with both keys (`d.at("p", "r")`).
+
+Gone: every "… over rows in two levels is not built yet", the `rows`
+option's "a source of rows in two levels is not built yet", and
+`grouped()`'s own option texts (with api/grouped.ts).
+
+**For the owner.**
+
+- Line 6 misses its bar, 1.3, in every run, after the partition links
+  were built with no node (above); the bar stays, and m8 stays out of
+  `npm run perf`. Lines 1 and 4 at 10^3 rows miss now and then at the
+  base too.
+- The words users read, above, as built.
+- `union()` at a partition with operands of other partitions is typed
+  as a view inside the partition, where the runtime gives a view over
+  every row (T7's Decided line).
+- Every `c.diff` and `c.order` entry carries `partition` (at one level
+  the row's own key); fero's suites pass with it and its patch is
+  unchanged; a consumer that compares whole entries meets the new
+  field.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):
