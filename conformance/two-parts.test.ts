@@ -27,7 +27,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { $, node } from '../api/index.ts'
+import { $, ingest, node } from '../api/index.ts'
 import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { PartNode } from '../kernel/node.ts'
@@ -655,4 +655,76 @@ test('two levels, T3: inside a batch a link at a partition attaches at the commi
   })
   assert.equal(src.paths!.partReaders('q'), 0)
   assert.equal(src.paths!.partSlots, 1)
+})
+
+// ── the review's fixes: the plants no test caught ──────────────────────────
+
+test("two levels, the review's fixes: views at a partition disposed inside a batch keep the rows before it (clause 2b)", () => {
+  const d: any = $({ p: { a: { v: 1 }, b: { v: 2 } }, q: { a: { v: 2 } } }, { rows: 'grouped', runtime: new Runtime() })
+  const rt = d[node].runtime as Runtime
+  const views = [d.at('p').values(), d.at('p').keys(), d.at('p').az('v'), d.at('p').distinct((r: any) => r.v)]
+  const before = views.map((v) => v.get())
+  assert.deepEqual(before, [{ a: { v: 1 }, b: { v: 2 } }, { a: 'a', b: 'b' }, [{ v: 1 }, { v: 2 }], { 1: 1, 2: 2 }])
+  rt.batch(() => {
+    d.at('p', 'c').set({ v: 3 })
+    d.at('p', 'a').remove()
+    d.at('p', 'b').set({ v: 9 })
+    d.at('q', 'z').set({ v: 9 })
+    for (const v of views) v.dispose()
+    assert.deepEqual(views.map((v) => v.get()), before, 'inside the batch, with its writes pending')
+  })
+  assert.deepEqual(views.map((v) => v.get()), before, 'after its commit')
+  d.at('p', 'b').set({ v: 10 })
+  assert.deepEqual(views.map((v) => v.get()), before, 'after a later write')
+})
+
+test("two levels, the review's fixes: a partition node made in a batch has its partition's rows as its birth, so a view cut off in that commit keeps them", () => {
+  const rt = new Runtime()
+  const d: any = $({ p: { a: { v: 1 } }, q: { y: { v: 2 } } }, { rows: 'grouped', runtime: rt })
+  const other: any = $({ k: { go: false } }, { runtime: rt })
+  let vals: any, ks: any, az: any
+  // a view of height 3 over another source, whose function disposes d in
+  // the commit, after the partition's views settled
+  other.filter(() => true).filter(() => true).filter((r: any) => {
+    if (r.go) d.dispose()
+    return true
+  })
+  rt.batch(() => {
+    d.at('p', 'x').set({ v: 3 })
+    vals = d.at('p').values()
+    ks = d.at('p').keys()
+    az = d.at('p').az('v')
+    d.at('q', 'y').remove()
+    other.at('k').set({ go: true })
+  })
+  for (const v of [vals, ks, az]) assert.equal(v[node].held, true, 'cut off with the source')
+  assert.ok(vals[node].parents[0] instanceof PartNode)
+  assert.deepEqual(vals.get(), { a: { v: 1 }, x: { v: 3 } }, "its partition's rows, the batch's write among them, and no other partition's")
+  assert.deepEqual(ks.get(), { a: 'a', x: 'x' })
+  assert.deepEqual(az.get(), [{ v: 1 }, { v: 3 }])
+})
+
+test("two levels, the review's fixes: clause 6 at a partition and at a pair — a records link with an origin is not told its own commits", () => {
+  const rt = new Runtime()
+  const mine = Symbol('mine')
+  const other = Symbol('other')
+  const d: any = $({ a: { x: { n: 1 } }, b: { y: { n: 2 } } }, { rows: 'grouped', runtime: rt })
+  const part: unknown[] = []
+  const pair: unknown[] = []
+  const all: unknown[] = []
+  d.at('a').connect(part, { origin: mine, initial: false })
+  d.at('a', 'x').connect(pair, { origin: mine, initial: false })
+  d.at('a').connect(all, { initial: false })
+  rt.batch(() => d.at('a', 'x', 'n').set(2), mine)
+  ingest(d, [{ type: 'update', key: ['a', 'x', 'n'], value: 3 }], { origin: mine })
+  assert.deepEqual(part, [], 'the partition link is not told its own')
+  assert.deepEqual(pair, [], 'the pair link is not told its own')
+  assert.equal(all.length, 2, 'a link with no origin is told every commit')
+  rt.batch(() => d.at('a', 'x', 'n').set(4), other)
+  ingest(d, [{ type: 'update', key: ['a', 'x', 'n'], value: 5 }], { origin: other })
+  d.at('a', 'x', 'n').set(6)
+  const at = (key: string[], value: number) => ({ type: 'update', key, value })
+  assert.deepEqual(part, [at(['x', 'n'], 4), at(['x', 'n'], 5), at(['x', 'n'], 6)], "another origin's, and the default's")
+  assert.deepEqual(pair, [at(['n'], 4), at(['n'], 5), at(['n'], 6)])
+  assert.equal(all.length, 5)
 })

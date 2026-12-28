@@ -657,3 +657,39 @@ test('two levels, T6: a partition node made from a plain source of the same rows
   v2.dispose()
   assert.equal((d[node] as BackedSource<any>).partNodes, null)
 })
+
+test("two levels, the review's fixes: a broken source keeps no partition node, and its partitions' views are taken off them", () => {
+  const ref = new RefBacking({ pairs: true, rows: { p: { a: { v: 1 }, b: { v: 2 } }, q: { a: { v: 2 } } } })
+  let armed = false
+  // a backing whose reads fail once armed: the take's commit breaks the source
+  const failing = new Proxy(ref, {
+    get: (o: any, k) => {
+      if (k === 'read' || k === 'find')
+        return (...a: unknown[]) => {
+          if (armed) throw new Error('disk gone')
+          return o[k](...a)
+        }
+      const v = o[k]
+      return typeof v === 'function' ? v.bind(o) : v
+    },
+  })
+  const rt = new Runtime()
+  const d = backed(failing, { rows: 'grouped', runtime: rt })
+  const src = d[node] as BackedSource<any>
+  const fp = d.at('p').filter((r: any) => r.v > 0)
+  const az = d.at('p').az('v')
+  const fq = d.at('q').filter((r: any) => r.v > 0)
+  fp.connect(() => {})
+  ref.take()
+  const parts = [fp, az, fq].map((v) => v[node].parents[0] as PartNode<any>)
+  for (const pn of parts) assert.ok(pn instanceof PartNode)
+  assert.equal(src.partNodes?.size, 2)
+  ref.set(pairKey('p', 'c'), { v: 3 })
+  armed = true
+  assert.throws(() => ref.take(), /backed source\(s\) broke/)
+  armed = false
+  assert.equal(src.partNodes ?? null, null, 'the source keeps no partition node')
+  for (const pn of parts) assert.deepEqual(pn.children, [], "a partition node's views are taken off it")
+  for (const v of [fp, az, fq]) assert.throws(() => v.get(), /is broken/)
+  assert.throws(() => d.at('p').filter(() => true), /is broken/)
+})
