@@ -706,7 +706,7 @@ test('operators on a root lens make the view as the handle does and give its roo
   // length(fn) is the histogram, as the handle's
   assert.deepEqual(d.length((r: any) => r.n).get(), h.length((r: any) => r.n)[value])
   // at a path, an operator throws, naming D3
-  assert.throws(() => d.a.filter(fn), /data: filter\(\) at a path — an operator runs on a view's root lens \(a source's or a view's\), not at \[data source#\d+ \.a\]; operators on a partition come with D3/)
+  assert.throws(() => d.a.filter(fn), /data: filter\(\) at a path — an operator runs on a view's root lens \(a source's or a view's\), not at \[data source#\d+ \.a\]$/)
   assert.throws(() => d.a.n.sum(), /data: sum\(\) at a path/)
   assert.throws(() => big.b.az('n'), /data: az\(\) at a path/)
 })

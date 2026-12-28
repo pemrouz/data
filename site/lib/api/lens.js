@@ -447,7 +447,7 @@ function verb(on        , name        , args           , self         )         
   if (def !== undefined) {
     if (on[UP] !== null)
       throw new Error(
-        `data: ${name}() at a path — an operator runs on a view's root lens (a source's or a view's), not at ${text(on)}; operators on a partition come with D3`,
+        `data: ${name}() at a path — an operator runs on a view's root lens (a source's or a view's), not at ${text(on)}`,
       )
     return operatorCall((on[KEY]        ).node, name, def, args)
   }
