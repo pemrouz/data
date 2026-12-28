@@ -112,10 +112,17 @@ export class GroupedSource    extends SourceNode    {
   // made with its index: nothing to do
   promote()       {}
 
-  // versionOf(d, key) names a row by one key: not built at two levels
-  // (data's own reads of a version go through versionAt)
+  // A row's version names it by its pair (the api's versionOf(d, p, r));
+  // one key names a partition, which has none (data's own reads of a
+  // version go through versionAt)
   versionOf()                     {
-    throw new Error('data: versionOf() over rows in two levels is not built yet')
+    throw new Error(
+      "data: versionOf() over rows in two levels reads a row's version by its pair — versionOf(d, p, r) at the root of the source, or versionOf(d.at(p), r) at a partition",
+    )
+  }
+
+  versionOfPair(part        , row        )                     {
+    return super.versionOf(joinPair(part, row))
   }
 
   insert()         {

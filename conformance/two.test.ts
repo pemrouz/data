@@ -22,16 +22,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { $, backed, bytesPerRow, ingest, lane, node, rowOf, versionOf, wireSink, text, render } from '../api/index.ts'
+import { $, backed, bytesPerRow, node, wireSink } from '../api/index.ts'
 import { grouped, GroupedSource } from '../api/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { lensAt } from '../kernel/node.ts'
 import { joinPair } from '../kernel/pairkey.ts'
 import { Rand } from './value-kit.ts'
 import { PARTS, ROWS, PATHS, J, cmp, pairCmp, put, opOf as opIn, onFamily, onM1, onM2, type Op, type Pair } from './two-kit.ts'
-import { installMockDom } from '../render/mock-dom.ts'
-
-const dom = installMockDom() // must precede any render() call
 
 const opOf = (rand: Rand): Op => opIn(rand, PARTS, ROWS, rowValue)
 
@@ -356,7 +353,7 @@ test('two levels, T2: the writes at each level, and the ones refused', () => {
   assert.throws(() => d.at('p').insert({}), /insert\(\) on a source of rows in two levels — a row's key is text/)
   assert.throws(() => d.at('p').ingest([]), /ingest\(\) applies to a source root/)
   assert.throws(() => d.at('p').promote(), /promote\(\) applies to a source root/)
-  assert.throws(() => d.ingest([]), /ingest\(\) and the lane over rows in two levels is not built yet/)
+  assert.deepEqual(d.ingest([]), { applied: 0, rejected: 0 }, 'ingest() on the root takes records (T5)')
   assert.equal(d.promote(), undefined, 'promote() on the root does nothing: the source is made with its index')
   assert.throws(() => d.at({}), /at\(\) takes keys as text or finite numbers/)
   assert.equal(commits.length, 6, 'no refusal wrote')
@@ -443,41 +440,39 @@ test('two levels, T2: a loop at the root merges its turns by pair, never two par
   loop.disconnect()
 })
 
-test('two levels, T2: the forms not built at two levels are refused, naming that', () => {
+test('two levels, T2 and T5: what names one key a row is refused, naming connect(records) and c.diff; bytesPerRow is not built yet', () => {
   const rt = new Runtime()
   const d = grouped({ p: { a: { v: 1 } } }, { runtime: rt })
-  const nb = /over rows in two levels is not built yet/
-  assert.throws(() => ingest(d, []), /ingest\(\) over rows in two levels is not built yet/)
-  assert.throws(() => lane(d), /lane\(\) over rows in two levels is not built yet/)
-  assert.throws(() => d.connect([]), /connect\(records\) over rows in two levels is not built yet/)
-  assert.throws(() => d.connect({}, 'x'), /connect\(obj, prop\) over rows in two levels is not built yet/)
-  assert.throws(() => d.at('p', 'a').connect({}, 'x'), nb)
-  assert.throws(() => d.sink({ add() {}, remove() {}, update() {} }), /sink\(obj\) over rows in two levels is not built yet/)
-  assert.throws(() => wireSink(d, () => {}), /wireSink\(\) over rows in two levels is not built yet/)
-  assert.throws(() => rowOf(d, 'a'), /rowOf\(\) over rows in two levels is not built yet/)
-  assert.throws(() => rowOf(d.filter(() => true), 'a'), /rowOf\(\) over rows in two levels is not built yet/)
-  assert.throws(() => versionOf(d, 'a'), /versionOf\(\) over rows in two levels is not built yet/)
+  const oneKey = /over rows in two levels — a wire record names one key a row, and a row here has two \(its partition and its key\): read each change from c\.diff in connect\(fn\), which gives each row's partition beside its key, or take v2 records with connect\(records\)/
+  assert.throws(() => d.sink({ apply() {} }), oneKey)
+  assert.throws(() => d.at('p').filter(() => true).sink({ apply() {} }), oneKey)
+  assert.throws(() => d.filter(() => true).sink({ apply() {} }), oneKey)
+  assert.throws(() => wireSink(d, () => {}), oneKey)
+  assert.throws(() => wireSink(d.at('p').filter(() => true), () => {}), oneKey)
   assert.throws(() => bytesPerRow(d), /bytesPerRow\(\) over rows in two levels is not built yet/)
   assert.throws(() => bytesPerRow(d[node]), /bytesPerRow\(\) over rows in two levels is not built yet/)
+  // c.recs() and c.text() on every node of the family: the source, a view
+  // over every row, a view at a partition, a link at a partition
+  const said: string[] = []
+  const tryRecs = (_v: unknown, c: any) => {
+    for (const f of [() => c.recs(), () => c.text()])
+      try {
+        f()
+        said.push('given')
+      } catch (e) {
+        said.push((e as Error).message)
+      }
+  }
+  d.connect(tryRecs)
+  d.filter(() => true).connect(tryRecs)
+  d.at('p').filter(() => true).connect(tryRecs)
+  d.at('p').connect(tryRecs)
+  assert.equal(said.length, 8)
+  for (const m of said) assert.match(m, oneKey)
+  // a link's c at a row keeps them: its records are relative to the lens
   let recs: unknown = null
-  d.connect((_v: unknown, c: any) => {
-    try {
-      c.recs()
-    } catch (e) {
-      recs = (e as Error).message
-    }
+  d.at('p', 'a').connect((_v: unknown, c: any) => {
+    recs = c.recs()
   })
-  assert.match(String(recs), /c\.recs\(\) and c\.text\(\) over rows in two levels are not built yet/)
-  let txt: unknown = null
-  d.connect((_v: unknown, c: any) => {
-    try {
-      c.text()
-    } catch (e) {
-      txt = (e as Error).message
-    }
-  })
-  assert.match(String(txt), /c\.recs\(\) and c\.text\(\)/)
-  const host = dom.document.createElement('host')
-  assert.throws(() => render(host, text(d.at('p', 'a', 'v'))), /a DOM binding over rows in two levels is not built yet/)
-  assert.throws(() => render(host, text(d)), /a DOM binding over rows in two levels is not built yet/)
+  assert.deepEqual(recs, [{ type: 'update', key: [], value: { v: 1 } }])
 })

@@ -46,6 +46,9 @@ import type {
 } from '../contract/delta.ts'
 import { registry } from '../ops/registry.ts'
 import { BackedSource } from './backed.ts'
+import { oneKeyARow } from './commit.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
+import { joinPair } from '../kernel/pairkey.ts'
 
 // The api handle's node symbol (Symbol.for — shared registry, no api import).
 const NODE = Symbol.for('data.v4.node')
@@ -101,21 +104,13 @@ export interface IngestOpts {
 
 export type IngestTarget = SourceNode<any> | { readonly [k: symbol]: unknown }
 
-// data 5, D3: ingest() and the lane write a row by one key: not built over
-// a source of rows in two levels (its domain is its family's; a plain
-// source has none)
-function checkLevels(src: SourceNode<any>, verb: string): SourceNode<any> {
-  if (src.domain !== null) throw new Error(`data: ${verb}() over rows in two levels is not built yet`)
-  return src
-}
-
 function resolveSource(target: unknown, verb: string): SourceNode<any> {
-  if (target instanceof SourceNode) return checkLevels(target, verb)
+  if (target instanceof SourceNode) return target
   const n =
     target !== null && (typeof target === 'object' || typeof target === 'function')
       ? (target as any)[NODE]
       : undefined
-  if (n instanceof SourceNode) return checkLevels(n, verb)
+  if (n instanceof SourceNode) return n
   // data 5: a backed source's rows change only in its backing (BACKING.md section 8)
   if (n instanceof BackedSource || target instanceof BackedSource)
     throw new Error(
@@ -173,14 +168,23 @@ export function ingest(
   opts: IngestOpts = {},
 ): IngestReport {
   const src = resolveSource(target, 'ingest')
+  const two = src instanceof GroupedSource ? src : null
   let applied = 0
   let rejects: IngestReject[] | null = null
   const run = () => {
     for (let i = 0; i < records.length; i++) {
       const r = records[i]
       try {
-        if (r !== null && typeof r === 'object' && 't' in r) applyWire(src, r as WireRecord)
-        else if (r !== null && typeof r === 'object' && 'type' in r) applyV2(src, r as ChangeRecordV2)
+        if (r !== null && typeof r === 'object' && 't' in r) {
+          if (two !== null)
+            throw new Error(
+              'data: ingest() of a native wire record over rows in two levels — a wire record names one key a row, and a row here has two (its partition and its key): write v2 records ({ type, key: [p, r, ...path], value }) or use lane()',
+            )
+          applyWire(src, r as WireRecord)
+        } else if (r !== null && typeof r === 'object' && 'type' in r) {
+          if (two !== null) applyV2Two(two, r as ChangeRecordV2)
+          else applyV2(src, r as ChangeRecordV2)
+        }
         else throw new Error(`data: ingest() cannot detect record profile: ${JSON.stringify(r)}`)
         applied++
       } catch (e) {
@@ -318,6 +322,133 @@ function applyV2WholeValue(src: SourceNode<any>, value: unknown): void {
   for (const k of Object.keys(next)) src.write(k, [], next[k])
 }
 
+// ── a source of rows in two levels (data 5, D3) ─────────────────────────────
+//
+// ingest() takes the v2 profile with the lane's paths, partition then row
+// then the path in the row: an update at [] is the whole nested value,
+// applied as a diff (so connect(records)' first record replays), at [p] it
+// is refused (a partition's write goes as row records), at [p, r, ...path]
+// it writes; an insert names [p] with the row's key in at, or [p, r]; a
+// remove of [p] removes every row of p, of [p, r] the row, of a longer key
+// a field; a remove of [] and a move are refused. The lane takes the same
+// paths with its own tags: an update needs two steps. A step that is a
+// finite number is its text; any other step that is not text is refused.
+// Each refusal is that record's alone (clause 10's isolation).
+
+function stepOf(x: unknown, verb: string): string {
+  if (typeof x === 'string') return x
+  if (typeof x === 'number' && Number.isFinite(x)) return String(x)
+  throw new Error(
+    `data: ${verb}() over rows in two levels takes each step of a key as text or a finite number (got ${x === null ? 'null' : typeof x})`,
+  )
+}
+
+function rowsKey(key: readonly unknown[], verb: string): [string, string] {
+  return [stepOf(key[0], verb), stepOf(key[1], verb)]
+}
+
+function pathBelow(key: readonly unknown[], verb: string): Path {
+  if (key.length <= 2) return EMPTY_PATH
+  const out: string[] = new Array(key.length - 2)
+  for (let i = 2; i < key.length; i++) out[i - 2] = stepOf(key[i], verb)
+  return out as unknown as Path
+}
+
+// every row of partition p removed, each with the record's version
+function removeRowsOf(src: GroupedSource<any>, p: string, ver: number | undefined): void {
+  const ks = src.keysOf(p)
+  if (ks !== undefined) for (const k of [...ks]) src.remove(k, undefined, ver)
+}
+
+// an insert's row: [p] with the row's key in at, or [p, r]
+function insertKey(r: { key: readonly unknown[]; at?: unknown }, verb: string): RowKey {
+  const k = r.key
+  if (k.length === 2) return joinPair(...rowsKey(k, verb))
+  if (k.length === 1) {
+    if (r.at === undefined || r.at === null)
+      throw new Error(`data: ${verb}() insert at a partition [p] over rows in two levels names its row's key in at`)
+    return joinPair(stepOf(k[0], verb), stepOf(r.at, verb))
+  }
+  throw new Error(
+    `data: ${verb}() insert over rows in two levels names a partition with the row's key in at ([p], at: r), or a row ([p, r]) — a deeper insert writes the field instead`,
+  )
+}
+
+function applyV2Two(src: GroupedSource<any>, r: ChangeRecordV2): void {
+  if (r.type === 'move') throw new Error('data: ingest() move over rows in two levels — it has no order of its own')
+  const k = r.key
+  if (!Array.isArray(k)) throw new Error('data: ingest() v2 record over rows in two levels names its key as an array of steps')
+  if (r.type === 'insert') {
+    src.write(insertKey(r, 'ingest'), EMPTY_PATH, r.value)
+    return
+  }
+  if (r.type === 'update') {
+    if (k.length === 0) {
+      applyNested(src, r.value)
+      return
+    }
+    if (k.length === 1)
+      throw new Error(
+        `data: ingest() update at a partition [p] over rows in two levels — write its rows as row records ([p, r]), each its own`,
+      )
+    src.write(joinPair(...rowsKey(k, 'ingest')), pathBelow(k, 'ingest'), r.value)
+    return
+  }
+  if (r.type !== 'remove') throw new Error(`data: ingest() v2 record type ${JSON.stringify((r as { type?: unknown }).type)} is not one of update | insert | remove | move`)
+  if (k.length === 0) throw new Error('data: ingest() remove at [] over rows in two levels — remove a partition ([p]) or a row ([p, r])')
+  if (k.length === 1) {
+    removeRowsOf(src, stepOf(k[0], 'ingest'), undefined)
+    return
+  }
+  const sub = pathBelow(k, 'ingest')
+  src.remove(joinPair(...rowsKey(k, 'ingest')), sub.length > 0 ? sub : undefined)
+}
+
+// the whole nested value { [p]: { [r]: row } }, as a diff of the rows now
+function applyNested(src: GroupedSource<any>, value: unknown): void {
+  const next = (value ?? {}) as Record<string, unknown>
+  if (typeof next !== 'object' || Array.isArray(next))
+    throw new Error('data: ingest() whole-value update over rows in two levels carries { [partition]: { [row]: row } }')
+  for (const p of Object.keys(next)) {
+    const rows = next[p]
+    if (rows === null || typeof rows !== 'object' || Array.isArray(rows))
+      throw new Error(`data: ingest() whole-value update over rows in two levels carries each partition as { [row]: row } (partition ${JSON.stringify(p)})`)
+  }
+  const want = new Set<string>()
+  for (const p of Object.keys(next)) for (const r of Object.keys(next[p] as object)) want.add(joinPair(p, r))
+  for (const k of [...src.store.keys()]) if (!want.has(k as string)) src.remove(k)
+  for (const p of Object.keys(next)) {
+    const rows = next[p] as Record<string, unknown>
+    for (const r of Object.keys(rows)) src.write(joinPair(p, r), EMPTY_PATH, rows[r])
+  }
+}
+
+function applyHotTwo(src: GroupedSource<any>, r: HotRecord, ver: number | undefined): void {
+  const k = r.key
+  if (r.type === HOT.update) {
+    if (k.length === 0) throw new Error('data: lane() whole-source update (key []) — apply a keyed record or use ingest()')
+    if (k.length === 1)
+      throw new Error('data: lane() update at a partition [p] over rows in two levels — an update names a row ([p, r, ...path])')
+    src.write(joinPair(...rowsKey(k, 'lane')), pathBelow(k, 'lane'), r.value, undefined, ver)
+    return
+  }
+  if (r.type === HOT.remove) {
+    if (k.length === 0) throw new Error('data: lane() remove with empty key')
+    if (k.length === 1) {
+      removeRowsOf(src, stepOf(k[0], 'lane'), ver)
+      return
+    }
+    const sub = pathBelow(k, 'lane')
+    src.remove(joinPair(...rowsKey(k, 'lane')), sub.length > 0 ? sub : undefined, ver)
+    return
+  }
+  if (r.type === HOT.insert) {
+    src.write(insertKey(r, 'lane'), EMPTY_PATH, r.value, undefined, ver)
+    return
+  }
+  throw new Error(`data: lane() unknown record type ${r.type}`)
+}
+
 // ── the hot ingest lane (W7a): fero's frame-run shape, zero reshape ──────────
 //
 // ingest() sniffs the wire profile per record and routes v2 records through
@@ -396,6 +527,7 @@ function applyHot(src: SourceNode<any>, r: HotRecord, ver: number | undefined): 
 
 export function lane(target: IngestTarget, opts: IngestOpts = {}): HotLane {
   const src = resolveSource(target, 'lane')
+  const two = src instanceof GroupedSource ? src : null
   if (src.ordered)
     throw new Error('data: lane() serves object-born (keyed) sources — positional frames go through ingest()')
   const origin = opts.origin
@@ -412,7 +544,9 @@ export function lane(target: IngestTarget, opts: IngestOpts = {}): HotLane {
     const run = () => {
       for (let i = 0; i < records.length; i++) {
         try {
-          applyHot(src, records[i], versions === undefined ? undefined : versions[i])
+          const ver = versions === undefined ? undefined : versions[i]
+          if (two !== null) applyHotTwo(two, records[i], ver)
+          else applyHot(src, records[i], ver)
           applied++
         } catch (e) {
           ;(rejects ??= []).push({ index: i, record: records[i] as unknown as IngestRecord, error: e })
@@ -651,7 +785,7 @@ export function wireSink(
 ): SubscriptionHandle {
   const node = resolveNode(target)
   node.assertUsable() // a broken backed source throws now, not at a deferred attach
-  if (node.domain?.pair !== undefined) throw new Error('data: wireSink() over rows in two levels is not built yet')
+  if (node.domain?.pair !== undefined) throw oneKeyARow('wireSink()')
   const keyDomain = keyDomainOf(node)
   // attachSettled: a mid-batch wireSink defers the seq-0 snapshot emission +
   // connect to the batch's commit (clause 7 — the snapshot batch reflects the

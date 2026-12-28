@@ -130,7 +130,7 @@ export class Commit<T = unknown> {
   // object form's sinks and c.diff are given too
   recs(): readonly WireRecord[] {
     if (this.#recs !== null) return this.#recs
-    if (this.#pairs) throw pairRecords()
+    if (this.#pairs) throw oneKeyARow('c.recs() and c.text()')
     const rs = this.#batch !== null ? wireRecords(this.#batch) : (this.#firstRecs as WireRecord[])
     this.#firstRecs = null
     for (let i = 0; i < rs.length; i++) {
@@ -163,17 +163,17 @@ export function noBytes(this: unknown, k: string, v: unknown): unknown {
   return v
 }
 
-// A delta's partition: a family's translated delta carries it (kernel/
-// textkeys.ts); any other is the row's own key.
-// data 5, D3: a wire record names one key a row, and a row of a family of
-// rows in two levels has two (P3: refused until data-contract.2; T5 gives
-// this its words)
-export function pairRecords(): Error {
+// data 5, D3 (P3 (a)): a wire record and an object sink's batch name one
+// key a row, and a row of a family of rows in two levels has two; each is
+// refused on every node of the family with these words.
+export function oneKeyARow(what: string): Error {
   return new Error(
-    "data: c.recs() and c.text() over rows in two levels are not built yet — a wire record names one key a row; read each change from c.diff, which gives each row's partition beside its key",
+    `data: ${what} over rows in two levels — a wire record names one key a row, and a row here has two (its partition and its key): read each change from c.diff in connect(fn), which gives each row's partition beside its key, or take v2 records with connect(records)`,
   )
 }
 
+// A delta's partition: a family's translated delta carries it (kernel/
+// textkeys.ts); any other is the row's own key.
 function partitionOf(d: RowDelta<any> | OrderDelta): RowKey {
   const p = (d as { partition?: string }).partition
   return p !== undefined ? p : d.key

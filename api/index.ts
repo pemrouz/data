@@ -32,6 +32,8 @@ import { keyIn, readable } from '../kernel/textkeys.ts'
 import { bytesPerRow as storeBytesPerRow } from '../kernel/bytes.ts'
 import type { RowBacking } from '../seam/backing.ts'
 import { lensOf, ROOT_NODE } from './lens.ts'
+import { GroupedSource } from '../kernel/grouped.ts'
+import type { RowDomain } from '../kernel/node.ts'
 // data 5: the backing's calls, for a shell that implements them (fero
 // imports this one entry from source); their shipped twins are in
 // types/public.d.ts
@@ -199,7 +201,14 @@ export function handleFor(n: DataNode<any>): any {
 // lens at a path is refused (its node is its root's). Key: as at() takes it
 // there, or a whole number on an array-born source. A free function, not a
 // verb: no name is reserved for it.
-export function rowOf(target: unknown, key: RowKey): unknown {
+//
+// data 5, D3 (P4 (a)): over rows in two levels it takes two keys, the
+// partition's and the row's, at the root of the source or of a view over
+// every row (rowOf(d, p, r)), and one at a partition lens (rowOf(d.at(p),
+// r)) or at the root of a view inside one partition; any other count is
+// refused, naming the forms. Each key is text or a finite number (its
+// text). At one level the third argument is not read.
+export function rowOf(target: unknown, key: RowKey, row?: RowKey): unknown {
   // The hot path first, kept small so that it inlines: a plain source's
   // root lens, one read of the lens and one store probe (d[node].get(key)'s
   // cost). A lens's root node is a DataNode; of kind 'source' it is a
@@ -209,7 +218,7 @@ export function rowOf(target: unknown, key: RowKey): unknown {
   // before costs one check).
   const n = typeof target === 'function' ? ((target as any)[ROOT_NODE] as DataNode<any> | null | undefined) : undefined
   if (n != null && n.kind === 'source' && n.domain === null) return handOut(plainRow(n as SourceNode<any>, key))
-  return handOut(rowOfOther(target, key))
+  return handOut(rowOfOther(target, key, row))
 }
 
 // versionOf(target, key) (seam/index.ts), on the public entry: a lens at a
@@ -217,11 +226,72 @@ export function rowOf(target: unknown, key: RowKey): unknown {
 // would answer for the source's row `key`, whatever the lens's path. The
 // plain source's root lens stays the hot path: one read of the lens (a
 // guard's per-write cost).
-export function versionOf(target: IngestTarget, key: RowKey): number | undefined {
-  if (target instanceof SourceNode) return target.versionOf(key) // a raw SourceNode
+//
+// data 5, D3 (P4 (a)): over rows in two levels, versionOf(d, p, r) at the
+// root of the source, versionOf(d.at(p), r) at a partition lens; one key at
+// the root names a partition, which has no version, so it is refused,
+// naming the row's forms; a view is refused as at one level.
+export function versionOf(target: IngestTarget, key: RowKey, row?: RowKey): number | undefined {
+  if (target instanceof SourceNode) return target.domain === null ? target.versionOf(key) : twoVersion(target, [], key, row) // a raw SourceNode
   const n = typeof target === 'function' ? ((target as any)[ROOT_NODE] as DataNode<any> | null | undefined) : undefined
-  if (n instanceof SourceNode) return n.versionOf(key)
+  if (n instanceof SourceNode && n.domain === null) return n.versionOf(key)
+  const lens = lensAt(target)
+  if (lens !== null && lens.node instanceof GroupedSource) return twoVersion(lens.node, lens.path, key, row)
   return sourceVersionOf(lensNode(target, 'versionOf') as IngestTarget, key) // a backed source, or refused there
+}
+
+// ── rows in two levels (data 5, D3) ──────────────────────────────────────────
+
+const TWO_ROW_FORMS = 'rowOf(d, p, r) at the root of the source or of a view over every row, rowOf(d.at(p), r) at a partition or at the root of a view inside one partition'
+const TWO_VERSION_FORMS = 'versionOf(d, p, r) at the root of the source, or versionOf(d.at(p), r) at a partition'
+
+function stepText(call: string, k: unknown): string {
+  if (typeof k === 'string') return k
+  if (typeof k === 'number' && Number.isFinite(k)) return String(k)
+  throw new Error(`data: ${call}() over rows in two levels takes each key as text or a finite number (got ${k === null ? 'null' : typeof k})`)
+}
+
+// A row of a node of the family: path is the lens's (empty at a root);
+// the keys given are one, or two when row is not undefined.
+function twoRow(n: DataNode<any>, path: readonly unknown[], key: unknown, row: unknown): unknown {
+  const given = row === undefined ? 1 : 2
+  if (n.inPart !== null) {
+    // a view inside one partition: one key, its row's
+    if (path.length > 0 || given !== 1) throw new Error(`data: rowOf() over a view inside one partition takes one key, the row's — ${TWO_ROW_FORMS}`)
+    return viewRow(n, stepText('rowOf', key))
+  }
+  let p: string
+  let r: string
+  if (path.length === 0 && given === 2) {
+    p = stepText('rowOf', key)
+    r = stepText('rowOf', row)
+  } else if (path.length === 1 && given === 1) {
+    p = String(path[0])
+    r = stepText('rowOf', key)
+  } else if (path.length > 1) throw new Error(`data: rowOf() reads a row of a view, not of a path below it — a lens at a row reads with get() (${TWO_ROW_FORMS})`)
+  else throw new Error(`data: rowOf() over rows in two levels takes ${path.length === 0 ? 'two keys at the root' : 'one key at a partition'} (got ${given}) — ${TWO_ROW_FORMS}`)
+  if (n instanceof GroupedSource) return n.rowOf(p, r)
+  readable(n)
+  const k = (n.domain as RowDomain).pair!.keyOf(p, r)
+  return k === -1 ? undefined : n.rowAt(k)
+}
+
+function twoVersion(src: SourceNode<any>, path: readonly unknown[], key: unknown, row: unknown): number | undefined {
+  const given = row === undefined ? 1 : 2
+  let p: string
+  let r: string
+  if (path.length === 0 && given === 2) {
+    p = stepText('versionOf', key)
+    r = stepText('versionOf', row)
+  } else if (path.length === 1 && given === 1) {
+    p = String(path[0])
+    r = stepText('versionOf', key)
+  } else if (path.length === 0 && given === 1)
+    throw new Error(`data: versionOf() over rows in two levels reads a row's version, and one key names a partition, which has none — ${TWO_VERSION_FORMS}`)
+  else if (path.length > 1)
+    throw new Error(`data: versionOf() reads the version of a source's row, not of a path below it — ${TWO_VERSION_FORMS}`)
+  else throw new Error(`data: versionOf() over rows in two levels takes two keys at the root, one at a partition (got ${given}) — ${TWO_VERSION_FORMS}`)
+  return (src as GroupedSource<any>).versionOfPair(p, r)
 }
 
 // ── bytesPerRow (data 5, fero's data-store.9) ────────────────────────────────
@@ -267,8 +337,8 @@ function bytesRefused(n: unknown): never {
   )
 }
 
-function rowOfOther(target: unknown, key: RowKey): unknown {
-  if (target instanceof DataNode && target.domain?.pair !== undefined) return twoLevels('rowOf')
+function rowOfOther(target: unknown, key: RowKey, row?: RowKey): unknown {
+  if (target instanceof DataNode && target.domain?.pair !== undefined) return twoRow(target, [], key, row)
   if (target instanceof SourceNode) return plainRow(target, key) // a raw SourceNode
   // a backed source: one find() and a new frozen value; a broken one throws
   if (target instanceof BackedSource) return target.get(typeof key === 'string' ? key : String(key))
@@ -277,8 +347,10 @@ function rowOfOther(target: unknown, key: RowKey): unknown {
     return viewRow(target, typeof key === 'string' ? key : String(key))
   }
   // a lens that is not a plain source's root: its root's node, or refused
-  // at a path
-  if (lensAt(target) !== null) return rowOfOther(lensNode(target, 'rowOf'), key)
+  // at a path (over rows in two levels, a partition's lens reads its row)
+  const lens = lensAt(target)
+  if (lens !== null && lens.node.domain?.pair !== undefined) return twoRow(lens.node, lens.path, key, row)
+  if (lens !== null) return rowOfOther(lensNode(target, 'rowOf'), key)
   throw new Error(
     `data: rowOf() target must be a view — pass the root lens of a $() or backed() source or of any collection view, or a raw node (got ${target === null ? 'null' : Array.isArray(target) ? 'an array' : typeof target === 'object' ? 'an object that is not a node' : typeof target})`,
   )

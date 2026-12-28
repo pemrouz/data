@@ -95,7 +95,8 @@ import { DataNode, SourceNode, backedOf, lensAt, reheight, reup } from '../kerne
 import type { LensAt, SubscriptionHandle } from '../kernel/node.ts'
 import type { Runtime } from '../kernel/runtime.ts'
 import { Scope, currentScope, runInScope } from '../kernel/scope.ts'
-import { outward, type Outward } from '../kernel/textkeys.ts'
+import { eachOut, outward, type Outward } from '../kernel/textkeys.ts'
+import { joinPair } from '../kernel/pairkey.ts'
 // Benign module cycle: builders.ts imports el/text from here — both sides
 // only use the other's exports at CALL time (function declarations, hoisted).
 import { normChildren } from './builders.ts'
@@ -125,7 +126,7 @@ export interface RTextNode {
 export interface ListNode {
   readonly kind: 'list'
   readonly view: unknown // collection view: DataNode or handle
-  readonly rowFn: (row: any, key: RowKey) => VNode
+  readonly rowFn: (row: any, key: RowKey, partition?: string) => VNode // (partition: over rows in two levels)
 }
 export interface ComponentNode {
   readonly kind: 'component'
@@ -171,7 +172,7 @@ export function text(view: unknown, fn?: (v: any) => unknown): RTextNode {
   return { kind: 'rtext', view, fn: fn ?? null }
 }
 
-export function list(view: unknown, rowFn: (row: any, key: RowKey) => VNode): ListNode {
+export function list(view: unknown, rowFn: (row: any, key: RowKey, partition?: string) => VNode): ListNode {
   return { kind: 'list', view, rowFn }
 }
 
@@ -228,10 +229,7 @@ function readerOf(view: any): () => unknown {
   }
   // a lens reads as its get() does (the handle's [value] at the same path)
   const lens = lensAt(view)
-  if (lens !== null) {
-    if (lens.node.domain?.pair !== undefined) throw new Error('data: a DOM binding over rows in two levels is not built yet')
-    return () => lens.read()
-  }
+  if (lens !== null) return () => lens.read()
   if (view != null && view[NODE] instanceof DataNode) return () => view[VALUE]
   throw new Error('data/render: text() expects a scalar view or a lens')
 }
@@ -859,7 +857,7 @@ function materializeRowRoot(v: VNode, ctx: Ctx): Mounted {
 }
 
 interface RowRec {
-  key: RowKey
+  key: RowKey // the row's key as it goes out (its text key)
   el: any
   scope: Scope
   mounted: Mounted
@@ -872,9 +870,15 @@ class ListBinding {
   declare anchor: any // marker before which every row element is placed
   declare view: DataNode<any> // the user's view (domLinks, liveLists)
   declare src: Outward<any> // what the list reads: the view, or a numbered view's TextView (text keys)
-  declare rowFn: (row: any, key: RowKey) => VNode
+  declare rowFn: (row: any, key: RowKey, partition?: string) => VNode
+  // data 5, D3: a view of a family of rows in two levels over every row
+  // knows each row by its pair (joined, kernel/pairkey.ts: two partitions
+  // may hold one row key); recs and order are by that id. A view inside
+  // one partition knows them by key, its partition given to rowFn.
+  declare pairs: boolean
+  declare part: string | undefined
   declare recs: Map<RowKey, RowRec>
-  declare order: RowKey[] | null // mirror of the view's order channel
+  declare order: RowKey[] | null // mirror of the view's order channel (by id)
   declare sub: SubscriptionHandle
   declare boundary: BoundarySlot | null // nearest enclosing error boundary
   declare disposed: boolean
@@ -891,7 +895,13 @@ class ListBinding {
     // section 5 item 6): refused, before anything is made. A filter or map
     // of an ordered view has no order of its own (data 4), so the message
     // says to order last.
-    if (this.view.domain?.pair !== undefined) throw new Error('data: list() over rows in two levels is not built yet')
+    const fam = this.view.domain?.pair !== undefined
+    this.pairs = fam && this.view.inPart === null
+    this.part = fam ? (this.view.inPart ?? undefined) : undefined
+    if (fam && this.view.currentOrder() === null)
+      throw new Error(
+        'data: list() over an unordered view of rows in two levels — it has no order of its own to show its rows in; order the view (az or za, after any filter)',
+      )
     if (this.view.noArrival && this.view.currentOrder() === null)
       throw new Error(
         "data: list() over an unordered view whose rows came from a backed source — it would show its rows in the order they came, which is that server's row numbers' order; order the view last (az or za after any filter)",
@@ -907,9 +917,20 @@ class ListBinding {
     // (+ currentOrder when the view is ordered), then apply every commit.
     let snap: Map<RowKey, any>
     let ord: readonly RowKey[] | null
+    // over every row of a family: each row's id, key, row and partition, in
+    // the view's order
+    let all: { id: string; key: RowKey; row: unknown; p: string }[] | null = null
     try {
-      snap = this.src.snapshot()
-      ord = this.src.currentOrder()
+      if (this.pairs) {
+        const got: { id: string; key: RowKey; row: unknown; p: string }[] = []
+        eachOut(this.view, (k, row, p) => got.push({ id: joinPair(p as string, String(k)), key: k, row, p: p as string }))
+        all = got
+        snap = new Map()
+        ord = got.map((x) => x.id)
+      } else {
+        snap = this.src.snapshot()
+        ord = this.src.currentOrder()
+      }
     } catch (e) {
       this.anchor.remove()
       throw e
@@ -917,11 +938,18 @@ class ListBinding {
     this.order = ord === null ? null : ord.slice()
     const keys = ord ?? [...snap.keys()]
     try {
-      for (const k of keys) {
-        const rec = this.buildRow(k, snap.get(k))
-        this.recs.set(k, rec)
-        this.host.insertBefore(rec.el, this.anchor)
-      }
+      if (all !== null)
+        for (const x of all) {
+          const rec = this.buildRow(x.key, x.row, x.p)
+          this.recs.set(x.id, rec)
+          this.host.insertBefore(rec.el, this.anchor)
+        }
+      else
+        for (const k of keys) {
+          const rec = this.buildRow(k, snap.get(k), this.part)
+          this.recs.set(k, rec)
+          this.host.insertBefore(rec.el, this.anchor)
+        }
     } catch (e) {
       // Exception-safe construction: a mount-phase rowFn throw must leave no
       // ghosts — already-built rows (elements IN the real host, bindings in
@@ -959,11 +987,21 @@ class ListBinding {
   // are registered there and die with the row (removeEventListener, finally).
   // The row FN runs under runInScope(null, …) — it re-runs on updates, so it
   // is not a scope; onCleanup() inside one throws (wrap in a component).
-  private buildRow(key: RowKey, row: any): RowRec {
+  private buildRow(key: RowKey, row: any, part: string | undefined): RowRec {
     return this.buildRowFrom(
-      runInScope(null, () => this.rowFn(row, key)),
+      runInScope(null, () => (part === undefined ? this.rowFn(row, key) : this.rowFn(row, key, part))),
       key,
     )
+  }
+
+  // a delta's row as recs and order know it: its pair over every row of a
+  // family, else its key; and the partition rowFn is given
+  private idOf(d: { key: RowKey }): RowKey {
+    return this.pairs ? joinPair((d as { partition?: string }).partition as string, String(d.key)) : d.key
+  }
+
+  private partOf(d: { key: RowKey }): string | undefined {
+    return this.pairs ? (d as { partition?: string }).partition : this.part
   }
 
   private buildRowFrom(vnode: VNode, key: RowKey): RowRec {
@@ -997,30 +1035,32 @@ class ListBinding {
 
     // Row phase — membership + content.
     for (const d of batch.rows as readonly RowDelta<any>[]) {
+      const id = this.idOf(d)
       switch (d.op) {
         case 'add': {
-          const rec = this.buildRow(d.key, d.row)
-          this.recs.set(d.key, rec)
+          const rec = this.buildRow(d.key, d.row, this.partOf(d))
+          this.recs.set(id, rec)
           if (ordered) placeLater.push(rec) // placed by its orderInsert below
           else this.host.insertBefore(rec.el, this.anchor)
           break
         }
         case 'remove': {
-          const rec = this.recs.get(d.key)
+          const rec = this.recs.get(id)
           if (rec === undefined) break
-          this.recs.delete(d.key)
+          this.recs.delete(id)
           rec.scope.dispose()
           rec.el.remove()
           break
         }
         case 'update': {
-          const rec = this.recs.get(d.key)
+          const rec = this.recs.get(id)
           if (rec === undefined) break
           // Same null-scope discipline as buildRow: without it, an update
           // arriving while some scope is ambient (a write issued from inside
           // a component fn) would let a row fn's onCleanup register silently
           // on that foreign scope instead of throwing.
-          const next = runInScope(null, () => this.rowFn(d.row, d.key))
+          const part = this.partOf(d)
+          const next = runInScope(null, () => (part === undefined ? this.rowFn(d.row, d.key) : this.rowFn(d.row, d.key, part)))
           if (!patchRow(rec.mounted, next)) {
             // Structural change — rebuild the row IN PLACE (same list
             // position); the old row's scope (listeners, bindings) disposes.
@@ -1028,7 +1068,7 @@ class ListBinding {
             this.host.insertBefore(fresh.el, rec.el)
             rec.el.remove()
             rec.scope.dispose()
-            this.recs.set(d.key, fresh)
+            this.recs.set(id, fresh)
           }
           break
         }
@@ -1040,27 +1080,28 @@ class ListBinding {
       if (this.order === null) this.order = [] // view reveals itself as ordered
       const ord = this.order
       for (const od of batch.order as readonly OrderDelta[]) {
+        const id = this.idOf(od)
         switch (od.op) {
           case 'orderRemove': {
-            const i = ord[od.index] === od.key ? od.index : ord.indexOf(od.key)
+            const i = ord[od.index] === id ? od.index : ord.indexOf(id)
             if (i >= 0) ord.splice(i, 1)
             break
           }
           case 'orderInsert': {
             const i = od.index < 0 ? 0 : od.index > ord.length ? ord.length : od.index
-            ord.splice(i, 0, od.key)
-            const rec = this.recs.get(od.key)
+            ord.splice(i, 0, id)
+            const rec = this.recs.get(id)
             if (rec !== undefined) this.host.insertBefore(rec.el, this.nextPlaced(i + 1))
             break
           }
           case 'orderMove': {
             const from =
-              od.from !== undefined && ord[od.from] === od.key ? od.from : ord.indexOf(od.key)
+              od.from !== undefined && ord[od.from] === id ? od.from : ord.indexOf(id)
             if (from < 0) break
             ord.splice(from, 1)
             const i = od.index < 0 ? 0 : od.index > ord.length ? ord.length : od.index
-            ord.splice(i, 0, od.key)
-            const rec = this.recs.get(od.key)
+            ord.splice(i, 0, id)
+            const rec = this.recs.get(id)
             // THE move: one real insertBefore of the EXISTING element.
             if (rec !== undefined) this.host.insertBefore(rec.el, this.nextPlaced(i + 1))
             break

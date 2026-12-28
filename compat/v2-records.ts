@@ -13,10 +13,11 @@
 // against recorded v2 streams is the M2+ gate (see plans/v3/PLAN.md §7.6).
 
 import type { ChangeRecordV2 } from '../contract/index.ts'
-import type { CommitBatch, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
+import type { CommitBatch, OrderDelta, OriginToken, Path, RowDelta, RowKey } from '../contract/delta.ts'
 import { attachSettled, leafAt, setOwn } from '../kernel/node.ts'
 import type { DataNode, SubscriptionHandle } from '../kernel/node.ts'
-import { outward, type Outward } from '../kernel/textkeys.ts'
+import { joinPair } from '../kernel/pairkey.ts'
+import { eachOut, outward, type Outward } from '../kernel/textkeys.ts'
 import type { KeyEntry } from '../kernel/paths.ts'
 
 const sclone = (v: unknown) => (v === undefined ? v : structuredClone(v))
@@ -187,6 +188,105 @@ export class PathRecords implements KeyEntry<any> {
       if (newLeaf === undefined) out({ type: 'remove', key: [], value: clone(oldLeaf) })
       else out({ type: 'update', key: [], value: clone(newLeaf) })
     } // else: disjoint sibling path — not ours
+  }
+}
+
+// data 5, D3: the records of a node of a family of rows in two levels over
+// every row (the source, or a view of all of its rows), read through its
+// outward (each delta's row text where its key goes, its partition beside
+// it, in pair order). It opens with the value get() gives (first, from the
+// api), as one update at []. Unordered, each delta one level's record one
+// step down: an add an insert at [p] with the row's key in at, a remove at
+// [p, r], an update at [p, r, ...path] (a field's remove a remove there).
+// Ordered (an az/za over every row, whose value is its rows in order), one
+// level's records by place, as for any array value: each row known by its
+// pair (joined, kernel/pairkey.ts), since two partitions may hold one row
+// key.
+export class PairRecords<T> {
+  readonly wantsOrder = true
+  readonly origin: OriginToken | null
+  readonly out: (r: ChangeRecordV2) => void
+  private readonly c: (v: unknown) => unknown
+  private readonly order: string[] | null // ordered: each row's pair, in order
+
+  constructor(node: DataNode<T>, first: unknown, out: (r: ChangeRecordV2) => void, opts: V2SinkOpts = {}) {
+    this.out = out
+    this.origin = opts.origin ?? null
+    this.c = opts.clone === false ? ident : sclone
+    if (node.currentOrder() !== null) {
+      const order: string[] = []
+      eachOut(node, (k, _row, p) => order.push(joinPair(p as string, String(k))))
+      this.order = order
+    } else this.order = null
+    if (opts.initial !== false) out({ type: 'update', key: [], value: this.c(first) })
+  }
+
+  apply(batch: CommitBatch<T>): void {
+    const out = this.out
+    const c = this.c
+    const order = this.order
+    if (order === null) {
+      for (const d of batch.rows) {
+        const p = (d as { partition?: string }).partition as string
+        const r = String(d.key)
+        if (d.op === 'add') out({ type: 'insert', key: [p], value: c(d.row), at: r })
+        else if (d.op === 'remove') {
+          if (d.prev !== undefined) out({ type: 'remove', key: [p, r], value: c(d.prev) })
+        } else if (d.deleted === true && d.path.length > 0)
+          out({ type: 'remove', key: [p, r, ...d.path.map(String)], value: c(leafAt(d.prev, d.path)) })
+        else out({ type: 'update', key: [p, r, ...d.path.map(String)], value: c(d.path.length > 0 ? leafAt(d.row, d.path) : d.row) })
+      }
+      return
+    }
+    // by place, as V2RecordSink: the order deltas make the inserts, removes
+    // and moves at their indices; the updates left go at their row's index
+    const pairOf = (d: RowDelta<T> | OrderDelta): string => joinPair((d as { partition?: string }).partition as string, String(d.key))
+    const rows = new Map<string, RowDelta<T>>()
+    for (const d of batch.rows) rows.set(pairOf(d), d)
+    if (batch.order)
+      for (const od of batch.order) {
+        const id = pairOf(od)
+        const d = rows.get(id)
+        if (od.op === 'orderRemove') {
+          order.splice(od.index, 1)
+          if (d && d.op === 'remove') {
+            rows.delete(id)
+            if (d.prev !== undefined) out({ type: 'remove', key: [String(od.index)], value: c(d.prev) })
+          }
+        } else if (od.op === 'orderInsert') {
+          order.splice(od.index, 0, id)
+          if (d && d.op === 'add') {
+            rows.delete(id)
+            out({ type: 'insert', key: [], value: c(d.row), at: od.index })
+          }
+        } else {
+          out({ type: 'move', from: od.from!, to: od.index })
+          order.splice(od.from!, 1)
+          order.splice(od.index, 0, id)
+        }
+      }
+    for (const [id, d] of rows) {
+      if (d.op !== 'update') continue // (an add or a remove comes with its order delta)
+      const at = String(order.indexOf(id))
+      if (d.deleted === true && d.path.length > 0) out({ type: 'remove', key: [at, ...d.path.map(String)], value: c(leafAt(d.prev, d.path)) })
+      else out({ type: 'update', key: [at, ...d.path.map(String)], value: c(d.path.length > 0 ? leafAt(d.row, d.path) : d.row) })
+    }
+  }
+}
+
+// The records of one partition's rows (data 5, D3: a link at a partition
+// lens, and the root of a view inside one partition, keyed by row text):
+// an add an insert at [] with the row's key in at, a remove at [r], an
+// update at [r, ...path] (a field's remove a remove there). (A view inside
+// one partition goes through V2RecordSink: its outward gives row texts.)
+export function partRecords(diff: readonly RowDelta<unknown>[], out: (r: ChangeRecordV2) => void, c: (v: unknown) => unknown): void {
+  for (const d of diff) {
+    const r = String(d.key)
+    if (d.op === 'add') out({ type: 'insert', key: [], value: c(d.row), at: r })
+    else if (d.op === 'remove') {
+      if (d.prev !== undefined) out({ type: 'remove', key: [r], value: c(d.prev) })
+    } else if (d.deleted === true && d.path.length > 0) out({ type: 'remove', key: [r, ...d.path.map(String)], value: c(leafAt(d.prev, d.path)) })
+    else out({ type: 'update', key: [r, ...d.path.map(String)], value: c(d.path.length > 0 ? leafAt(d.row, d.path) : d.row) })
   }
 }
 

@@ -71,8 +71,8 @@ import { connectKey, connectPart, PartReader, type KeyEntry, type PartSlot, type
 import { eachOut, edgeKeyOut, keyIn, keyOut, materializeOut, outward, readable } from '../kernel/textkeys.ts'
 import type { CommitBatch, OriginToken, Path, RowDelta, RowKey, UpdateDelta } from '../contract/delta.ts'
 import { RESERVED, type ChangeRecordV2 } from '../contract/index.ts'
-import { materialize, PathRecords, V2RecordSink, type V2SinkOpts } from '../compat/v2-records.ts'
-import { commitSink, noBytes, partCommitOf, partFirstOf, type Commit, type DiffEntry } from '../seam/commit.ts'
+import { materialize, PairRecords, partRecords, PathRecords, V2RecordSink, type V2SinkOpts } from '../compat/v2-records.ts'
+import { commitSink, noBytes, oneKeyARow, partCommitOf, partFirstOf, type Commit, type DiffEntry } from '../seam/commit.ts'
 import { raf as rafWriter, mirror as makeMirror, MirrorNode } from '../render/index.ts'
 import { ingest as seamIngest } from '../seam/index.ts'
 import { BackedSource } from '../seam/backed.ts'
@@ -210,17 +210,47 @@ class At implements LensAt {
     const root = rootOf(t)
     const n = root.node
     if (n.kind === 'scalar') throw new Error(`data: scalar views have no children (reading .${pathOf(t).join('.')})`)
-    if (n.domain?.pair !== undefined) throw notBuilt('a DOM binding')
-    const key = firstKey(t)
-    const entry = new Follow(subOf(t), last, tell)
+    let entry: { last: unknown }
+    let file: () => SubscriptionHandle
+    let read: () => unknown
+    if (n.domain?.pair !== undefined) {
+      // data 5, D3: a family's lens: a partition's reader, or a reader of
+      // the row's pair inside
+      const steps = pathOf(t)
+      if (n.inPart !== null) {
+        const f = new Follow(subOf(t), last, tell)
+        const inside = keyIn(n, String(steps[0])) as RowKey
+        entry = f
+        file = () => connectKey(n, inside, f)
+        read = () => readOn(t)
+      } else if (steps.length === 1) {
+        const p = String(steps[0])
+        const f = { last }
+        entry = f
+        file = () => connectPart(n, p, (at, born, slot: PartSlot<any>, index: PathIndex<any>) => new PartFollow(t, f, tell, at, born, slot, index))
+        read = () => readOn2(t)
+      } else {
+        const f = new Follow(below(steps), last, tell)
+        const key = pairKey(n, String(steps[0]), String(steps[1])) as RowKey
+        entry = f
+        file = () => connectKey(n, key, f)
+        read = () => readOn2(t)
+      }
+    } else {
+      const key = firstKey(t)
+      const f = new Follow(subOf(t), last, tell)
+      entry = f
+      file = () => fileReader(n, root, key, f)
+      read = () => readOn(t)
+    }
     const rt = n.runtime
-    if (!rt.midBatch) return fileReader(n, root, key, entry)
+    if (!rt.midBatch) return file()
     let sub: SubscriptionHandle | null = null
     let dead = false
     rt.attachWhenSettled(() => {
       if (dead) return
-      sub = fileReader(n, root, key, entry)
-      const v = readOn(t)
+      sub = file()
+      const v = read()
       if (Object.is(v, entry.last)) return
       entry.last = v
       tell(v)
@@ -1352,6 +1382,28 @@ class PathLink implements KeyEntry<any> {
 // the value it holds (Object.is), and never for a write beside the path
 // (where the value can differ only through a row that was no object: it
 // is held, with no call, as a link holds it).
+// A DOM binding's reader of one partition (data 5, D3): told when a row of
+// the partition changes, it reads the partition's value again and tells it
+// when it is not the value it last told (a partition's value is a new
+// object each read; undefined, with no row, is the same).
+class PartFollow extends PartReader<any> {
+  readonly t: Target
+  readonly f: { last: unknown }
+  readonly fn: (v: unknown) => void
+  constructor(t: Target, f: { last: unknown }, fn: (v: unknown) => void, at: number, born: number, slot: PartSlot<any>, index: PathIndex<any>) {
+    super(null, at, born, slot, index)
+    this.t = t
+    this.f = f
+    this.fn = fn
+  }
+  tell(): void {
+    const v = readOn2(this.t)
+    if (Object.is(v, this.f.last)) return
+    this.f.last = v
+    this.fn(v)
+  }
+}
+
 class Follow implements KeyEntry<any> {
   readonly origin = null
   readonly rest: Path
@@ -1712,7 +1764,7 @@ function connectRecords(on: Target, self: unknown, arr: ChangeRecordV2[], opts: 
     arr.push(r)
   }
   const v2: V2SinkOpts = { origin: opts.origin, clone: opts.clone, initial: opts.initial }
-  if (n.domain?.pair !== undefined) throw notBuilt('connect(records)')
+  if (isPairs(n)) return pairsRecords(on, n, push, v2, opts)
   if (on[UP] === null) {
     n.assertUsable()
     const core = new Core(self, null)
@@ -1732,11 +1784,88 @@ function connectRecords(on: Target, self: unknown, arr: ChangeRecordV2[], opts: 
   const core = new Core(undefined, on)
   const h = new Link(core)
   if (!begin(core, opts.signal)) return h
+  // data 5, D3: a view inside one partition keys its rows by the pair
+  // inside (as pathLink files its reader)
+  const inPart = n.domain?.pair !== undefined
   attachLink(core, n, () => {
     if (opts.initial) push({ type: 'update', key: [], value: clone(readOn(on)) })
-    return fileReader(n, root, key, new PathRecords(push, rest, clone, opts.origin))
+    const entry = new PathRecords(push, rest, clone, opts.origin)
+    if (inPart) return unowned(() => connectKey(n, keyIn(n, String(key)) as RowKey, entry))
+    return fileReader(n, root, key, entry)
   })
   return h
+}
+
+// connect(records) on a lens of a family of rows in two levels over every
+// row (data 5, D3): at the root, PairRecords (compat/v2-records.ts); at a
+// partition, a partition's reader in the node's path index giving the
+// partition's records one step up (keys [r, ...path]); at a row and below,
+// a reader of the row's key giving records relative to the lens, as at one
+// level. Each opens with the value at the lens (opts.initial). On a node
+// disposed or cut off, a partition's records hold that first record only
+// (no reader is filed), as its link's calls do.
+function pairsRecords(on: Target, n: DataNode<any>, push: (r: ChangeRecordV2) => void, v2: V2SinkOpts, opts: LinkOpts): Link {
+  n.assertUsable()
+  const steps = pathOf(on)
+  const clone = opts.clone ? cloned : asIs
+  const core = new Core(undefined, on)
+  const h = new Link(core)
+  if (!begin(core, opts.signal)) return h
+  if (steps.length === 0) {
+    attachLink(core, n, () => {
+      const e = outward(n)
+      const sink = new PairRecords(n, readOn2(on), push, v2)
+      return unowned(() => e.connect(sink))
+    })
+    return h
+  }
+  const p = String(steps[0])
+  if (steps.length === 1) {
+    const gone = n.disposed || n.held ? readOn2(on) : NOT_YET
+    attachLink(core, n, () => {
+      if (opts.initial) push({ type: 'update', key: [], value: clone(gone !== NOT_YET ? gone : readOn2(on)) })
+      if (core.ended || gone !== NOT_YET || n.disposed || n.held) return NO_SUB
+      return unowned(() => connectPart(n, p, (at, born, slot: PartSlot<any>, index: PathIndex<any>) => new PartRecordsReader(n, p, push, clone, opts.origin, at, born, slot, index)))
+    })
+    return h
+  }
+  const key = pairKey(n, p, String(steps[1])) as RowKey
+  const rest = below(steps)
+  attachLink(core, n, () => {
+    if (opts.initial) push({ type: 'update', key: [], value: clone(readOn2(on)) })
+    return unowned(() => connectKey(n, key, new PathRecords(push, rest, clone, opts.origin)))
+  })
+  return h
+}
+
+const NOT_YET: unknown = Symbol('not read')
+
+// a partition's records reader: its partition's c.diff as records
+class PartRecordsReader extends PartReader<any> {
+  readonly n: DataNode<any>
+  readonly p: string
+  readonly push: (r: ChangeRecordV2) => void
+  readonly clone: <V>(v: V) => V
+  constructor(
+    n: DataNode<any>,
+    p: string,
+    push: (r: ChangeRecordV2) => void,
+    clone: <V>(v: V) => V,
+    origin: OriginToken | null,
+    at: number,
+    born: number,
+    slot: PartSlot<any>,
+    index: PathIndex<any>,
+  ) {
+    super(origin, at, born, slot, index)
+    this.n = n
+    this.p = p
+    this.push = push
+    this.clone = clone
+  }
+  tell(b: CommitBatch<any>, origin: OriginToken): void {
+    partRecords(partCommitOf(this.n, this.p, b, origin, this.slot).diff, this.push, this.clone)
+  }
 }
 
 const cloned = <V>(v: V): V => (v === undefined ? v : (structuredClone(v) as V))
@@ -1745,7 +1874,7 @@ const cloned = <V>(v: V): V => (v === undefined ? v : (structuredClone(v) as V))
 // as the handle keeps it: on a root, read again in each commit of the view;
 // at a path, a path link (data's rule).
 function connectProp(on: Target, self: unknown, obj: Record<string, unknown>, prop: string, opts: LinkOpts): Link {
-  if (rootOf(on).node.domain?.pair !== undefined) throw notBuilt('connect(obj, prop)')
+  if (isPairs(rootOf(on).node)) return pairsProp(on, self, obj, prop, opts)
   if (on[UP] !== null)
     return pathLink(on, rootOf(on), (v) => {
       obj[prop] = v
@@ -1770,6 +1899,33 @@ function connectProp(on: Target, self: unknown, obj: Record<string, unknown>, pr
   return h
 }
 
+// connect(obj, prop) on a lens of a family over every row (data 5, D3):
+// at the root obj[prop] is the value get() gives, set at once and in each
+// commit of the node; at a partition, its value, set at once and in each
+// commit that changes a row of it (a partition's reader); at a row and
+// below, a path link.
+function pairsProp(on: Target, self: unknown, obj: Record<string, unknown>, prop: string, opts: LinkOpts): Link {
+  const n = rootOf(on).node
+  const steps = pathOf(on)
+  const set = (): void => {
+    obj[prop] = readOn2(on)
+  }
+  if (steps.length === 1) return partLink(n, String(steps[0]), self, set, opts)
+  if (steps.length > 1)
+    return pathLink2(on, n, String(steps[0]), String(steps[1]), below(steps), (v) => {
+      obj[prop] = v
+    }, opts)
+  n.assertUsable()
+  const core = new Core(self, null)
+  const h = new Link(core)
+  if (!begin(core, opts.signal)) return h
+  attachLink(core, n, () => {
+    set()
+    return unowned(() => n.connect({ wantsOrder: false, origin: null, apply: set }))
+  })
+  return h
+}
+
 // sink(obj): the object form, as the handle's (L7: it stays sink(obj) until
 // part 1's open point on it is answered). sink(fn) is connect(fn) now.
 function sinkVerb(on: Target, args: unknown[]): SubscriptionHandle {
@@ -1781,7 +1937,7 @@ function sinkVerb(on: Target, args: unknown[]): SubscriptionHandle {
   if (typeof s?.apply !== 'function') throw new Error('data: sink() takes { apply(batch), wantsOrder?, origin?, init? }')
   const n = (on[KEY] as Root).node
   if (n.kind === 'scalar') throw new Error('data: sink() attaches to collection views — follow a scalar with connect(fn)')
-  if (n.domain?.pair !== undefined) throw notBuilt('sink(obj)')
+  if (n.domain?.pair !== undefined) throw oneKeyARow('sink(obj)')
   n.assertUsable()
   return attachSettled(n.runtime, () => {
     const e = outward(n)
@@ -1805,10 +1961,6 @@ function sinkVerb(on: Target, args: unknown[]): SubscriptionHandle {
 
 function isPairs(n: DataNode<any>): boolean {
   return n.domain?.pair !== undefined && n.inPart === null
-}
-
-function notBuilt(what: string): Error {
-  return new Error(`data: ${what} over rows in two levels is not built yet`)
 }
 
 function rootWrite2(name: string): Error {
@@ -2058,7 +2210,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
       writable2(n)
       return (n as GroupedSource<any>).insert()
     case 'ingest':
-      if (L === 0 && n instanceof GroupedSource) throw notBuilt('ingest() and the lane')
+      if (L === 0 && n instanceof GroupedSource) return seamIngest(n, args[0] as any, args[1] as any)
       throw new Error(`data: ingest() applies to a source root`)
     case 'promote':
       if (L === 0 && n instanceof GroupedSource) return undefined // made with its index
@@ -2070,8 +2222,7 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
     case 'past':
       return verb(on, name, args, self) // their refusals, as at one level
     case 'sink':
-      if (typeof args[0] === 'function') return verb(on, name, args, self)
-      throw notBuilt('sink(obj)')
+      return verb(on, name, args, self) // sink(fn)'s words, and sink(obj)'s refusal
     case 'connect': {
       const a = args[0]
       const fnForm = args.length === 0 || typeof a === 'function' || (args.length === 1 && isPlainObject(a))
