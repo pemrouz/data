@@ -283,3 +283,170 @@ export async function linksReading(): Promise<LinksReading> {
     ratioB,
   }
 }
+
+// ── recorded, not judged: the frame's last speed row ────────────────────────
+//
+// In a process of its own (`--recorded`), each case on a runtime of its
+// own, 5 runs taking turns, a full GC before each; each number the median
+// of the runs, the lowest and the highest given:
+// - an operator at a partition over the same operator on a depth-1 source
+//   of its rows: 10^5 rows in 1,000 partitions of 100 (row i in partition
+//   i mod 1,000), d.at('p7').filter(fn) with a link, against $(p7's 100
+//   rows).filter(fn) with a link; ns a write (a kept leaf lens's set(v) over
+//   the partition's rows in turn, 100,000 writes a run), and ms to make the
+//   view and its link (the link's first call, then both ended);
+// - a whole view's each() over 10^5 rows in 1,000 partitions, over flat's:
+//   d.filter(() => true).each(fn) against the same over one source keyed
+//   `p/r`, ms a pass (21 passes a run, their median);
+// - bytes a watched partition: 10^5 rows in 10,000 partitions, the heap
+//   after a full collection with a link on every partition less the heap
+//   before, over 10,000.
+// The build of a source of two levels made of 10^6 rows, and its bytes a
+// row over a source keyed by row text alone, are the grid's (lines 1, 2).
+
+export interface RecordedReading {
+  opTwo: number[] // ns a write, the filter at a partition, each run
+  opOne: number[] // ns a write, the same filter on a depth-1 source
+  opRatio: number[]
+  makeTwo: number[] // ms, the view at a partition and its link
+  makeOne: number[]
+  eachTwo: number[] // ms a pass of each() over every row
+  eachFlat: number[]
+  eachRatio: number[]
+  watched: number[] // B a watched partition
+  told: boolean // every link called as its writes say (a check of the reading)
+}
+
+export async function recordedReading(): Promise<RecordedReading> {
+  const g = (globalThis as { gc?: () => void }).gc
+  if (g === undefined) throw new Error('m8-two: run with --expose-gc')
+  const gc = (): void => {
+    g()
+    g()
+  }
+  const { Runtime: RT } = await import('../kernel/runtime.ts')
+  const { SourceNode } = await import('../kernel/node.ts')
+  const N = 100_000
+  const RUNS = 5
+  const row = (i: number) => ({ name: 'user-' + i, email: 'u' + i + '.example.com', region: 'r' + (i % 16), room: i % 100, n: i, active: (i & 1) === 0, tags: ['a', 'b'] })
+  const rOf = (i: number): string => 'm' + i
+  const nested = (P: number): Record<string, Record<string, unknown>> => {
+    const v: Record<string, Record<string, unknown>> = {}
+    for (let i = 0; i < N; i++) (v['p' + (i % P)] ??= {})[rOf(i)] = row(i)
+    return v
+  }
+  const keep = (r: any): boolean => (r.n & 1) === 0
+  let told = true
+  // an operator at a partition, and the same on a depth-1 source
+  const opCase = (two: boolean) => {
+    const rt = new RT()
+    const v = nested(1_000)
+    const d = two ? lensOf(new GroupedSource<any>(rt, v)) : lensOf(new SourceNode<any>(rt, v.p7))
+    const at = (r: string, f: string) => (two ? d.at('p7', r, f) : d.at(r, f))
+    const leaves = Object.keys(v.p7).map((r) => at(r, 'n'))
+    let calls = 0
+    const view = two ? d.at('p7').filter(keep) : d.filter(keep)
+    view.connect(() => {
+      calls++
+    })
+    return { rt, d, leaves, view, calls: () => calls, cursor: 0, v: 1e9, writes: 0 }
+  }
+  const W = 100_000
+  const opRun = (c: ReturnType<typeof opCase>): number => {
+    const leaves = c.leaves
+    let i = c.cursor
+    let v = c.v
+    const t0 = process.hrtime.bigint()
+    for (let x = 0; x < W; x++) {
+      leaves[i].set(++v)
+      if (++i === leaves.length) i = 0
+    }
+    const ns = Number(process.hrtime.bigint() - t0) / W
+    c.cursor = i
+    c.v = v
+    c.writes += W
+    return ns
+  }
+  const makeRun = (c: ReturnType<typeof opCase>, two: boolean): number => {
+    const t0 = process.hrtime.bigint()
+    const view = two ? c.d.at('p7').filter((r: any) => r.n >= 0) : c.d.filter((r: any) => r.n >= 0)
+    const l = view.connect(() => {})
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6
+    l.disconnect()
+    view.dispose()
+    return ms
+  }
+  // each() over every row
+  const eachCase = (two: boolean) => {
+    const rt = new RT()
+    const v = nested(1_000)
+    let src: any
+    if (two) src = new GroupedSource<any>(rt, v)
+    else {
+      const o: Record<string, unknown> = {}
+      for (const p in v) for (const r in v[p]) o[p + '/' + r] = v[p][r]
+      src = new SourceNode<any>(rt, o)
+    }
+    return lensOf(src).filter(() => true)
+  }
+  const eachRun = (view: any): number => {
+    const ms: number[] = []
+    let n = 0
+    for (let k = 0; k < 21; k++) {
+      const t0 = process.hrtime.bigint()
+      view.each(() => {
+        n++
+      })
+      ms.push(Number(process.hrtime.bigint() - t0) / 1e6)
+    }
+    if (n !== 21 * N) told = false
+    return med(ms)
+  }
+  const watchedRun = (): number => {
+    const rt = new RT()
+    const d = lensOf(new GroupedSource<any>(rt, nested(10_000)))
+    gc()
+    const h0 = process.memoryUsage().heapUsed
+    const links: any[] = new Array(10_000)
+    for (let p = 0; p < 10_000; p++) links[p] = d.at('p' + p).connect(() => {})
+    gc()
+    const h1 = process.memoryUsage().heapUsed
+    for (const l of links) l.disconnect()
+    return (h1 - h0) / 10_000
+  }
+  const c2 = opCase(true)
+  const c1 = opCase(false)
+  const e2 = eachCase(true)
+  const e1 = eachCase(false)
+  opRun(c2)
+  opRun(c1)
+  eachRun(e2)
+  eachRun(e1)
+  const out: RecordedReading = { opTwo: [], opOne: [], opRatio: [], makeTwo: [], makeOne: [], eachTwo: [], eachFlat: [], eachRatio: [], watched: [], told: true }
+  for (let r = 0; r < RUNS; r++) {
+    const first = r % 2 === 0
+    for (const two of first ? [true, false] : [false, true]) {
+      gc()
+      ;(two ? out.opTwo : out.opOne).push(opRun(two ? c2 : c1))
+      gc()
+      ;(two ? out.makeTwo : out.makeOne).push(makeRun(two ? c2 : c1, two))
+      gc()
+      ;(two ? out.eachTwo : out.eachFlat).push(eachRun(two ? e2 : e1))
+    }
+    out.opRatio.push(out.opTwo[r] / out.opOne[r])
+    out.eachRatio.push(out.eachTwo[r] / out.eachFlat[r])
+    out.watched.push(watchedRun())
+  }
+  // each write into p7 changes a kept row (n stays even or odd by turns, so
+  // half the rows' writes go in or out of the view): the link is told at
+  // least once for its making, and no more than once a write
+  for (const c of [c2, c1]) if (c.calls() < 1 || c.calls() > 1 + c.writes) told = false
+  out.told = told
+  return out
+}
+
+function med(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b)
+  const m = s.length >> 1
+  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2
+}

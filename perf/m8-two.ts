@@ -54,7 +54,10 @@
 //      partitions it touched
 // Recorded, not judged: the build of each store
 // (a source of two levels made of 10^6 rows among them), the bytes a row of
-// each store over the rows alone, and two's bytes a row over rowtext's.
+// each store over the rows alone, and two's bytes a row over rowtext's;
+// and, in a process of their own (perf/m8-two-way.ts, recordedReading), a
+// filter at a partition over the same on a depth-1 source of its rows, a
+// view's each() over every row over flat's, and bytes a watched partition.
 //
 // Decided (the frame leaves these open; fixed here, before any kernel
 // code, in the commit that reads the base):
@@ -79,13 +82,14 @@
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m8-two.ts
 //   (M8_ONLY=<rows>/<rows a partition> reads one cell, for the speed work;
-//   lines 6 and 7 then run only with M8_LINKS=1)
+//   lines 6 and 7 then run only with M8_LINKS=1, the recorded row only
+//   with M8_REC=1)
 
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import type { LinksReading } from './m8-two-way.ts'
+import type { LinksReading, RecordedReading } from './m8-two-way.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
@@ -490,6 +494,26 @@ async function gate(): Promise<boolean> {
         `with 10,000 links ${f0(med(l.nsKb))} (${f0(Math.min(...l.nsKb))} to ${f0(Math.max(...l.nsKb))}); over none ${span(l.ratioB, 3)}`,
     )
   }
+  // the frame's last speed row, recorded and not judged (perf/m8-two-way.ts)
+  if (HAS_TWO && (only === undefined || process.env.M8_REC === '1')) {
+    const out = spawnSync(
+      process.execPath,
+      ['--experimental-strip-types', '--no-warnings', '--expose-gc', '--max-old-space-size=8192', fileURLToPath(import.meta.url), '--recorded'],
+      { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 20 },
+    )
+    if (out.status !== 0) throw new Error(`m8-two: the recorded reading failed:\n${out.stderr}`)
+    const r = JSON.parse(out.stdout.trim().split('\n').pop() as string) as RecordedReading
+    console.log(`m8-two: recorded ${JSON.stringify(r)}`)
+    if (!r.told) throw new Error('m8-two: the recorded reading miscounted its links or its passes')
+    console.log(
+      `m8-two: recorded, not judged: a filter at a partition over the same on a depth-1 source of its 100 rows (10^5 rows, 1,000 partitions), ${r.opRatio.length} runs: ` +
+        `ns a write ${span(r.opTwo)} against ${span(r.opOne)}, over it ${span(r.opRatio, 3)}; its making and its link's first call ${span(r.makeTwo, 3)} ms against ${span(r.makeOne, 3)} ms`,
+    )
+    console.log(
+      `m8-two: recorded, not judged: each() of a view over every row, 10^5 rows in 1,000 partitions: ${span(r.eachTwo, 2)} ms a pass, flat's ${span(r.eachFlat, 2)} ms; over flat's ${span(r.eachRatio, 3)}`,
+    )
+    console.log(`m8-two: recorded, not judged: bytes a watched partition (a link on each of 10,000, 10^5 rows): ${span(r.watched)} B`)
+  }
   const keys = [...got.values()].flat().map((r) => r.keyExtra)
   const most = Math.max(...keys)
   if (HAS_TWO) judge(`line 5, a record's key in JSON over flat's p/r (≤ ${KEY_BAR} B, counted)`, `+${most} B`, most <= KEY_BAR)
@@ -503,6 +527,10 @@ if (argv[0] === '--child') await child(argv[1], Number(argv[2]), Number(argv[3])
 else if (argv[0] === '--links') {
   const { linksReading } = await import('./m8-two-way.ts')
   console.log(JSON.stringify(await linksReading()))
+}
+else if (argv[0] === '--recorded') {
+  const { recordedReading } = await import('./m8-two-way.ts')
+  console.log(JSON.stringify(await recordedReading()))
 }
 else {
   const ok = await gate()
