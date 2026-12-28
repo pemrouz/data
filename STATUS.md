@@ -7624,6 +7624,14 @@ checks that read `domain` took it for a view of one level.
   rows in two levels — a view of rows keys them by pair, partition then
   row, a bucket view by its buckets, and a set operator joins its
   operands by key; take views of one kind".
+- Decided: the DOM's refusals of an unordered view of the family (a
+  `list()` over one, and a mirror under a list moved to one) read the
+  family's mark too, so a bucket view's and a distinct's are refused in
+  the words of rows in two levels, never a backed source's. The
+  mirror's, a new text beside list()'s: "data: mirror.set() to an
+  unordered view of rows in two levels, under a DOM list — it has no
+  order of its own to show its rows in; order the view (az or za, after
+  any filter)".
 
 **A source's partition lens where a view is taken** (the second
 finding: a union refuses a bare partition lens).
