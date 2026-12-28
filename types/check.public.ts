@@ -642,6 +642,15 @@ const servedRoom: ReadonlyPartition<Msg> = served.at('general') // expect: its p
 const servedLatest: InPartition<Msg, true> = served.at('general').za('at')
 const servedMsg: Msg | undefined = rowOf(served, 'general', 'm1')
 const servedVer: number | undefined = versionOf(served, 'general', 'm1')
+const chatBytes: number | undefined = bytesPerRow(chat) // expect: a source of two levels counts its store, its partition index among it
+// @ts-expect-error — bytesPerRow counts a whole store: a partition's rows share their source's (the runtime refuses it too)
+bytesPerRow(chat.at('general'))
+// @ts-expect-error — nor a view over every row
+bytesPerRow(timeline)
+// @ts-expect-error — nor a view inside one partition
+bytesPerRow(latest)
+// @ts-expect-error — nor a backed source of two levels: its rows live in its backing
+bytesPerRow(served)
 // @ts-expect-error — no operator at a row of two levels (one runs on a root or a partition)
 chat.at('general', 'm1').filter(() => true)
 // @ts-expect-error — nor at a row reached by steps
@@ -689,4 +698,4 @@ served.at('general').set({})
 void chatAgain; void chatLens; void rooms; void roomsNow; void room; void roomLens; void msg; void msgText; void viaAt; void roomRaf
 void took; void latestRows; void mineRows; void roomCount; void timelineRows; void timelineRoom; void timelineRoomRows; void texts; void total2
 void ids; void byLength; void nested; void both2; void chatLink; void roomLink; void snap2; void firstMsg; void rowOf2; void rowOfRoom
-void rowOfIn; void rowOfAll; void verOf2; void msgList; void msgList2; void servedLens; void servedRoom; void servedLatest; void servedMsg; void servedVer
+void chatBytes; void rowOfIn; void rowOfAll; void verOf2; void msgList; void msgList2; void servedLens; void servedRoom; void servedLatest; void servedMsg; void servedVer

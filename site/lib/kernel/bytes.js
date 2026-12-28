@@ -11,10 +11,16 @@
 // - its key's text, and the key Map, the two slot arrays, the version
 //   column, an array-born source's order, an adopted object's own table and
 //   its key list, with their spare room; the slots of removed rows not yet
-//   compacted, whose keys' texts are kept until then.
-// Left out: views, handles, closures, a batch's pending writes, and what a
-// source holds whatever its size (its node, its handle, its tables while
-// empty). A value reached twice is counted each time: the safe side.
+//   compacted, whose keys' texts are kept until then;
+// - data 5, D3: over rows in two levels (one store a source, its rows keyed
+//   by the pair joined), the partition index too: each partition's Set of
+//   keys and its text, a share of them a row (partShare), and the index's
+//   Map, its room and each Set's as V8 grows a table that only gains keys
+//   (setBytes).
+// Left out: views, handles, closures, a batch's pending writes, the path
+// index's tag column (its readers'), and what a source holds whatever its
+// size (its node, its handle, its tables while empty). A value reached
+// twice is counted each time: the safe side.
 //
 // The costs are V8's on 64-bit Node (fields of 8 bytes), for values made as
 // fero's client codec and data's decodeValue make them: an object made empty
@@ -44,6 +50,7 @@
 
                                                   
                                            
+import { partEscOf } from './pairkey.js'
 
 export const WHOLE = 1024 // a store of this many live rows or fewer is walked whole
 export const DRAWS = 256 // past them, the rows drawn
@@ -61,6 +68,7 @@ export function bytesPerRow(src                 )                     {
   let read = 0 // the rows read, put in ROWS
   let keys = 0 // their keys' bytes
   let held = 0 // the key texts the store holds (live, and removed slots')
+  let shares = 0 // the rows' shares of their partitions in the index (two levels)
   let tables = 0
   if (st.ident) {
     // array-born, its array the slots: key i is slot i, no key kept
@@ -105,11 +113,13 @@ export function bytesPerRow(src                 )                     {
     const slots = st.slots
     const slotKey = st.slotKey
     const keySlot = st.keySlot
+    const parts = st.parts
     const len = slots.length
     if (live <= WHOLE)
       keySlot.forEach((s, k) => {
         ROWS[read++] = slots[s]
         keys += keyBytes(k)
+        if (parts !== null) shares += partShare(parts, k          )
       })
     else {
       let x = SEED
@@ -128,6 +138,7 @@ export function bytesPerRow(src                 )                     {
         if (row === undefined && keySlot.get(slotKey[s]) !== s) continue
         ROWS[read++] = row
         keys += keyBytes(slotKey[s])
+        if (parts !== null) shares += partShare(parts, slotKey[s]          )
       }
       // No draw live (the store compacts once half its slots are removed,
       // so only removes that fall on the draws themselves do this): the
@@ -136,11 +147,13 @@ export function bytesPerRow(src                 )                     {
         for (const [k, s] of keySlot) {
           ROWS[read++] = slots[s]
           keys += keyBytes(k)
+          if (parts !== null) shares += partShare(parts, k          )
           if (read === DRAWS) break
         }
     }
     held = len // every slot keeps its key until the slots are compacted
     tables = mapBytes(st.room) + 2 * arrayBytes(len)
+    if (parts !== null) tables += mapBytes(pow2(parts.size)) // the partition index's Map (setBytes says its room)
   }
   let mean = 0
   try {
@@ -151,7 +164,44 @@ export function bytesPerRow(src                 )                     {
   }
   if (st.vers !== null) tables += st.vers.byteLength
   if (src.order !== null) tables += arrayBytes(src.order.length)
-  return Math.ceil((live * mean + held * (keys / read) + tables) / live)
+  return Math.ceil((live * (mean + shares / read) + held * (keys / read) + tables) / live)
+}
+
+// data 5, D3: a row's share of its partition in a source of rows in two
+// levels (kernel/grouped.ts): the partition's Set of keys and its text, the
+// Map's key, over the partition's rows. So the mean of the shares of rows
+// drawn evenly is the index's bytes a row, however the partitions' sizes
+// spread, with no walk of the partitions; a store walked whole sums them
+// exactly. The keys in the Set are the key Map's own texts (counted with
+// the keys), and the Map's room is a table.
+function partShare(parts                          , k        )         {
+  const p = partEscOf(k)
+  const set = parts.get(p)
+  if (set === undefined) return 0
+  return (setBytes(set.size) + partTextBytes(k, p.length)) / set.size
+}
+
+// A Set of n keys made empty and added to (store.ts): its object and its
+// table, 2 slots an entry and a bucket for two, its room the power of two
+// at or above n (at least 4), as V8 grows one that only gains keys. A
+// table that lost keys may keep more room, up to four times its keys, as
+// V8 halves one only below a quarter full: up to 60 B a row more for the
+// Sets, and 56 for the index's Map when a partition is a row. The 25 %
+// line cannot tell that from the heap, so no counter is kept for them, as
+// the store keeps one for its key Map (room and gone).
+function setBytes(n        )         {
+  return 72 + 20 * pow2(n)
+}
+
+// The index's key: a partition's escaped text, cut from the joined key of
+// the partition's first row, as wide as that key (one or two bytes a
+// character). From 13 characters V8 keeps the cut as a slice of 32 B
+// pointing into the joined key, else as a text of its own; '' and one
+// character below U+0100 are shared.
+function partTextBytes(k        , n        )         {
+  if (n === 0 || (n === 1 && k.charCodeAt(0) < 256)) return 0
+  if (n >= 13) return 32
+  return ceil8(16 + (WIDE.test(k) ? 2 * n : n))
 }
 
 const ROWS            = [] // the rows a call reads, emptied at its end

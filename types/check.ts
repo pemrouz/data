@@ -304,4 +304,6 @@ const chatRow: Msg | undefined = rowOf(chat, 'general', 'm1') // expect: two key
 const chatRowIn: Msg | undefined = rowOf(chat.at('general'), 'm1') // expect: one at a partition
 const chatServed: ReadonlyGroupedData<Msg, false, 'backed'> = backed<Msg>(noRows, { rows: 'grouped' }) // expect: a backed source of two levels
 const chatPart: Partition<Msg> = chat.general // expect: a step is a partition
+const chatBytes: number | undefined = bytesPerRow(chat) // expect: a source of two levels counts its store, its index among it
+void chatBytes
 void chatRooms; void chatRoom; void chatMsg; void chatLatest; void chatAll; void chatLoud; void chatRow; void chatRowIn; void chatServed; void chatPart

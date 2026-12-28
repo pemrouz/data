@@ -1625,8 +1625,11 @@ export declare function rowOf<R>(target: InPartition<R, true>, key: string | num
 // The sizes are V8's on 64-bit Node, measured. undefined for a source with
 // no live row. Target: a $() source's root lens or a raw SourceNode; a
 // view, a scalar, a path lens and a backed() source (its rows live in its
-// backing) are refused at run time, naming what to pass.
+// backing) are refused at run time, naming what to pass. A source of rows
+// in two levels counts its partition index among its tables; a partition's
+// lens is refused (its rows share their source's store).
 export declare function bytesPerRow<T extends object>(target: Data<T> | DataNode<T>): number | undefined
+export declare function bytesPerRow<R>(target: GroupedData<R>): number | undefined
 
 // ── backed (data 5): a source whose rows live in a backing ───────────────────
 // (BACKING.md; the twins of seam/backing.ts.) Its root lens reads and

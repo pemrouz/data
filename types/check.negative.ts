@@ -277,5 +277,9 @@ chat.set({})
 chat.insert({ text: '', at: 0 })
 // @ts-expect-error — rowOf with one key at a root of two levels
 rowOf(chat, 'general')
+// @ts-expect-error — bytesPerRow counts a whole store: a partition's rows share their source's
+bytesPerRow(chat.at('general'))
+// @ts-expect-error — nor a view over every row
+bytesPerRow(chat.az('at'))
 // @ts-expect-error — rows is 'grouped', or left out
 $({ general: {} }, { rows: 'flat' })

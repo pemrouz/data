@@ -336,6 +336,11 @@ and `ingest()` and `lane()` take them. Ties in an order, `limit`,
 partition's text and then the row's. What names one key a row is refused
 (`sink(obj)`, `c.recs()`, `wireSink`), naming `connect(records)` and
 `c.diff`, and so are `set`, `remove`, `insert` and `patch` at the root.
+`bytesPerRow(chat)` counts the source's store with its partition index (a
+set of keys a partition): on 100,000 small rows, about 26 B a row more
+than at one level in one partition, and about 220 in a partition a row.
+A partition's lens is refused there, since its rows share their source's
+store.
 
 **One commit object a commit.** `view.connect((value, c) => …)` on a
 root lens is called once when it attaches, with the view's rows so far

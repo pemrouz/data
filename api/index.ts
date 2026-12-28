@@ -310,27 +310,27 @@ function twoVersion(src: GroupedSource<any> | BackedSource<any>, path: readonly 
 // (kernel/bytes.ts): its rows as held, their keys and the store's tables,
 // divided by its live rows, rounded up; undefined while it has no row.
 // fero's memory guard asks it at a hold's open, times the rows the hold will
-// bring. Target: a $() source's root lens or a raw SourceNode. A view keeps
-// no rows of its own (on a client its rows are its source's objects), and a
-// backed() source keeps none in JavaScript (its backing holds them), so
-// both are refused, as are a lens at a path and anything else. A free
-// function, so no name is reserved for it.
+// bring. Target: a $() source's root lens or a raw SourceNode; data 5, D3: a
+// source of rows in two levels too, its partition index among the tables.
+// A view keeps no rows of its own (on a client its rows are its source's
+// objects), and a backed() source keeps none in JavaScript (its backing
+// holds them), so both are refused, as are a lens at a path and anything
+// else; at two levels a partition's lens too, since its rows share their
+// source's store. A free function, so no name is reserved for it.
 export function bytesPerRow(target: unknown): number | undefined {
-  if (target instanceof SourceNode) return target.domain === null ? storeBytesPerRow(target) : twoLevels('bytesPerRow') // a raw SourceNode
+  if (target instanceof SourceNode) return storeBytesPerRow(target) // a raw SourceNode (a GroupedSource is one)
   const lens = lensAt(target)
   if (lens === null) return bytesRefused(target)
-  if (lens.path.length > 0)
+  if (lens.path.length > 0) {
+    const two = lens.node.domain?.pair !== undefined
+    const at = (two && lens.path.length > 1 ? lens.path.slice(0, 2) : lens.path.slice(0, 1)).map((k) => JSON.stringify(String(k))).join(', ')
     throw new Error(
-      `data: bytesPerRow() counts a whole source's store, not a path below it — pass the source's root lens (bytesPerRow(d), not bytesPerRow(d.at(${JSON.stringify(String(lens.path[0]))})))`,
+      two && lens.path.length === 1
+        ? `data: bytesPerRow() counts a whole source's store, and a partition's rows share their source's — pass the source's root lens (bytesPerRow(d), not bytesPerRow(d.at(${at})))`
+        : `data: bytesPerRow() counts a whole source's store, not a path below it — pass the source's root lens (bytesPerRow(d), not bytesPerRow(d.at(${at})))`,
     )
-  if (lens.node.domain?.pair !== undefined) return twoLevels('bytesPerRow')
+  }
   return lens.node instanceof SourceNode ? storeBytesPerRow(lens.node) : bytesRefused(lens.node)
-}
-
-// data 5, D3: the free functions not built yet over a node of a family of
-// rows in two levels (a source made with { rows: 'grouped' } and its views)
-function twoLevels(call: string): never {
-  throw new Error(`data: ${call}() over rows in two levels is not built yet`)
 }
 
 function bytesRefused(n: unknown): never {

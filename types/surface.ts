@@ -812,8 +812,12 @@ export function typedRowOf(target: object, key: RowKey, row?: string | number): 
 // The twin of public.d.ts's bytesPerRow: a $() source's root lens (Data<T>,
 // which a view's, a scalar's and a backed() source's are not) or a raw
 // node, giving a whole number of bytes, or undefined with no live row. The
-// runtime refuses a view's raw node and a path lens too.
-export function typedBytesPerRow<T extends object>(target: Data<T> | SurfaceDataNode<T>): number | undefined {
+// runtime refuses a view's raw node and a path lens too. data 5, D3: a
+// source of rows in two levels (GroupedData<R>), and none of its
+// partitions or views.
+export function typedBytesPerRow<T extends object>(target: Data<T> | SurfaceDataNode<T>): number | undefined
+export function typedBytesPerRow<R>(target: GroupedData<R>): number | undefined
+export function typedBytesPerRow(target: object): number | undefined {
   return runtimeBytesPerRow(target)
 }
 

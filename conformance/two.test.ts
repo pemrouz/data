@@ -21,7 +21,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { $, backed, bytesPerRow, node, wireSink } from '../api/index.ts'
+import { $, backed, node, wireSink } from '../api/index.ts'
 import { GroupedSource } from '../kernel/grouped.ts'
 import { Runtime } from '../kernel/runtime.ts'
 import { lensAt } from '../kernel/node.ts'
@@ -456,7 +456,7 @@ test('two levels, T2: a loop at the root merges its turns by pair, never two par
   loop.disconnect()
 })
 
-test('two levels, T2 and T5: what names one key a row is refused, naming connect(records) and c.diff; bytesPerRow is not built yet', () => {
+test('two levels, T2 and T5: what names one key a row is refused, naming connect(records) and c.diff', () => {
   const rt = new Runtime()
   const d = $({ p: { a: { v: 1 } } }, { rows: 'grouped', runtime: rt })
   const oneKey = /over rows in two levels — a wire record names one key a row, and a row here has two \(its partition and its key\): read each change from c\.diff in connect\(fn\), which gives each row's partition beside its key, or take v2 records with connect\(records\)/
@@ -465,8 +465,6 @@ test('two levels, T2 and T5: what names one key a row is refused, naming connect
   assert.throws(() => d.filter(() => true).sink({ apply() {} }), oneKey)
   assert.throws(() => wireSink(d, () => {}), oneKey)
   assert.throws(() => wireSink(d.at('p').filter(() => true), () => {}), oneKey)
-  assert.throws(() => bytesPerRow(d), /bytesPerRow\(\) over rows in two levels is not built yet/)
-  assert.throws(() => bytesPerRow(d[node]), /bytesPerRow\(\) over rows in two levels is not built yet/)
   // c.recs() and c.text() on every node of the family: the source, a view
   // over every row, a view at a partition, a link at a partition
   const said: string[] = []
