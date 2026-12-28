@@ -1960,9 +1960,7 @@ export class SourceNode<T> extends DataNode<T> {
     } else {
       const s = st.slotOf(key)
       if (s === undefined) {
-        this.writeAdd(key, path, value, at)
-        // writeAdd appended the row at the last slot (an add never compacts)
-        if (ver !== undefined) (st.vers as Float64Array)[st.slots.length - 1] = ver
+        this.writeAdd(key, path, value, at, ver)
         return
       }
       slot = s
@@ -1984,11 +1982,16 @@ export class SourceNode<T> extends DataNode<T> {
 
   // The write() miss path: a missing key with an empty path is an add; a
   // missing key with a path is an error (no implicit row creation through a
-  // deep write).
-  private writeAdd(key: RowKey, path: Path, value: unknown, at?: number): void {
+  // deep write). The version (a packed store's only: one that keeps
+  // versions is never adopted) is stored before the runtime is told of the
+  // write: outside a batch, written() commits at once, and the add's diff
+  // entry reads it there.
+  private writeAdd(key: RowKey, path: Path, value: unknown, at?: number, ver?: number): void {
     if (path.length > 0)
       throw new Error(`data: deep write at [${this.keyName(key)}.${path.join('.')}] — key ${this.keyName(key)} is not live`)
     this.applyAdd(key, value as T, at)
+    // the row went to the last slot (an add never compacts)
+    if (ver !== undefined) (this.store.vers as Float64Array)[this.store.slots.length - 1] = ver
     this.runtime.written(this)
   }
 

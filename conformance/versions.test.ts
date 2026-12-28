@@ -84,6 +84,31 @@ test('versionAt: a source gives its column, and a whole-row remove the version i
   assert.strictEqual(d[node].versionAt('zz'), undefined)
 })
 
+test('versionAt: a versioned add outside a batch gives its diff entry its version, on a source of one level', () => {
+  // written() commits at once outside a batch: the version is stored before
+  // it (it was stored after, and the entry read undefined)
+  const rt = new Runtime()
+  const d: any = $({ a: 1 } as Record<string, number>, { runtime: rt })
+  const src = d[node]
+  const got: unknown[][] = []
+  d.connect((_v: unknown, c: any) => {
+    if (!c.first) got.push(c.diff.map((e: any) => [e.op, e.key, e.version]))
+  })
+  src.write('b', [], 2, undefined, 7)
+  src.write('a', [], 3, undefined, 8)
+  rt.batch(() => src.write('c', [], 4, undefined, 9))
+  assert.deepStrictEqual(got, [[['add', 'b', 7]], [['update', 'a', 8]], [['add', 'c', 9]]])
+  assert.strictEqual(versionOf(d, 'b'), 7)
+  // through a view
+  const f = d.filter(() => true)
+  const fv: unknown[][] = []
+  f.connect((_v: unknown, c: any) => {
+    if (!c.first) fv.push(c.diff.map((e: any) => [e.op, e.key, e.version]))
+  })
+  src.write('e', [], 5, undefined, 10)
+  assert.deepStrictEqual(fv, [[['add', 'e', 10]]])
+})
+
 test('versionAt: the versions a commit\'s removes named are dropped when that commit ends, not at the source\'s next commit', () => {
   const rt = new Runtime()
   const d: any = $({} as Record<string, { v: number }>, { runtime: rt })

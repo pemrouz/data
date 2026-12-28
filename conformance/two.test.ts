@@ -398,11 +398,26 @@ test('two levels, T2: versions ride each row, and each diff entry names its part
   const got: any[] = []
   d.connect((_v: unknown, c: any) => got.push(c.diff.map((e: any) => [e.op, e.partition, e.key, e.version])))
   src.write(joinPair('p', 'a'), [] as any, 2, undefined, 7)
-  // (an add inside a batch: a versioned add outside one is told before its
-  // version is stored, on a source of one level too — STATUS, for the owner)
-  rt.batch(() => src.write(joinPair('q', 'a'), [] as any, 3, undefined, 8))
+  // a versioned add outside a batch (written() commits at once: the
+  // version is stored before it), and one inside a batch
+  src.write(joinPair('q', 'a'), [] as any, 3, undefined, 8)
+  rt.batch(() => src.write(joinPair('q', 'b'), [] as any, 1, undefined, 11))
   src.remove(joinPair('p', 'a'), undefined, 9)
-  assert.deepStrictEqual(got, [[['add', 'p', 'a', undefined]], [['update', 'p', 'a', 7]], [['add', 'q', 'a', 8]], [['remove', 'p', 'a', 9]]])
+  assert.deepStrictEqual(got, [
+    [['add', 'p', 'a', undefined]],
+    [['update', 'p', 'a', 7]],
+    [['add', 'q', 'a', 8]],
+    [['add', 'q', 'b', 11]],
+    [['remove', 'p', 'a', 9]],
+  ])
+  // at a partition's link too (its node asks the source)
+  const pv: unknown[][] = []
+  d.at('r').connect((_v: unknown, c: any) => {
+    if (!c.first) pv.push(c.diff.map((e: any) => [e.op, e.partition, e.key, e.version]))
+  })
+  src.write(joinPair('r', 'z'), [] as any, 1, undefined, 12)
+  assert.deepStrictEqual(pv, [[['add', 'r', 'z', 12]]])
+  src.remove(joinPair('r', 'z'))
   // a path link at a row: c's entry keyed by the row, its partition beside
   const pl: any[] = []
   d.at('q', 'a').connect((v: unknown, c: any) => pl.push([v, c.first, c.diff[0]?.partition, c.diff[0]?.key, c.diff[0]?.version]))
