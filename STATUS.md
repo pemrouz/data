@@ -6039,7 +6039,7 @@ left out of the count *(checked)*:
 
 Every plant but P19 is caught; P19 is near-equivalent (above).
 
-**fero** (origin/v5 at 5276396, a scratch worktree, data's `dist` built
+**fero** (origin/v5 at 5276396, a scratch checkout, data's `dist` built
 from this tree and linked as its `data`, the patch applied): client
 527 of 527, derive 86 of 86, server 199 of 199 (its native addon built
 as the ts-server gate builds it), world 235 of 235, and the `walls`
@@ -6623,6 +6623,37 @@ written down, and a looser bar is the owner's.
 tests among them), `npm run typecheck`, `npm run perf` (the gates, m8
 among them, no ceiling moved), `npm run build` and `npm run
 pack:check`, and fero's suites against this build.
+
+### fero's slice 4, part 2: the owner's answers to D3's questions and the lens's last points
+
+The owner answered on 2026-12-27 (fero's V5-88). Every pick of D3's
+item 5 is taken, and so is every pick on the lens's last points, with
+one change: the option that makes a source of two levels is named for
+what it builds, not for a depth.
+
+- **P1.** (a), named `rows: 'grouped'`: `$(value, { rows: 'grouped' })`
+  and `backed(backing, { rows: 'grouped' })`. With no option a source
+  is one level, as now; any other value of `rows` is refused, naming
+  the two forms. Two levels and no more: there is no deeper form, since
+  a row's own value nests as deep as it likes, and a third level would
+  make every key, view and page handle any length. fero's open takes
+  the same word beside its `rows: false` (a stream), so one option
+  says what a log builds. Where the frame above writes `depth: 2`, the
+  option reads `rows: 'grouped'`; "depth 2" stays the frame's name for
+  the shape.
+- **P2 to P7.** The picks as written: (A), (a), (a), (a), (a), (a).
+- **m7's lines that miss** (lines 3 and 4, 5 and 10 at 10^5, line 11
+  now and then): the bars stay, and m7 joins `npm run perf` only once
+  every line passes. The fix round's try is in the section above.
+- **A ratio over a plain write that got faster** (m1's chain over bare,
+  m4's B3 to B5 bests): when the plain write itself got faster, such a
+  line is judged by its own time, with the ratio recorded beside it.
+- **`scope(fn)`** keeps its name.
+- **The texts users read** stay as built; all of data's texts are read
+  in one pass before 5.0.0.
+- **The bytes step's write line** and its method stay; the line is
+  read again on the laptop at its next sitting, with the other timed
+  bars.
 
 ### Next
 
