@@ -117,12 +117,15 @@ class Translator<T> {
     this.dom = node.domain
   }
 
+  // A node with one subscription, not numbered (no early pass), is handed
+  // each batch once: its batch is made and kept by nothing.
   translate(input: CommitBatch<T>): CommitBatch<T> {
+    if (this.users === 1 && !this.node.numbered) return this.made(input, false)
     const hit = this.done.get(input)
-    return hit !== undefined ? hit : this.made(input)
+    return hit !== undefined ? hit : this.made(input, true)
   }
 
-  private made(input: CommitBatch<T>): CommitBatch<T> {
+  private made(input: CommitBatch<T>, keep: boolean): CommitBatch<T> {
     const dom = this.dom
     const rows = input.rows as readonly RowDelta<T>[]
     const out: RowDelta<T>[] = new Array(rows.length)
@@ -132,25 +135,20 @@ class Translator<T> {
     } else if (dom.pair !== undefined) {
       // data 5, D3: a family of rows in two levels: each delta's row text
       // where its key goes, its partition beside it, in pair order
+      // (a node inside one partition, a partition node among them, knows
+      // its partition; a one-row batch needs no sort)
       const pair = dom.pair
-      const ts: { t: string; d: RowDelta<T> }[] = new Array(rows.length)
-      for (let i = 0; i < rows.length; i++) {
-        const d = rows[i]
-        const key = dom.textOf(d.key)
-        const partition = pair.partOf(d.key)
-        ts[i] = {
-          t: pair.orderOf(d.key),
-          d: (d.op === 'add'
-            ? { op: 'add', key, row: d.row, partition }
-            : d.op === 'remove'
-              ? { op: 'remove', key, prev: d.prev, partition }
-              : d.deleted === true
-                ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true, partition }
-                : { op: 'update', key, row: d.row, prev: d.prev, path: d.path, partition }) as unknown as RowDelta<T>,
+      const inPart = this.node.inPart
+      if (rows.length === 1) out[0] = pairDelta(rows[0], dom.textOf(rows[0].key), inPart ?? pair.partOf(rows[0].key))
+      else {
+        const ts: { t: string; d: RowDelta<T> }[] = new Array(rows.length)
+        for (let i = 0; i < rows.length; i++) {
+          const d = rows[i]
+          ts[i] = { t: pair.orderOf(d.key), d: pairDelta(d, dom.textOf(d.key), inPart ?? pair.partOf(d.key)) }
         }
+        ts.sort((a, b) => cmpText(a.t, b.t))
+        for (let i = 0; i < ts.length; i++) out[i] = ts[i].d
       }
-      if (ts.length > 1) ts.sort((a, b) => cmpText(a.t, b.t))
-      for (let i = 0; i < ts.length; i++) out[i] = ts[i].d
     } else {
       const ts: { t: string; d: RowDelta<T> }[] = new Array(rows.length)
       for (let i = 0; i < rows.length; i++) {
@@ -188,7 +186,7 @@ class Translator<T> {
       }
     }
     const batch: CommitBatch<T> = { seq: input.seq, origin: input.origin, rows: out, order, scalar: undefined }
-    this.done.set(input, batch)
+    if (keep) this.done.set(input, batch)
     return batch
   }
 
@@ -196,6 +194,18 @@ class Translator<T> {
     if (--this.users > 0) return
     if (translators.get(this.node) === this) translators.delete(this.node)
   }
+}
+
+// A family's delta as its subscriptions get it: the row's text where its key
+// goes, its partition beside it.
+function pairDelta<T>(d: RowDelta<T>, key: string, partition: string): RowDelta<T> {
+  return (d.op === 'add'
+    ? { op: 'add', key, row: d.row, partition }
+    : d.op === 'remove'
+      ? { op: 'remove', key, prev: d.prev, partition }
+      : d.deleted === true
+        ? { op: 'update', key, row: d.row, prev: d.prev, path: d.path, deleted: true, partition }
+        : { op: 'update', key, row: d.row, prev: d.prev, path: d.path, partition }) as unknown as RowDelta<T>
 }
 
 // A subscription on numbered node n: the entry is attached to n itself, its

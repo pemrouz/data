@@ -28,23 +28,12 @@ import { Runtime } from '../kernel/runtime.ts'
 import { lensAt } from '../kernel/node.ts'
 import { joinPair } from '../kernel/pairkey.ts'
 import { Rand } from './value-kit.ts'
+import { PARTS, ROWS, PATHS, J, cmp, pairCmp, put, opOf as opIn, onFamily, onM1, onM2, type Op, type Pair } from './two-kit.ts'
 import { installMockDom } from '../render/mock-dom.ts'
 
 const dom = installMockDom() // must precede any render() call
 
-const PARTS = ['a', 'a/b', 'a\0', 'ab', '\0', '\u0001', '__proto__', '😀', '7', '10', '']
-const ROWS = ['c', 'b/c', 'b', '\0b', 'b\0', '__proto__', '😀', '7', '10', '\u0001', '']
-const PATHS: readonly (readonly string[])[] = [['a'], ['b', 'c'], ['b']]
-
-type Pair = [string, string]
-const J = (p: string, r: string): string => JSON.stringify([p, r])
-const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
-const pairCmp = (a: Pair, b: Pair): number => cmp(a[0], b[0]) || cmp(a[1], b[1])
-
-// o[k] = v as an own field, '__proto__' too
-function put(o: Record<string, unknown>, k: string, v: unknown): void {
-  Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true })
-}
+const opOf = (rand: Rand): Op => opIn(rand, PARTS, ROWS, rowValue)
 
 function rowValue(rand: Rand): unknown {
   switch (rand.int(6)) {
@@ -58,55 +47,6 @@ function rowValue(rand: Rand): unknown {
       return { a: rand.int(4) }
     default:
       return { a: rand.int(4), b: { c: rand.int(3) } }
-  }
-}
-
-function rowsValue(rand: Rand, n: number): Record<string, unknown> {
-  const o: Record<string, unknown> = {}
-  for (let i = 0; i < n; i++) put(o, rand.pick(ROWS), rowValue(rand))
-  return o
-}
-
-type Op =
-  | { k: 'row'; p: string; r: string; v: unknown }
-  | { k: 'path'; p: string; r: string; path: readonly string[]; v: unknown }
-  | { k: 'rmrow'; p: string; r: string }
-  | { k: 'rmpath'; p: string; r: string; path: readonly string[] }
-  | { k: 'setpart'; p: string; rows: Record<string, unknown> }
-  | { k: 'rmpart'; p: string }
-  | { k: 'patch'; p: string; pairs: [string, unknown][] }
-  | { k: 'ver'; p: string; r: string; path: readonly string[]; v: unknown; ver: number }
-  | { k: 'verrm'; p: string; r: string; ver: number }
-
-let verNext = 1
-function opOf(rand: Rand): Op {
-  const p = rand.pick(PARTS)
-  const r = rand.pick(ROWS)
-  switch (rand.int(12)) {
-    case 0:
-    case 1:
-    case 2:
-      return { k: 'row', p, r, v: rowValue(rand) }
-    case 3:
-    case 4:
-      return { k: 'path', p, r, path: rand.pick(PATHS), v: rand.int(4) }
-    case 5:
-      return { k: 'rmrow', p, r }
-    case 6:
-      return { k: 'rmpath', p, r, path: rand.pick(PATHS) }
-    case 7:
-      return { k: 'setpart', p, rows: rand.chance(0.15) ? {} : rowsValue(rand, 1 + rand.int(4)) }
-    case 8:
-      return { k: 'rmpart', p }
-    case 9: {
-      const pairs: [string, unknown][] = []
-      for (let i = rand.int(4); i >= 0; i--) pairs.push([rand.pick(ROWS), rowValue(rand)])
-      return { k: 'patch', p, pairs }
-    }
-    case 10:
-      return { k: 'ver', p, r, path: rand.chance(0.5) ? [] : rand.pick(PATHS), v: rowValue(rand), ver: verNext++ }
-    default:
-      return { k: 'verrm', p, r, ver: verNext++ }
   }
 }
 
@@ -201,89 +141,11 @@ class World {
     return d[p][r]
   }
 
-  m1Rows(p: string): string[] {
-    const out: string[] = []
-    for (const k of Object.keys(this.m1.get())) {
-      const [pp, r] = JSON.parse(k)
-      if (pp === p) out.push(r)
-    }
-    return out
-  }
-
   // one op on the family and on each model, each its own call (a write a
   // commit outside a batch, one queued write a call inside an effect); what
   // threw must agree
   apply(op: Op): void {
-    const threw: boolean[] = []
-    const run = (fn: () => void): void => {
-      try {
-        fn()
-        threw.push(false)
-      } catch {
-        threw.push(true)
-      }
-    }
-    const rt = this.rt
-    const m2 = this.m2.get(op.p)
-    switch (op.k) {
-      case 'row':
-        run(() => this.at(op.p, op.r).set(structuredClone(op.v)))
-        run(() => this.m1.at(J(op.p, op.r)).set(structuredClone(op.v)))
-        run(() => m2.at(op.r).set(structuredClone(op.v)))
-        break
-      case 'path':
-        run(() => this.at(op.p, op.r).at(...op.path).set(op.v))
-        run(() => this.m1.at(J(op.p, op.r), ...op.path).set(op.v))
-        run(() => m2.at(op.r, ...op.path).set(op.v))
-        break
-      case 'rmrow':
-        run(() => this.at(op.p, op.r).remove())
-        run(() => this.m1.at(J(op.p, op.r)).remove())
-        run(() => m2.at(op.r).remove())
-        break
-      case 'rmpath':
-        run(() => this.at(op.p, op.r).at(...op.path).remove())
-        run(() => this.m1.at(J(op.p, op.r), ...op.path).remove())
-        run(() => m2.at(op.r, ...op.path).remove())
-        break
-      case 'setpart': {
-        const keep = Object.keys(op.rows)
-        run(() => this.at(op.p).set(structuredClone(op.rows)))
-        run(() =>
-          rt.batch(() => {
-            for (const r of this.m1Rows(op.p)) if (!keep.includes(r)) this.m1.at(J(op.p, r)).remove()
-            for (const r of keep) this.m1.at(J(op.p, r)).set(structuredClone(op.rows[r]))
-          }),
-        )
-        run(() =>
-          rt.batch(() => {
-            for (const r of Object.keys(m2.get())) if (!keep.includes(r)) m2.at(r).remove()
-            for (const r of keep) m2.at(r).set(structuredClone(op.rows[r]))
-          }),
-        )
-        break
-      }
-      case 'rmpart':
-        run(() => this.at(op.p).remove())
-        run(() => rt.batch(() => this.m1Rows(op.p).forEach((r) => this.m1.at(J(op.p, r)).remove())))
-        run(() => rt.batch(() => Object.keys(m2.get()).forEach((r) => m2.at(r).remove())))
-        break
-      case 'patch':
-        run(() => this.at(op.p).patch(structuredClone(op.pairs)))
-        run(() => rt.batch(() => op.pairs.forEach(([r, v]) => this.m1.at(J(op.p, r)).set(structuredClone(v)))))
-        run(() => rt.batch(() => op.pairs.forEach(([r, v]) => m2.at(r).set(structuredClone(v)))))
-        break
-      case 'ver':
-        run(() => this.src.write(joinPair(op.p, op.r), op.path as any, structuredClone(op.v), undefined, op.ver))
-        run(() => this.m1[node].write(J(op.p, op.r), op.path, structuredClone(op.v), undefined, op.ver))
-        run(() => m2[node].write(op.r, op.path, structuredClone(op.v), undefined, op.ver))
-        break
-      case 'verrm':
-        run(() => this.src.remove(joinPair(op.p, op.r), undefined, op.ver))
-        run(() => this.m1[node].remove(J(op.p, op.r), undefined, op.ver))
-        run(() => m2[node].remove(op.r, undefined, op.ver))
-        break
-    }
+    const threw = [onFamily((p, r) => this.at(p, r), this.src, op), onM1(this.m1, this.rt, op), onM2(this.m2.get(op.p), this.rt, op)]
     assert.deepEqual(threw, [threw[0], threw[0], threw[0]], `the models threw apart on ${JSON.stringify(op)}`)
   }
 

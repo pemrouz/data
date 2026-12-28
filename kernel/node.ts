@@ -2342,6 +2342,9 @@ export class PartNode<T> extends DataNode<T> {
   declare readonly part: string // the partition's text
   declare readonly ep: string // its escaped text, the index's key
   declare quiet: boolean // dropped idle: nothing reads it, so no copy
+  // the calls made on it inside an open batch whose links attach at the
+  // commit: while one waits, it is not dropped (api/lens.ts onPart)
+  declare waiting: number
   // for the tests: partition nodes settled (a commit settles only those of
   // the partitions it touched)
   static settled = 0
@@ -2353,6 +2356,7 @@ export class PartNode<T> extends DataNode<T> {
     this.part = part
     this.ep = ep
     this.quiet = false
+    this.waiting = 0
     // its one parent, kept out of the parent's children
     ;(this as { parents: readonly DataNode<any>[] }).parents = [src]
     ;(this as { height: number }).height = 1
@@ -2450,7 +2454,7 @@ export class PartNode<T> extends DataNode<T> {
   // its last child or effect went: nothing reads it now, so it goes, with no
   // copy, and the next operator or link at its partition makes another
   childLeft(): void {
-    if (this.disposed || this.children.length > 0 || this.effects.length > 0 || this.paths !== null) return
+    if (this.disposed || this.waiting > 0 || this.children.length > 0 || this.effects.length > 0 || this.paths !== null) return
     this.quiet = true
     this.dispose()
   }

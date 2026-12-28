@@ -63,7 +63,7 @@ import '../ops/quantile.js'
 
 import { registry,            } from '../ops/registry.js'
 import { installReactive } from '../ops/reactive.js'
-import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, setOwn,             } from '../kernel/node.js'
+import { DataNode, SourceNode, LENS, lensAt, handOut, handOutAlong, handOutDeep, keptPlain, LOOKS_ATTACH, makeAll, attachSettled, keptAlong, leafAt, setOwn,                            } from '../kernel/node.js'
                                                                                              
 import { joinPair } from '../kernel/pairkey.js'
 import { currentScope, runInScope,                        } from '../kernel/scope.js'
@@ -1240,14 +1240,23 @@ function pathLink(on        , root      , fn               , opts          )    
   const h = turns === null ? new Link(core) : new LoopLink(core, turns)
   if (!begin(core, opts.signal)) return h
   const entry = new PathLink(core, n, rest, fn)
+  // data 5, D3: a view of one partition of a family keys its rows by the
+  // pair inside: the reader is filed under the row's key joined with the
+  // partition, and c names the partition beside the row's key
+  const part = n.domain?.pair !== undefined ? (n.inPart ?? undefined) : undefined
   attachLink(core, n, () => {
     const v = readOn(on) // the value now, handed out (frozen), as get() gives it
     core.value = v
     if (entry.plain) entry.deep = handOutDeep(v, undefined, LOOKS_ATTACH)
     const key = keyNow(root, k) // the row get() read
-    if (fn !== null) fn(v, new PathCommit(true, null, key, v, undefined, null, rest, versionOfRow(n, key)))
-    else turns .one(key, undefined, v, EMPTY_PATH, false, versionOfRow(n, key))
-    return core.ended ? NO_SUB : fileReader(n, root, k, entry)
+    if (fn !== null) fn(v, new PathCommit(true, null, key, v, undefined, null, rest, versionOfRow(n, key), part ?? key))
+    else turns .one(key, undefined, v, EMPTY_PATH, false, versionOfRow(n, key), part ?? key)
+    if (core.ended) return NO_SUB
+    if (part !== undefined) {
+      const inside = keyIn(n, String(k))
+      return unowned(() => connectKey(n, inside          , entry))
+    }
+    return fileReader(n, root, k, entry)
   })
   return h
 }
@@ -1374,6 +1383,11 @@ class Follow                          {
 function versionOfRow(n               , key        )                     {
   const dom = n.domain
   if (dom === null) return n.versionAt(key)
+  if (dom.pair !== undefined) {
+    // a family's row by its pair (none for a row key alone over every row)
+    const k = keyIn(n, String(key))
+    return k === -1 ? undefined : n.versionAt(k)
+  }
   const num = dom.numOfText(String(key))
   return num === -1 ? undefined : n.versionAt(num)
 }
@@ -1922,13 +1936,25 @@ function edgeLens2(on        , steps       , first         )          {
 // a partition's node, for its operator or collection link: made if need be,
 // dropped again if the call left nothing on it (a throw, a view ended as
 // it was made)
+// (inside an open batch a link attaches at the commit: the node waits for
+// it there, so a view on it disposed before then does not drop it)
 function onPart   (src                    , p        , fn                          )    {
   const pn = src.partNode(p)
+  if (!pn.runtime.midBatch) {
+    try {
+      return fn(pn)
+    } finally {
+      pn.childLeft()
+    }
+  }
+  pn.waiting++
   try {
     return fn(pn)
   } finally {
-    if (pn.runtime.midBatch) pn.runtime.attachWhenSettled(() => pn.childLeft())
-    else pn.childLeft()
+    pn.runtime.attachWhenSettled(() => {
+      pn.waiting--
+      pn.childLeft()
+    })
   }
 }
 

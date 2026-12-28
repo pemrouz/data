@@ -46,8 +46,13 @@
 //   4. a row write, two over flat, at each cell: at most 1.2 (the absolute
 //      ns recorded, not judged)
 //   5. a record's key in JSON over flat's `p/r`: at most 8 B more, counted
-// From T3 the lines on partition links and partition nodes join (the
-// frame's lines 6 and 7). Recorded, not judged: the build of each store
+//   6. 10,000 partitions each with a link, writes spread over 10^5 rows,
+//      over none: at most 1.3, by m6's method (perf/m8-two-way.ts,
+//      linksReading); and by count, a write tells its partition's links
+//      once and no other partition's
+//   7. the partition nodes a commit settles: by count, exactly those of the
+//      partitions it touched
+// Recorded, not judged: the build of each store
 // (a source of two levels made of 10^6 rows among them), the bytes a row of
 // each store over the rows alone, and two's bytes a row over rowtext's.
 //
@@ -73,12 +78,14 @@
 // its part as built.
 //
 // Run: node --experimental-strip-types --no-warnings --expose-gc perf/m8-two.ts
-//   (M8_ONLY=<rows>/<rows a partition> reads one cell, for the speed work)
+//   (M8_ONLY=<rows>/<rows a partition> reads one cell, for the speed work;
+//   lines 6 and 7 then run only with M8_LINKS=1)
 
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import type { LinksReading } from './m8-two-way.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
@@ -99,6 +106,7 @@ const BYTES_BAR = 300
 const FIRST_BAR = 0.74
 const WRITE_BAR = 1.2
 const KEY_BAR = 8
+const LINKS_BAR = 1.3
 
 const med = (xs: number[]): number => {
   const s = [...xs].sort((a, b) => a - b)
@@ -454,6 +462,34 @@ async function gate(): Promise<boolean> {
       if (l.length > 0) judge(`line 3, a 100-row partition's first state at 10^6 rows, a link's first call (≤ ${FIRST_BAR} ms)`, span(l, 3), med(l) <= FIRST_BAR)
     }
   }
+  // lines 6 and 7: m6's method in a process of its own (perf/m8-two-way.ts)
+  if (HAS_TWO && (only === undefined || process.env.M8_LINKS === '1')) {
+    const out = spawnSync(
+      process.execPath,
+      ['--experimental-strip-types', '--no-warnings', '--expose-gc', '--max-old-space-size=8192', fileURLToPath(import.meta.url), '--links'],
+      { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 20 },
+    )
+    if (out.status !== 0) throw new Error(`m8-two: the links' reading failed:\n${out.stderr}`)
+    const l = JSON.parse(out.stdout.trim().split('\n').pop() as string) as LinksReading
+    console.log(`m8-two: links ${JSON.stringify(l)}`)
+    const f0 = (x: number) => x.toFixed(0)
+    console.log(
+      `m8-two: 10,000 partitions, 10^5 rows: ns a write with no link ${f0(med(l.ns0))} (${f0(Math.min(...l.ns0))} to ${f0(Math.max(...l.ns0))}; ${l.W0} writes a sample), ` +
+        `with a link a partition ${f0(med(l.nsK))} (${f0(Math.min(...l.nsK))} to ${f0(Math.max(...l.nsK))}; ${l.WK} writes a sample); every run's ratio ${l.ratio.map(r3).join(', ')}`,
+    )
+    judge(`line 6, 10,000 partitions each with a link over none, ${l.ratio.length} runs (≤ ${LINKS_BAR})`, span(l.ratio, 3), med(l.ratio) <= LINKS_BAR)
+    judge(`line 6, by count: each link called once at its making and once a write into its partition, never for another's (${l.writes} writes)`, l.toldOk ? 'exact' : l.toldBad, l.toldOk)
+    const settledOk = l.settledWrites === l.settledDue && l.batchSettledOk
+    judge(
+      `line 7, by count: the partition nodes a commit settles are those of the partitions it touched (${l.writes} single writes, ${l.batches} batches a case)`,
+      settledOk ? `exact (${l.settledWrites} settled over the single writes)` : l.batchBad || `${l.settledWrites} settled over the single writes, ${l.settledDue} due`,
+      settledOk,
+    )
+    console.log(
+      `m8-two: m6's own geometry, 10^5 one-row partitions, a link on every tenth (recorded, not judged): ns a write with no link ${f0(med(l.ns0b))} (${f0(Math.min(...l.ns0b))} to ${f0(Math.max(...l.ns0b))}), ` +
+        `with 10,000 links ${f0(med(l.nsKb))} (${f0(Math.min(...l.nsKb))} to ${f0(Math.max(...l.nsKb))}); over none ${span(l.ratioB, 3)}`,
+    )
+  }
   const keys = [...got.values()].flat().map((r) => r.keyExtra)
   const most = Math.max(...keys)
   if (HAS_TWO) judge(`line 5, a record's key in JSON over flat's p/r (≤ ${KEY_BAR} B, counted)`, `+${most} B`, most <= KEY_BAR)
@@ -464,6 +500,10 @@ async function gate(): Promise<boolean> {
 
 const argv = process.argv.slice(2)
 if (argv[0] === '--child') await child(argv[1], Number(argv[2]), Number(argv[3]))
+else if (argv[0] === '--links') {
+  const { linksReading } = await import('./m8-two-way.ts')
+  console.log(JSON.stringify(await linksReading()))
+}
 else {
   const ok = await gate()
   console.log(`m8-two: ${ok ? 'PASS' : 'FAIL'}`)
