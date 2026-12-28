@@ -208,8 +208,10 @@ export class SetOpNode    extends DataNode    {
     for (const p of this.parents) {
       if (p.noArrival) this.noArrival = true
       if (p.numbered) this.numbered = true
-      // data 5, D3: its rows in one partition only when all its operands' are
-      if (p.inPart !== this.inPart) this.inPart = null
+      // data 5, D3: a union's rows are in one partition only when all its
+      // operands' are; an intersect's and an except's are its first
+      // operand's rows, in that one's partition (DataNode took it)
+      if (variant === 'union' && p.inPart !== this.inPart) this.inPart = null
     }
     const unique = this.parents                          
     this.variant = variant

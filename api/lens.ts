@@ -392,8 +392,11 @@ function verb(on: Target, name: string, args: unknown[], self: unknown): unknown
       const fn = args[0]
       if (typeof fn !== 'function' || lensAt(fn) !== null)
         throw new Error("data: each(fn) takes a function (key, row) => … — it visits the view's rows, keys as text")
-      // text keys on a numbered view; each row handed out
-      eachOut(n, (k, row) => (fn as (k: RowKey, row: unknown) => void)(k, handOut(row)))
+      // text keys on a numbered view; each row handed out (and on a view of
+      // one partition of a family of rows in two levels, its partition
+      // after the row, as over every row)
+      if (n.domain?.pair !== undefined) eachOut(n, (k, row, pp) => (fn as (k: RowKey, row: unknown, p: unknown) => void)(k, handOut(row), pp))
+      else eachOut(n, (k, row) => (fn as (k: RowKey, row: unknown) => void)(k, handOut(row)))
       return undefined
     }
     case 'rowCount':

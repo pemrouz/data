@@ -2506,15 +2506,25 @@ export class ToValueNode     extends ScalarNode     {
   // order (BACKING.md section 5 item 6), so fn meets one order on every
   // server; null on every data 4 parent
                                               
+  // data 5, D3: over every row of a family of rows in two levels the mirror
+  // nests by partition, { [p]: { [r]: row } }, as the value does: each
+  // row's partition (null anywhere else), and the partitions a row was
+  // added to this commit, put back in text order with the top level
+                                              
+                                     
 
   constructor(runtime         , parent              , fn                                         ) {
     super(runtime, parent, 'to')
     this.fn = fn
     const str = (this.str = keyText(parent))
     const text = (this.text = keyOrderOf(parent))
-    const m                          = {}
+    const pair = parent.domain?.pair
+    this.part = pair !== undefined && parent.inPart === null ? (k) => pair.partOf(k) : null
+    this.addedIn = this.part !== null ? new Set() : null
+    let m                          = {}
     // a row keyed __proto__ is a field of fn's argument, not its prototype
-    if (text === null) parent.each((k, v) => setOwn(m, str(k), v))
+    if (this.part !== null) m = plainOf(parent, parent.snapshot(), null)                           
+    else if (text === null) parent.each((k, v) => setOwn(m, str(k), v))
     else for (const [k, v] of inTextOrder(text, parent.snapshot())) setOwn(m, str(k), v)
     this.mirror = m
     const order = parent.currentOrder()
@@ -2522,6 +2532,23 @@ export class ToValueNode     extends ScalarNode     {
   }
 
             applyDelta(d              )       {
+    const part = this.part
+    if (part !== null) {
+      const p = part(d.key)
+      const m = this.mirror
+      let inner = Object.hasOwn(m, p) ? (m[p]                           ) : undefined
+      if (d.op === 'remove') {
+        if (inner === undefined) return
+        delete inner[this.str(d.key)]
+        for (const _ in inner) return
+        delete m[p] // its last row: the partition goes
+        return
+      }
+      if (inner === undefined) setOwn(m, p, (inner = {}))
+      if (d.op === 'add') this.addedIn .add(p)
+      setOwn(inner, this.str(d.key), d.row)
+      return
+    }
     if (d.op === 'remove') delete this.mirror[this.str(d.key)]
     else setOwn(this.mirror, this.str(d.key), d.row)
   }
@@ -2529,7 +2556,14 @@ export class ToValueNode     extends ScalarNode     {
             read()          {
     // a name added this commit went last: put the mirror back in text-key
     // order, in place (fn still gets the same object every call)
-    if (this.text !== null && hasAdd(this.in0)) inTextOrderInPlace(this.mirror)
+    if (this.text !== null && hasAdd(this.in0)) {
+      inTextOrderInPlace(this.mirror)
+      const added = this.addedIn
+      if (added !== null) {
+        for (const p of added) if (Object.hasOwn(this.mirror, p)) inTextOrderInPlace(this.mirror[p]                           )
+        added.clear()
+      }
+    }
     const p = this.parents[0]
     const order = p.currentOrder()
     if (order === null) return this.fn(this.mirror, this.cur)

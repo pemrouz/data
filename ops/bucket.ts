@@ -99,6 +99,20 @@ function binaryRemove(arr: string[], s: string): void {
   if (arr[lo] === s) arr.splice(lo, 1)
 }
 
+// two bucket values hold the same rows (the same objects), at one level of
+// names or (a family's, nested by partition) two
+function sameRows(a: unknown, b: unknown, levels: 1 | 2): boolean {
+  const ao = a as Record<string, unknown>
+  const bo = b as Record<string, unknown>
+  const ka = Object.keys(ao)
+  if (ka.length !== Object.keys(bo).length) return false
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(bo, k)) return false
+    if (levels === 2 ? !sameRows(ao[k], bo[k], 1) : !Object.is(ao[k], bo[k])) return false
+  }
+  return true
+}
+
 export type GroupBucket<T> = Record<string, T>
 export interface CountBucket {
   readonly value: number
@@ -132,6 +146,12 @@ export class BucketNode<T, B> extends DataNode<B> {
   // A member's name in its bucket: String(key), or over a numbered parent
   // the row's text key (BACKING.md section 5). Set once, when made.
   declare sk: (k: RowKey) => string
+  // data 5, D3: over every row of a family of rows in two levels, a
+  // bucket's rows nest by partition, { [p]: { [r]: row } }: its members
+  // are named by their joined key inside (pair order), and the bucket made
+  // from them names each row by its text under its partition's. null
+  // anywhere else (inside one partition the rows are flat, by row text).
+  declare nest: { part: (k: RowKey) => string; row: (k: RowKey) => string } | null
 
   // data 5 (data-sink.4): its keys are its own (the buckets), not a
   // source's rows, so a bucket has no version
@@ -147,7 +167,10 @@ export class BucketNode<T, B> extends DataNode<B> {
     name: string,
   ) {
     super(runtime, 'operator', name, [parent])
-    this.sk = keyText(parent)
+    const pd = parent.domain
+    const pair = pd?.pair
+    this.nest = pair !== undefined && parent.inPart === null ? { part: (k) => pair.partOf(k), row: (k) => (pd as NonNullable<typeof pd>).textOf(k) } : null
+    this.sk = this.nest !== null ? String : keyText(parent)
     this.domain = null // bucket keys are this view's own, never a backing's row numbers
     this.fn = textKeyed(parent, fn) // text keys to the user's fn
     this.prune = opts.prune
@@ -225,8 +248,28 @@ export class BucketNode<T, B> extends DataNode<B> {
   private build(bk: string): B {
     if (this.counts) return { value: this.count!.get(bk) ?? 0 } as unknown as B
     const sk = this.skOf!.get(bk)!
+    if (this.nest !== null) return this.nested(sk.sorted, sk.bySk)
     const o: Record<string, T> = {}
     for (const s of sk.sorted) setOwn(o, s, sk.bySk.get(s)) // a row keyed __proto__ is a member, not the prototype
+    return o as unknown as B
+  }
+
+  // A bucket over every row of a family: its members (joined keys, in pair
+  // order) nested by partition.
+  private nested(sorted: readonly string[], bySk: Map<string, T>): B {
+    const nest = this.nest!
+    const o: Record<string, Record<string, T>> = {}
+    let at = ''
+    let inner: Record<string, T> | null = null
+    for (const s of sorted) {
+      const p = nest.part(s)
+      if (inner === null || p !== at) {
+        at = p
+        inner = {}
+        setOwn(o, p, inner)
+      }
+      setOwn(inner, nest.row(s), bySk.get(s))
+    }
     return o as unknown as B
   }
 
@@ -243,6 +286,7 @@ export class BucketNode<T, B> extends DataNode<B> {
       byKey.set(sk, v)
     }
     keys.sort(cmpKeys)
+    if (this.nest !== null) return this.nested(keys, byKey)
     const o: Record<string, T> = {}
     for (const sk of keys) setOwn(o, sk, byKey.get(sk))
     return o as unknown as B
@@ -250,14 +294,7 @@ export class BucketNode<T, B> extends DataNode<B> {
 
   private sameBucket(a: B, b: B): boolean {
     if (this.counts) return (a as unknown as CountBucket).value === (b as unknown as CountBucket).value
-    const ao = a as unknown as Record<string, T>
-    const bo = b as unknown as Record<string, T>
-    const ka = Object.keys(ao)
-    if (ka.length !== Object.keys(bo).length) return false
-    for (const k of ka) {
-      if (!Object.prototype.hasOwnProperty.call(bo, k) || !Object.is(ao[k], bo[k])) return false
-    }
-    return true
+    return this.nest !== null ? sameRows(a, b, 2) : sameRows(a, b, 1)
   }
 
   // ── reads ───────────────────────────────────────────────────────────────────
