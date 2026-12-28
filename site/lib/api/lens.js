@@ -494,6 +494,19 @@ function moveMirror(m                 , args           )            {
     throw new Error(`data: a mirror's set(view) takes one view — m.set(view) moves the mirror to it (got ${args.length} arguments)`)
   const a = args[0]
   const l = lensAt(a)
+  // data 5, D3: a source's partition lens is its partition's node, as
+  // d.at(p).mirror() makes a mirror over it; held while the mirror moves.
+  // Inside a flush the move is queued whole, the node made as it runs.
+  if (l !== null && l.path.length === 1 && famSource(l.node)) {
+    if (!m.runtime.canWriteNow()) {
+      m.runtime.queueWrite(() => moveMirror(m, args))
+      return undefined
+    }
+    return onPart(l.node, String(l.path[0]), (pn) => {
+      m.set(pn)
+      return undefined
+    })
+  }
   if (l !== null && l.path.length > 0)
     throw new Error(`data: a mirror moves to a view, not to a path below one — pass the view's root lens (got ${String(a)})`)
   m.set(l !== null ? l.node : a)
@@ -733,14 +746,35 @@ function rootWrite(on        , name        , args           )          {
 // On a root lens: the view as today's handle makes it (registry dispatch,
 // dedup by the operator's dedupKey, makeAll), and its root lens. A root
 // lens given as an argument is its node (a set operator's operand); a path
-// lens stays a lens, a reactive argument (ops/reactive.ts).
+// lens stays a lens, a reactive argument (ops/reactive.ts). data 5, D3: a
+// set operator's operand given as a source's partition lens (d.at(p)) is
+// the partition's node, as the operator's own lens is when it is one: made
+// on use, held while the view is made, dropped with its last view.
 function operatorCall(n               , name        , def       , rawArgs           )          {
   // a broken backed source makes no view, not even a cached one
   n.assertUsable()
-  const args = rawArgs.map((a) => {
-    const l = lensAt(a)
-    return l !== null && l.path.length === 0 ? l.node : a
-  })
+  let parts                         = null
+  try {
+    const args = rawArgs.map((a) => {
+      const l = lensAt(a)
+      if (l === null) return a
+      if (l.path.length === 0) return l.node
+      if (l.path.length === 1 && SET_OPS.has(name) && famSource(l.node)) {
+        const pn = l.node.partNode(String(l.path[0]))
+        ;(parts ??= []).push(pn)
+        return pn
+      }
+      return a
+    })
+    return viewOf(n, name, def, args)
+  } finally {
+    if (parts !== null) for (const pn of parts                   ) pn.childLeft()
+  }
+}
+
+const SET_OPS = new Set(['union', 'intersect', 'except'])
+
+function viewOf(n               , name        , def       , args           )          {
   // length(fn) routes to the histogram (v2's length(fn) contract); a path
   // lens is a function too, and is not the user's
   const fnArg = typeof args[0] === 'function' && lensAt(args[0]) === null

@@ -867,3 +867,36 @@ test("two levels, the review's fixes: a set operator's operands are checked by f
   // and at one level a group and a filter are both keyed by text, as before
   assert.deepEqual(flat.group(g).union(flat.filter(() => true)).get(), { g1: { x: { n: 1 } }, x: { n: 1 } })
 })
+
+// (STATUS.md, "sources in two levels, the review's fixes, decided before the
+// code") A source's partition lens given as an operand is the partition's
+// node, as the operator's own lens is when it is a partition: made on use,
+// held while the view is made, dropped with its last view. A view's
+// partition lens has no node and stays refused.
+test("two levels, the review's fixes: a set operator takes a source's partition lens as an operand", () => {
+  const rt = new Runtime()
+  const d: any = $({ a: { x: { n: 1 } }, b: { y: { n: 2 }, x: { n: 4 } } }, { rows: 'grouped', runtime: rt })
+  const src = d[node] as GroupedSource<any>
+  const u = d.at('a').union(d.at('b'))
+  assert.deepEqual(u.get(), { a: { x: { n: 1 } }, b: { x: { n: 4 }, y: { n: 2 } } }, 'two partitions: a view over every row')
+  assert.deepEqual(d.at('b').except(d.at('a')).get(), { x: { n: 4 }, y: { n: 2 } }, 'an except keeps its first operand partition')
+  assert.deepEqual(d.at('a').intersect(d.at('b')).get(), {}, 'no pair is in two partitions')
+  assert.deepEqual(d.filter((r: any) => r.n > 1).union(d.at('a')).get(), { a: { x: { n: 1 } }, b: { x: { n: 4 }, y: { n: 2 } } })
+  assert.deepEqual(d.filter(() => true).except(d.at('a')).get(), { b: { x: { n: 4 }, y: { n: 2 } } })
+  // live: a write to either partition reaches the union
+  d.at('a', 'z').set({ n: 3 })
+  d.at('b', 'y').remove()
+  assert.deepEqual(u.get(), { a: { x: { n: 1 }, z: { n: 3 } }, b: { x: { n: 4 } } })
+  // a view's partition lens: refused, as before
+  assert.throws(() => d.filter(() => true).union(d.az('n').at('a')), /^Error: data: union\(\) operands must be views, got function/)
+  // the partition nodes go with the last view on them
+  const v = d.at('q').union(d.at('r'))
+  assert.equal(src.partNodes?.has('q'), true)
+  v.dispose()
+  assert.equal(src.partNodes?.has('q') ?? false, false)
+  assert.equal(src.partNodes?.has('r') ?? false, false)
+  // a refused operand leaves no node behind
+  const flat = $({ k: { n: 1 } }, { runtime: rt })
+  assert.throws(() => flat.filter(() => true).union(d.at('s')), /over views of two families/)
+  assert.equal(src.partNodes?.has('s') ?? false, false)
+})
