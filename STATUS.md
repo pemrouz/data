@@ -7677,6 +7677,343 @@ which name `versionOf(d, p)`, a form refused at two levels.
   node was made; with the whole source's rows as birth (the plant), it
   gains another partition's rows. A test pins it.
 
+### fero's slice 4, part 2: sources in two levels, the review's fixes, as built
+
+Built as decided above, on 4c0cb48, 2026-12-28: the rules first
+(2616395, 52d0e0f), the bugs (7da93b1, 40b0438, 3dbde98, 0db38b2), the
+missing tests (a553fc4), the types (065083a), the pages (f40ecfc,
+57ebc82), two speed cuts (a6ab00f, f7f3b48) and the heap the bytes tests
+judge by (9662358). No SCHEDULE clause changed (`SCHEDULE_VERSION` stays
+6). The shipped types changed in three places (below); no verb was
+added.
+
+**The findings and what each became**, each test seen red on the code
+before its fix and green after *(checked)*:
+
+1. A mirror's checks misfire (7da93b1). Every operator whose rows come
+   from a source of two levels carries the source's family
+   (`DataNode.family`, from its first parent), its group, lengthBuckets
+   and distinct views among them, whose key domain is null. A mirror's
+   move checks the family, then inside one family the kind of keys,
+   then the partition, and only between two nodes of one level a backed
+   source's row numbers and arrival order; `list()`, and a mirror under
+   a list moved to an unordered view, read the family too.
+   conformance/two-mirrors.test.ts: red before (four moves refused for
+   the wrong reason, four refused as another family, one move taken,
+   three lists let through).
+2. A set operator's operands (40b0438), the same fault: the family
+   first, then the kind of keys, then one level's check. Red before
+   (five operands of two families taken, three of one family refused as
+   two), in two-views.test.ts.
+3. A union at a partition refuses a bare partition lens (3dbde98). A
+   source's partition lens given as a set operand, or to a mirror's
+   `set()`, is its partition's node, made on use and held while the view
+   is made or the mirror moves; a move inside a flush is queued whole
+   (clause 5). A view's partition lens stays refused. Red before
+   ("operands must be views, got function"; "a mirror moves to a view,
+   not to a path below one").
+4. `versionOf` at a view of two levels (0db38b2), found reading the
+   types point: every lens of a view of the family is refused in a
+   view's words, where a view's partition was told to write
+   `versionOf(d, "p")`, itself refused. Seven lenses over a plain and a
+   backed source, in two-out.test.ts.
+5. The missing tests (a553fc4), each red on the review's plant and green
+   on the code: D4 (clause 2b at a partition: `values`, `keys`, `az` and
+   `distinct` disposed inside a batch keep the rows before it), D1 (a
+   partition node's birth), C2 (clause 6 at a partition and at a pair:
+   a records link with an origin is not told its own commits, by
+   `batch(fn, origin)` and by `ingest()`), D3 (a broken backed source
+   keeps no partition node, and its partitions' views are taken off
+   them), and mirrors at two levels: every move inside a family, over a
+   plain and a backed source, in and out of batches, giving the rows and
+   the diffs of the view the mirror points at; a partition's node
+   dropped when a mirror, its last view, leaves it, and made again by a
+   move from an effect.
+6. F1 and B2 have no test: neither plant changes what any read shows.
+   - F1 (the key cache's partition texts kept when the cache is
+     dropped): the cache is dropped only when no node holds a row number
+     (a lean take's end, and listening that turns on before its first
+     pass); every write of a number's text writes its partition with it
+     (the cache fill, a read by number), and a notice clears both. So a
+     partition text left behind sits beside an empty text slot, and is
+     written over before any read of a number a node holds; the texts
+     themselves are kept once each in the cache's own table either way.
+     The plant only keeps memory longer.
+   - B2 (a new key's slot gets no tag word): a tag slot past the
+     column's end reads `undefined`, as the tag pushed would; a later tag
+     write grows the array; a later push writes at an index past every
+     tag set; a compact cuts the column to the slots' length. The plant
+     gives V8 a holey array, a matter of its speed only.
+7. Types (065083a): `rowOf(v.at(p), r)` at a view's partition has an
+   overload; `versionOf`'s last form refuses a lens of rows in two levels
+   (by `each()` handing a partition after the row), so `versionOf(d, p)`
+   at a root and `versionOf` at any lens of a view of two levels are
+   refused, and a source's partition, plain or backed, keeps its forms; a
+   set operand at two levels takes a source's partition (`Partition`,
+   `ReadonlyPartition`). check.public.ts gains seven positives and eleven
+   negatives, check.ts two positives, check.negative.ts two negatives;
+   against the types before, the six new positives of check.public.ts
+   fail and five of its negatives are unused. Still four programs.
+8. Pages and dead code: `GroupedSource.eachIn` (no caller) is gone, and
+   runtime.ts's comment at the hand-off to partition nodes says a backed
+   source has them too (f40ecfc); the refusal of an operator at a path
+   no longer ends "operators on a partition come with D3" (57ebc82,
+   lens.test.ts reads the whole text, red before).
+9. The bytes tests' heap (9662358), the one-level test that failed once
+   beside other jobs: see "the heap", below.
+
+**Plants of these fixes' own** (a scratch copy of the tree, each file
+put back after), every one red on its test and green on the code
+*(checked)*:
+
+| plant | what it breaks | red |
+|---|---|---|
+| M1 | a mirror's family check left out | 1 (the move's words) |
+| M2 | a mirror's kind check left out | 1 (the move's words) |
+| M3 | a mirror's partition check left out | 2 (the move's words; a move to a partition lens) |
+| M4 | `list()` reads the key domain, not the family | 1 (a DOM list over a view of the family) |
+| M5 | a mirror's move tells no update | 1 (moves inside one family) |
+| M6 | a mirror's move does not tell the view it left | 1 (the partition's node goes) |
+| M7 | a move to a partition lens inside a flush is not queued | 1 (the partition's node goes) |
+| S1 | a set operator's family check left out | 3 (T4's set operators; family then kind; a partition lens) |
+| S2 | a set operator's kind check left out | 1 (family then kind) |
+| S3 | a set operand's partition node not let go | 1 (a partition lens as an operand) |
+| V1 | `versionOf` at a view of two levels reads the path words | 1 |
+| K1 | a kept lens keeps no path below the row | 1 (a kept lens at or below a row) |
+| K2 | a kept lens joins its pair unescaped | 1 (a kept lens at or below a row) |
+| H1 | a remove leaves the store's hot key | 1 |
+| H3 | the index takes the hot slot for any key | 5 |
+
+H2 (a compact leaves the hot key) turns nothing red, and is
+equivalent: only a remove calls `compact()`, and a remove clears the
+key first; the clear in `compact()` is for a later caller.
+
+**The review's 23 plants at the tip** (9662358; each planted in a
+scratch copy of the tree and the whole suite run, the copy put back
+after; the review's counts leave out the build id test, which every
+plant turns red, a type-walk test its own scratch file turned red in A1
+and A2, and the heap test that failed beside other jobs in E2)
+*(checked)*:
+
+| plant | what it breaks | red at the review | red now |
+|---|---|---|---|
+| none | nothing | 0 | 0 |
+| A1 | the join escapes the row part only | 5 | 5 |
+| A2 | `partOfKey` splits at the last separator | 6 | 7 (a kept lens at or below a row) |
+| B1 | `compact()` leaves the readers' tags behind | 3 | 3 |
+| B2 | a new key's slot gets no tag word | 0 | 0 (equivalent, finding 6) |
+| B3 | the index keeps a partition's empty set | 2 | 2 |
+| C1 | a row tagged "no reader" is never looked up again | 2 | 2 |
+| C2 | a partition reader is told its own commits | 0 | 1 (clause 6 at a partition and a pair) |
+| D1 | a partition node's birth is the whole source's | 0 | 1 (a partition node's birth) |
+| D2 | a backed partition node keeps a removed row's number | 1 | 1 |
+| D3 | a broken source's cut misses its partition nodes | 0 | 1 (a broken source keeps no partition node) |
+| D4 | a partition node's last keys do not undo the batch | 0 | 1 (clause 2b at a partition) |
+| E1 | a union of two partitions' views keeps one partition | 2 | 3 (a partition lens as a set operand) |
+| E2 | a plain family's intersect and except cut off with any operand | 2 | 2 |
+| E3 | a backed family's pair order by the row text alone | 2 | 2 |
+| F1 | the key cache's partition texts kept when it is dropped | 0 | 0 (equivalent, finding 6) |
+| F2 | the lane's update at two levels drops its version | 2 | 2 |
+| G1 | `snapshot()` at a partition keyed by the joined key | 1 | 1 |
+| G2 | `first()` and `last()` at the root swapped | 1 | 1 |
+| G3 | a row link's first call names the joined key | 2 | 2 |
+| G4 | a plain partition's rows in insertion order | 2 | 3 (mirrors' moves in one family) |
+| H1 | `list()`: an update over every row given no partition | 1 | 1 |
+| I1 | a family's translated batch in reverse pair order | 7 | 7 |
+| I2 | `set(rows)` at a partition keeps its last row | 6 | 6 |
+
+**Speed** *(measured; the 4-core box, the exclusive perf lock; line 6
+is m8's: 10,000 partitions each with a link, writes spread over 10^5
+rows, over none, by m6's method, bar 1.3)*. Before any cut, the gate's
+own reading at the base gave 1.326 (1,894 ns a write with no link,
+2,583 with links). A profile at K = 10,000: the store's key lookup
+21.9 % (all of it from the write; the reader's lookup was the cut),
+collection 14.4 %, `commitOnce` 9.8 %, the lens's two-level write 8.4 %,
+the row's copy 6.9 %, `partOf` 5.9 %, `withPaths` 4.2 %.
+
+- (a) The slot the source just wrote handed to the index (a6ab00f):
+  `Store.hot` and `hotSlot`, read by `partOf` for that key, cleared by a
+  remove, a compact and a promote. Both trees in one process taking
+  turns, three processes: base 1.366, 1.247, 1.279 (2,336, 2,155, 2,024
+  ns with links), the cut 1.248, 1.122, 1.231 (2,237, 1,998, 2,050); the
+  same tree on both sides 1.224 against 1.276, 1.329 against 1.272,
+  1.266 against 1.227. By the gate's reading, taking turns: base 1.402,
+  1.661, 1.491, the cut 1.456, 1.471, 1.328; again, busier: base 1.877,
+  1.765, 1.513, the cut 1.621, 2.072, 1.465. Kept.
+- (b) A one-row fast path in `collect`/`parts()`: already in the code
+  (`parts()` takes a one-row batch as it is, with no `touched` array and
+  no batch object a partition, and line 6 writes one row a commit).
+  Nothing to cut.
+- (c) A lighter commit object for a partition link (a class of its own
+  with the fields a partition link reads): not kept. Seven processes,
+  both trees taking turns, the ratio: (a) alone 1.266, 1.207, 1.138,
+  1.190, 1.282, 1.330, 1.232; with (c) 1.194, 1.254, 1.213, 1.220, 1.363,
+  1.321, 1.224; ns with links (a) 2,336, 2,017, 2,025, 2,035, 2,228,
+  2,106, 2,020, with (c) 2,078, 2,165, 2,157, 1,971, 2,237, 2,163, 1,980.
+- (d) The joined key kept on a kept lens (f7f3b48): the key and the path
+  below the row, two fields of the lens's target set at its first write.
+  It lowers both sides, as the brief said it would: in one process taking
+  turns, four processes, ns with no link 1,655, 1,641, 1,745, 1,654
+  before, 1,239, 1,194, 1,286, 1,276 after; with links 2,335, 2,082,
+  2,326, 2,072 before, 1,690, 1,506, 1,738, 1,653 after. By the gate's
+  reading the ratio rises: before 1.483, 1.400, 1.495 (1,823, 1,740,
+  1,701; 2,582, 2,547, 2,675), after 1.581, 1.789, 1.646 (1,531, 1,133,
+  1,627; 2,340, 2,378, 2,743). Kept by the lens frame's rule: the line
+  is judged by its own time, which falls, and its ratio is recorded. Two
+  other forms were read and not kept: one object holding both (d1; by
+  the gate's reading 1.766, 1.777, 2.303 against the base's 1.408, 1.448,
+  1.436, and 1.612, 1.676, 1.664 against 1.404, 1.495, 1.568), and the
+  path kept with the key joined again (d3; 1.621, 1.609, 1.881 against
+  (a)'s 1.483, 1.441, 1.414).
+
+**m8, five gate runs at the tip** (9662358, whose code is f7f3b48's;
+three runs a cell in each; the median of the five runs' medians, the
+lowest and the highest run) *(measured)*:
+
+| rows / a partition | line 1, the fold (≤ 1.10) | line 2, bytes a partition (≤ 300 B) | line 4, a row write (≤ 1.2) |
+|---|---|---|---|
+| 10^3 / 1 | 1.019 (0.985 to 1.132), passes in 3 of 5 | −6.3 | 1.098 (1.021 to 1.227), 4 of 5 |
+| 10^3 / 100 | 1.090 (1.042 to 1.123), 3 of 5 | −684 | 1.076 (1.029 to 1.195) |
+| 10^5 / 1 | 1.050 (0.998 to 1.057) | −78.1 | 1.047 (1.025 to 1.156) |
+| 10^5 / 100 | 1.018 (0.938 to 1.051) | −8,616 | 0.939 (0.877 to 1.011) |
+| 10^5 / 10^4 | 1.008 (0.933 to 1.038) | −854,317 | 1.003 (0.837 to 1.070) |
+| 10^6 / 1 | 0.988 (0.969 to 1.001) | −74 | 0.994 (0.928 to 1.006) |
+| 10^6 / 100 | 1.006 (0.980 to 1.025) | −7,233 | 1.007 (0.963 to 1.049) |
+| 10^6 / 10^4 | 0.988 (0.956 to 1.045) | −741,835 | 0.996 (0.967 to 1.013) |
+
+- Line 3 (≤ 0.74 ms): `get()` 0.222 (0.212 to 0.225) ms, a link's first
+  call 0.201 (0.186 to 0.208) ms; passes in every run.
+- Line 5 (≤ 8 B): +2 B in every run.
+- Line 6 (≤ 1.3): 1.499 (1.494 to 1.866); misses in every run. Its own
+  time, each run's median ns a write: no link 1,278, 1,719, 1,296,
+  1,261, 1,227; 10,000 links 2,038, 2,547, 1,999, 2,279, 2,118 (T9's
+  five runs read 1,603 to 2,107 and 2,292 to 2,707). By count, exact in
+  every run.
+- Line 7: exact in every run (400,000 nodes settled over the single
+  writes).
+
+So m8 stays out of `npm run perf`: line 6 misses in every run, and the
+cells of 10^3 rows miss lines 1 and 4 now and then, as at T9.
+
+**m1 to m7, the base 4c0cb48 against the tip** (9662358; each gate in
+a process of its own under the exclusive lock, three rounds taking
+turns, the tip's median over the base's, a second set of three for
+any number over 1.10) *(measured)*:
+
+- m1: chain over bare 0.922 (1.669, 1.538), bare 0.979, chain 1.074.
+  m2: brush 1.016, batch 1.057. m3: frame-16 0.921, with versions 0.963,
+  10^6 keys 1.048. m4: B1 1.001 and 1.002, the rest 0.881 to 1.039. m5:
+  D1 to D4 0.975 to 1.015. m6: K = 10,000 over K = 0 0.970 (the tip
+  1.131 to 1.203; the base missed once, 1.342), its own times 0.839 and
+  0.889. Each passes at the tip in every round.
+- m7, first set: three numbers over 1.10, all at 10^3 rows. Line 5,
+  `at(k, 'n').get()`, 1.182 (its own time 1.168); the second set 0.996
+  (its own time 0.957). Line 6's `get()` 1.101 (its own time 1.009, the
+  direct read it is measured over 0.709); the second set 1.078. Line 6's
+  `set(v)` and line 8, one reading, 1.156 (its own time 0.991, the
+  direct write 0.957); the second set 1.091. Every other line 0.735 to
+  1.067. In the second set lines 3 and 4 at 10^5 read 1.109 (0.990 in
+  the first; its own time 1.099; 1.013 over all six rounds), and line 7
+  at 10^6 is a difference of two times of about 2,000 ns that move by
+  hundreds from run to run (the base's three: 10.5, −20.5, 316.5 ns).
+- m7's misses at the tip, every run of six: lines 3 and 4, 5 and 10 at
+  10^5; line 10 at 10^3 in four, line 9 at 10^5 in one; lines 11 and 12
+  pass in every run (the base missed 12 in three and 11 in one). The
+  same lines as the base's, and the owner's as before.
+
+**The heap the bytes tests judge by** (9662358). The tests read a
+source's bytes in the test runner's process: a macrotask, four full
+collections, heapUsed + arrayBuffers with the source and with it
+dropped. What else that process did between the readings counted as
+the rows': the runner's reports, an earlier case's leftovers, code the
+optimizing compiler finished in the background, and a heap still
+moving after four collections (in a fresh process the heap grew for a
+dozen rounds, code space among it). Beside other jobs the review's
+shapes test once read 10.0 B a row for rows of 524, and the two-level
+test's 1,000 rows once 0.691; under three full suites at once, twelve
+runs, that case spread from 0.898 to 0.989. Now each case runs in a Node
+process of its own (the test file again, `DATA_BYTES_CASE` naming the
+test and the case), after 32 rounds of a macrotask and a full
+collection, V8's optimizing compiles on the main thread, and each
+reading is taken once a round repeats one of the four before it (the
+least since; a quiet heap still swings by 48 to 152 bytes), at most 100
+rounds. The line stays 25 % in every case. Under the same load, eight
+runs and two quiet: every test passes, and no case moves by more than
+0.024 from run to run (the 1,000-row case 0.924 to 0.944). Each of ten
+plants on kernel/bytes.ts and kernel/store.ts (the bytes step's five,
+the two room counters, the two-level step's three) still turns the
+tests red. Not taken: `--single-threaded`, with which V8 marks with no
+helper and reads about 14 B a row more on the same rows (514 against
+504 at 10^5 small rows in 100 partitions), swinging from run to run.
+
+**fero** (origin/v5 at 932934e6, a scratch checkout, data's `dist`
+built from this tree and linked as its `data`, the lens patch applied)
+*(checked)*: client 532 of 532, derive 86 of 86, server 209 of 209 (its
+native addon built as the ts-server gate builds it), world 235 of 235,
+and the `walls` gate `ok walls: 199 files, walls 1 to 7 hold`. No fero
+test reads a text these fixes changed, so the patch did not change
+(three files, 4,695 bytes, `git apply` clean on 932934e6).
+
+**Gates at the tip** (9662358, with these docs beside it) *(checked)*: `npm
+test` 935 of 935; `npm run typecheck`, the four programs, clean;
+`npm run perf` passes, m1 to m6 (M6's K = 10,000 over K = 0 1.218);
+`node contract/build-id.mjs --check` ok (the id unchanged, as only
+docs changed since 9662358); `npm run pack:check` 51 files, 44 `dist`
+modules, the consumer smoke ok. The site's engine made again: `site/lib`
+and `site/gen` differ only in their build times. The page audit was not
+run: the box has no Playwright.
+
+**Decided** (each in its commit's body or in the section before the
+code):
+
+- Every operator whose rows come from a source of two levels carries
+  the source's family, set once from its first parent; a mirror's move
+  and a set operator's operands check the family, then the kind of keys,
+  then the partition (a mirror), then one level's checks; the DOM's
+  refusals read the family; at one level a mirror still moves between a
+  group and a filter.
+- The new texts, as in the section before the code (the owner's list).
+- Only a source's partition lens is taken as a set operand or a
+  mirror's target; a view's stays refused, in today's words. The mirror
+  form is the runtime's only, as `d.at(p).mirror()` is left out of the
+  shipped types.
+- `versionOf` reads the node's family, so a view of one level keeps the
+  words for a lens at a path.
+- The partition node's birth is kept as built (a test pins it).
+- F1 and B2 get no test (above); nor does H2 (above).
+- A bucket view over rows in two levels is typed as a view of one
+  level, so `versionOf` on it type-checks and the runtime refuses it.
+- The union's own type at a partition stays the owner's point.
+- `compact()` clears the hot key too, though only a remove calls it.
+- Cut (d) is kept though line 6's ratio rises: judged by its own time.
+  Its key and path are two fields of the lens's target, made at the
+  first write; a lens never written keeps neither.
+- The bytes tests' cases each in a process of their own, the test file
+  run again, rather than the cases moved into a module; not
+  `--single-threaded`; settled as a repeat within four rounds, the
+  least since; the sparse array test reads its heap case first and
+  times its calls after.
+
+**Open for the owner**, as it stands:
+
+- **m8's line 6** (≤ 1.3): 1.494 to 1.866 over five runs after cuts
+  (a) and (d); its own time fell (a write with 10,000 links 1,999 to
+  2,547 ns, T9's 2,292 to 2,707), the write with no link more. The bar
+  stays, and m8 stays out of `npm run perf`; the cells of 10^3 rows miss
+  lines 1 and 4 now and then, as before.
+- **The union's own type at a partition**: a union of two partitions'
+  views is typed as a view inside one partition, while it is a view over
+  every row (T7's point, unchanged).
+- **The texts users read, added**: a mirror's move between a view of
+  rows and a view of keys of its own, a set operator's operands of the
+  two kinds, a mirror under a DOM list moved to an unordered view of
+  rows in two levels (each in the section before the code); and one
+  changed: an operator at a path ends at the path it names.
+- **A bucket view's `versionOf` in the types**: it type-checks as at
+  one level, and the runtime refuses it.
+- **fero's pin move**: as before, the patch is fero's to take when the
+  owner says.
+
 ### Next
 
 **The backing's design is written** (2026-12-06):

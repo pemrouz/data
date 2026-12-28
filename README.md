@@ -325,7 +325,9 @@ chat.at('random').remove()      // every row of a room, one commit
 `d.at(p)` is a partition: it reads its rows (`undefined` when it has
 none), writes them (`set(rows)`, `remove()`, `patch(pairs)`, each one
 commit), links, and takes every operator, which then sees that
-partition's rows only. `d.at(p, r)` is a row, as at one level. An operator
+partition's rows only; it is also taken as an operand of `union`,
+`intersect` and `except` (a view's partition is not). `d.at(p, r)` is a
+row, as at one level. An operator
 on the root runs over every row; its view reads `v.at(p)` and
 `v.at(p, r)`. A function you give data is handed the row's key, then its
 partition (`filter((row, key, partition) => …)`, `each((key, row,
