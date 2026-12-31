@@ -60,6 +60,7 @@ export class PairDomain                                {
   assertUsable()       {}
   nodeCame()       {}
   nodeLeft()       {}
+  versionsAhead()       {}
   effectsMoved()       {}
   partOf(key        )         {
     return partOfKey(key          )

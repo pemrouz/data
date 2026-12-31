@@ -344,6 +344,11 @@ then reads the source throws there, naming the fault.
   them out, while the commit runs. Only a consumer connected to the inner
   node itself (`handle[node]`, section 5 item 1) gets change records
   *(changed 2026-12-07, after step 2's review)*.
+- **A commit's versions and row numbers are the take's.** The record keeps
+  the version its notice gave, so while the commit runs a sink's commit
+  object asks the backing for neither. A first call's versions come from
+  one `pass()` when the view has a quarter of the rows or more, else from
+  a `read()` a row *(2026-12-31)*.
 - **Whole-row updates.** A notice does not say which field changed, so a
   backed source's updates are whole-row updates (`path: []`). That is a
   legal delta (SCHEDULE clause 8). So where a plain source drops a field's

@@ -60,6 +60,7 @@ export class PairDomain implements RowDomain, PairKeys {
   assertUsable(): void {}
   nodeCame(): void {}
   nodeLeft(): void {}
+  versionsAhead(): void {}
   effectsMoved(): void {}
   partOf(key: RowKey): string {
     return partOfKey(key as string)

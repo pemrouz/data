@@ -384,3 +384,77 @@ test('versionAt: over a backed source, the backing\'s version through its views;
   gf.dispose()
   assert.strictEqual(gf[node].versionAt('a'), undefined)
 })
+
+// The backing's calls but listen(): on a server each may be a trip to
+// another thread.
+function calls(ref: RefBacking): Record<string, number> {
+  const { size, find, read, numOf, keyOf, pass } = ref.calls
+  return { size, find, read, numOf, keyOf, pass }
+}
+
+function since(ref: RefBacking, was: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(calls(ref)).map(([k, n]) => [k, n - was[k]]).filter((x) => x[1] !== 0))
+}
+
+test('a function sink over a backed source: a commit\'s versions are the ones its take told, with no call of the backing', () => {
+  const ref = new RefBacking({ rows: { a: { v: 1 }, b: { v: 2 }, c: { v: 3 }, e: { v: 9 } } })
+  const h: any = backed(ref)
+  ref.take()
+  const f = h.filter((r: any) => r.v > 0)
+  const got: Record<string, unknown[][]> = { src: [], filter: [] }
+  const into = (name: string) => (_: unknown, c: any) => {
+    if (!c.first) got[name].push(...c.diff.map((e: any) => [e.op, e.key, e.version]))
+  }
+  h.connect(into('src'))
+  f.connect(into('filter'))
+  ref.take() // told that data listens
+  ref.set('a', { v: 5 }, 40)
+  ref.remove('b', undefined, 41)
+  ref.set('c', { v: 4 }, 43)
+  ref.set('c', { v: 5 }, 44) // told once, the row's last version
+  ref.remove('e', undefined, 45)
+  ref.set('e', { v: 8 }, 46) // out and back in one take
+  const was = calls(ref)
+  ref.take()
+  const want = [['update', 'a', 40], ['remove', 'b', undefined], ['update', 'c', 44], ['update', 'e', 46]]
+  assert.deepStrictEqual(got, { src: want, filter: want })
+  assert.deepStrictEqual(since(ref, was), {}, 'a take of rows data knows the keys of')
+  // a new row costs the one read of its key
+  ref.set('d', { v: 1 }, 47)
+  const then = calls(ref)
+  ref.take()
+  assert.deepStrictEqual([got.src.pop(), got.filter.pop()], [['add', 'd', 47], ['add', 'd', 47]])
+  assert.deepStrictEqual(since(ref, then), { keyOf: 1 })
+})
+
+test('a first call over a backed source: one pass finds every version, unless the view has a small part of the rows', () => {
+  const rows: Record<string, { v: number }> = {}
+  for (let i = 0; i < 100; i++) rows[`k${i}`] = { v: i }
+  const ref = new RefBacking({ rows })
+  const h: any = backed(ref)
+  ref.set('k7', { v: 7.5 }, 70)
+  ref.take()
+  const first = (d: any): { said: unknown[][]; made: Record<string, number> } => {
+    let said: unknown[][] = []
+    const was = calls(ref)
+    d.connect((_: unknown, c: any) => {
+      if (c.first) said = c.diff.map((e: any) => [e.key, e.version])
+    }).disconnect()
+    return { said, made: since(ref, was) }
+  }
+  const want = (keys: string[]): unknown[][] => keys.map((k) => [k, versionOf(h, k)])
+  const all = first(h)
+  assert.deepStrictEqual(all.made, { pass: 2, size: 1 }, 'the rows, then their versions')
+  assert.deepStrictEqual(all.said, want(Object.keys(rows).sort()))
+  assert.strictEqual(all.said.find((x) => x[0] === 'k7')?.[1], 70)
+  // a view with an order, its rows held
+  const top = h.az('v')
+  const sorted = first(top)
+  assert.strictEqual(sorted.made.pass, 1, 'its versions; it reads its rows by number')
+  assert.deepStrictEqual(sorted.said, want(Object.keys(rows).sort((a, b) => rows[a].v - rows[b].v)))
+  // three rows of a hundred: a read each
+  const few = h.filter((r: any) => r.v < 3)
+  const some = first(few)
+  assert.deepStrictEqual(some.made, { read: 3, size: 1 })
+  assert.deepStrictEqual(some.said, want(['k0', 'k1', 'k2']))
+})

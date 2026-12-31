@@ -180,6 +180,7 @@ class BackedChange {
            path       = EMPTY_PATH // whole-row: a notice does not say which field changed
   live = false
   again = false
+  ver = NaN // the row's version after the take, as told; NaN: none
   // the row after the last record: bytes at [ra, ra + rl) of rb; null: none
   rb                    = null
   ra = 0
@@ -490,12 +491,26 @@ export class BackedSource              extends DataNode                         
     return k !== undefined ? k : this.readKey(num             )
   }
 
+  // The rows a take told, by text key (over rows in two levels a pair
+  // joined), while its commit runs: a sink's commit object asks for each
+  // row's number, and the backing's answer may be a trip to another thread.
+          told                                = null
+
+  // A row's number as the take in its commit told it, or -1 when the take
+  // took the row out; undefined: ask the backing.
+          numTold(key        )                             {
+    const num = this.told?.get(key)
+    return num === undefined || this.changes.get(num)?.live ? num : -1
+  }
+
   // A live row's number, from its text key (B1: as of the last take). Over
   // rows in two levels the text is the pair joined (kernel/pairkey.ts), as
   // a path reader of a row is filed (kernel/paths.ts).
   numOfText(key        )              {
     if (this.pair !== undefined) return key.indexOf('\0\0') === -1 ? -1 : this.numOfPair(partOfKey(key), rowOfKey(key))
     if (this.fault !== null) throw this.brokenNow()
+    const num = this.numTold(key)
+    if (num !== undefined) return num
     try {
       return this.backing.numOf(key)
     } catch (e) {
@@ -506,6 +521,8 @@ export class BackedSource              extends DataNode                         
   // data 5, D3: a live row's number by its pair (B1: as of the last take).
   numOfPair(part        , row        )                 {
     if (this.fault !== null) throw this.brokenNow()
+    const num = this.told === null ? undefined : this.numTold(joinPair(part, row))
+    if (num !== undefined) return num
     try {
       return (this.pairCalls             ).numOf(part, row)
     } catch (e) {
@@ -724,12 +741,19 @@ export class BackedSource              extends DataNode                         
   }
 
   // data 5 (data-sink.4): the version of the row at a row number, as a
-  // sink's commit object reads it (DataNode.versionAt): one read(), as
-  // hasRow reads; undefined when the row is not there (a remove carries
-  // none: the backing keeps no row for it) or has none (NaN).
+  // sink's commit object reads it (DataNode.versionAt); undefined when the
+  // row is not there (a remove carries none: the backing keeps no row for
+  // it) or has none (NaN). A backing's call may be a trip to another
+  // thread, so none is made for what data holds: in a take's commit a row
+  // the take told has the version it was told with, and a first call's
+  // come from one pass (versionsAhead). Any other row is one read(), as
+  // hasRow reads.
   versionAt(num        )                     {
     if (this.fault !== null) throw this.brokenNow()
     if (typeof num !== 'number') return undefined
+    if (this.ahead !== null) return this.ahead.get(num             )
+    const c = this.take?.ending === true ? this.changes.get(num             ) : undefined
+    if (c !== undefined) return c.live && c.ver === c.ver ? c.ver : undefined
     const r = this.rr
     try {
       if (!this.backing.read(num             , r)) return undefined
@@ -738,6 +762,26 @@ export class BackedSource              extends DataNode                         
     }
     const v = r.ver
     return v === v ? v : undefined
+  }
+
+  // data 5: `rows` rows' versions are read next, one after another with
+  // nothing between (a first call's commit object). When they are a good
+  // part of the source one pass finds them all: a row passed over costs a
+  // small part of a read of its own. 0: they are read.
+          ahead                                = null
+  versionsAhead(rows        )       {
+    this.ahead = null
+    if (rows < 3 || this.fault !== null || rows * 4 < this.rowCount()) return
+    const found = new Map                   ()
+    const r = new ReadSlot()
+    try {
+      this.backing.pass(r, () => {
+        if (r.ver === r.ver) found.set(r.num, r.ver)
+      })
+    } catch (e) {
+      throw this.threw('pass()', e)
+    }
+    this.ahead = found
   }
 
   // The row's version, from the backing; undefined when the row is not
@@ -971,7 +1015,7 @@ export class BackedSource              extends DataNode                         
     if (take.ending) throw this.fail(broken('B2', 'a notice came from inside its take\'s commit (after end())'))
     if (take.dead) return
     try {
-      this.notice(take, flags, num, at, len, pat, plen)
+      this.notice(take, flags, num, ver, at, len, pat, plen)
     } catch (e) {
       throw this.failTake(take, e         )
     }
@@ -1018,17 +1062,14 @@ export class BackedSource              extends DataNode                         
     // key (B6) drops the take whole. B6's converse is checked here too: a
     // key keeps one number within a take, else one text key would have two
     // deltas in one batch (contract/delta.ts allows one).
-    let dirty = false
-    const numOfKey = this.changes.size > 1 ? new Map                () : null
+    const told = new Map                   ()
     try {
       for (const c of this.changes.values()) {
         if (c.op === null) continue
-        dirty = true
         const row = this.keys[c.key] ?? this.readKey(c.key)
-        if (numOfKey === null) continue
         // over rows in two levels a row's key is its pair (data 5, D3)
         const k = this.pair === undefined ? row : joinPair(this.partText(c.key), row)
-        const other = numOfKey.get(k)
+        const other = told.get(k)
         if (other !== undefined)
           throw this.fail(
             broken(
@@ -1038,12 +1079,14 @@ export class BackedSource              extends DataNode                         
                 : `the pair ${JSON.stringify([partOfKey(k), row])} came at two row numbers in one take (${other} and ${c.key}): within a take a pair keeps its number`,
             ),
           )
-        numOfKey.set(k, c.key)
+        told.set(k, c.key)
       }
     } catch (e) {
       throw this.failTake(take, e         )
     }
     take.ending = true
+    const dirty = told.size > 0
+    if (dirty) this.told = told
     const rt = this.runtime
     this.commitSeq = 0 // the take's commit: the one this source settles in (settle)
     try {
@@ -1054,6 +1097,7 @@ export class BackedSource              extends DataNode                         
     } finally {
       take.open = false
       this.take = null
+      this.told = null
       this.changes.clear()
     }
   }
@@ -1123,7 +1167,7 @@ export class BackedSource              extends DataNode                         
     return k === undefined ? `number ${num}` : JSON.stringify(k)
   }
 
-          notice(take      , flags        , num           , at        , len        , pat        , plen        )       {
+          notice(take      , flags        , num           , ver        , at        , len        , pat        , plen        )       {
     const bytes = take.bytes
     // B3, checked before anything of the notice is kept: the flags, and
     // every length and offset (a row's bytes are at least one byte, and
@@ -1164,6 +1208,7 @@ export class BackedSource              extends DataNode                         
     } else if (c.again) {
       throw broken('B5', `row ${this.label(num)} came both as a read-again item and as a notice in one take`)
     }
+    c.ver = ver
     if ((flags & SAME) !== 0) {
       if (!c.live) throw broken('B3', `row ${this.label(num)}: a notice says a record left the row as it was, but the row is not there`)
       return
@@ -1224,6 +1269,7 @@ export class BackedSource              extends DataNode                         
     }
     c.live = now
     if (now) {
+      c.ver = r.ver
       // the read's buffer is the backing's to reuse: copy the row into a
       // plain Uint8Array of its own (a Node Buffer's slice() is a view)
       const own = new Uint8Array(r.len)

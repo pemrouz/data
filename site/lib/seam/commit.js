@@ -218,6 +218,17 @@ function versionsOf(n               , keys                   , parts            
   return out
 }
 
+// The versions of a first call's rows, every row of the view, by the view's
+// own keys: a backed source may find them all in one pass.
+function firstVersions(n               , inside                   )                         {
+  n.domain?.versionsAhead(inside.length)
+  try {
+    return inside.map((k) => n.versionAt(k))
+  } finally {
+    n.domain?.versionsAhead(0)
+  }
+}
+
 // One commit object per batch object a view's sinks are given: the view's
 // own batch (or a numbered view's translated one). The effect phase runs
 // all of a view's sinks one after another with one batch object, so the
@@ -251,18 +262,19 @@ function firstOf   (n             , e            )            {
   const order = e.currentOrder()
   let od                          
   if (order !== null) {
+    const inside = n.domain === null ? order : (n.currentOrder()                     )
     const snap = e.snapshot()
     od = new Array(order.length)
     for (let i = 0; i < order.length; i++) {
       const k = order[i]
       rows.push({ op: 'add', key: k, row: snap.get(k)      })
-      keys.push(k)
+      keys.push(inside[i])
       od[i] = { op: 'orderInsert', key: k, index: i }
     }
   } else {
-    e.each((k, row) => {
+    e.each((k, row, _p, inside) => {
       rows.push({ op: 'add', key: k, row })
-      keys.push(k)
+      keys.push(inside ?? k)
     })
   }
   const recs               = new Array(rows.length)
@@ -270,7 +282,7 @@ function firstOf   (n             , e            )            {
     const d = rows[i]                                 
     recs[i] = order !== null ? { t: 'add', k: d.key, v: d.row, at: i } : { t: 'add', k: d.key, v: d.row }
   }
-  return new Commit   (true, null, rows, od, versionsOf(n, keys, null), null, recs)
+  return new Commit   (true, null, rows, od, firstVersions(n, keys), null, recs)
 }
 
 // The first call's object on a family of rows in two levels (data 5, D3):
@@ -279,18 +291,16 @@ function firstOf   (n             , e            )            {
 function firstOfPairs   (n             )            {
   const rows                = []
   const keys           = []
-  const parts           = []
-  eachOut(n, (k, row, p) => {
+  eachOut(n, (k, row, p, inside) => {
     rows.push({ op: 'add', key: k, row, partition: p }               )
-    keys.push(k)
-    parts.push(p          )
+    keys.push(inside          )
   })
   let od                          
   if (n.currentOrder() !== null) {
     od = new Array(rows.length)
-    for (let i = 0; i < rows.length; i++) od[i] = { op: 'orderInsert', key: keys[i], index: i, partition: parts[i] }              
+    for (let i = 0; i < rows.length; i++) od[i] = { op: 'orderInsert', key: rows[i].key, index: i, partition: (rows[i]                          ).partition }              
   }
-  return new Commit   (true, null, rows, od, versionsOf(n, keys, parts), null, null, true)
+  return new Commit   (true, null, rows, od, firstVersions(n, keys), null, null, true)
 }
 
 // The effect entry of a function sink on node n: its first call now (the
@@ -374,13 +384,9 @@ export function partCommitOf   (n             , part        , cut               
 export function partFirstOf   (n             , part        , rows                                         )            {
   const dom = n.domain             
   const out                = new Array(rows.length)
-  const vers                         = new Array(rows.length)
+  for (let i = 0; i < rows.length; i++) out[i] = { op: 'add', key: rows[i][0], row: rows[i][1] }
   const gone = n.disposed || n.held
-  for (let i = 0; i < rows.length; i++) {
-    const k = rows[i][0]
-    out[i] = { op: 'add', key: k, row: rows[i][1] }
-    vers[i] = gone ? undefined : n.versionAt(k)
-  }
+  const vers = gone ? rows.map(() => undefined) : firstVersions(n, rows.map((r) => r[0]))
   return partCommit(true, null, out, vers, n, dom, part)
 }
 

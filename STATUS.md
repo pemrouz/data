@@ -9062,6 +9062,36 @@ section sits after its frame and before the wishlist ledger, as the
 step's own two sections do, and the log at the file's end gets no line
 for it.
 
+### fero's slice 4: versions with no call of the backing a row
+
+On a fero server each call of a backing is a trip to another thread and
+back, about 3.5 us on a laptop and 100 us on a busy box. A function link
+made two a changed row: the row's number from its text key (`numOf()`) and
+its version (`read()`). A first call made two for every row of the view,
+so a link on 1,000 rows held the main thread for 66 to 130 ms on a busy
+cloud box.
+
+- **In a take's commit** the backing is not asked for what the take told.
+  A change record keeps its notice's version (a read-again item's read
+  gives it), and `takeEnd()`'s map of keys to numbers, which B6's check
+  makes, is kept while the commit runs (`told`). `numOfText()`,
+  `numOfPair()` and `versionAt()` look there first; a row the take took
+  out has no number and no version, as the backing says.
+- **A first call** knows each row's number from the walk that gave it
+  (`eachOut()` gives a row's key inside, last), and asks the source to
+  find the versions ahead (`versionsAhead()`): one pass when the view has
+  a quarter of the source's rows or more, else a read a row.
+- Pinned by count: conformance/versions.test.ts, "a commit's versions are
+  the ones its take told, with no call of the backing" and "one pass finds
+  every version, unless the view has a small part of the rows".
+- Read on fero's server, 1,000 rows, a busy cloud box: a link's first call
+  112 to 154 ms before, 3 to 6 ms after; 50 commits of one row made 100
+  trips before and 2 after.
+
+Left open: an order over a backed source (`az()`, `top()`) reads its
+parent's row at each compare as it ranks a changed row, and at each row of
+a walk, a call of the backing each time.
+
 ## Wishlist ledger
 
 | # | P | Item | State |
@@ -9788,3 +9818,7 @@ for it.
   clean, the site's audit 0 problems, `npm run pack:check` 49 files.
   fero's client, derive, server and world suites and its walls gate pass
   against it with the same three files moved, not committed in fero.
+- 2026-12-31 — VERSIONS WITH NO CALL OF THE BACKING A ROW (see "data 5"
+  above): a function link over a backed source takes a commit's versions
+  from its take and a first call's from one pass. No clause changed
+  (`SCHEDULE_VERSION` 6), no verb.

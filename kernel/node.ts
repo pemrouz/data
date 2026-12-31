@@ -95,6 +95,9 @@ export interface RowDomain {
   nodeCame(n: DataNode<any>, reads: readonly string[] | null): void
   nodeLeft(n: DataNode<any>): void
   effectsMoved(): void
+  // the versions of this many rows are read next (versionAt), one after
+  // another; 0 once they are (a first call's commit object, seam/commit.ts)
+  versionsAhead(rows: number): void
   // data 5, D3: a domain whose keys are pairs (a source of rows in two
   // levels, kernel/grouped.ts); absent on a domain of one key a row. textOf
   // gives a key's row text, and these the rest.

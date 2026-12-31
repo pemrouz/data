@@ -50,8 +50,8 @@ import { setOwn } from './node.js'
                          
                            
                                                                          
-                  
                                                                    
+                                                                                    
                             
                                           
                                                     
@@ -74,7 +74,7 @@ class TextView                          {
   get runtime()          {
     return this.node.runtime
   }
-  each(fn                                                   )       {
+  each(fn                                                                    )       {
     eachOut(this.node, fn)
   }
   snapshot()                 {
@@ -323,8 +323,9 @@ export function keyIn(n               , k        )              {
 }
 
 // Every row of n, keys as they go out: in n's order when it has one, else in
-// arrival order (data 4) or, with no arrival order, text-key order.
-export function eachOut   (n             , fn                                                   )       {
+// arrival order (data 4) or, with no arrival order, text-key order. A row of
+// a node with a key domain comes with its key inside too, last.
+export function eachOut   (n             , fn                                                                    )       {
   if (!n.noArrival) {
     n.each(fn)
     return
@@ -339,19 +340,19 @@ export function eachOut   (n             , fn                                   
     const dom = d             
     if (order !== null) {
       const snap = n.snapshot()
-      for (let i = 0; i < order.length; i++) fn(dom.textOf(order[i]), snap.get(order[i])     , pair.partOf(order[i]))
+      for (let i = 0; i < order.length; i++) fn(dom.textOf(order[i]), snap.get(order[i])     , pair.partOf(order[i]), order[i])
       return
     }
     const ps                                   = []
     n.each((k, r) => ps.push({ t: pair.orderOf(k), k, r }))
     ps.sort((a, b) => cmpText(a.t, b.t))
-    for (let i = 0; i < ps.length; i++) fn(dom.textOf(ps[i].k), ps[i].r, pair.partOf(ps[i].k))
+    for (let i = 0; i < ps.length; i++) fn(dom.textOf(ps[i].k), ps[i].r, pair.partOf(ps[i].k), ps[i].k)
     return
   }
   if (order !== null) {
     // its order (a mirror's own rows may sit in another)
     const snap = n.snapshot()
-    for (let i = 0; i < order.length; i++) fn(d === null ? order[i] : d.textOf(order[i]), snap.get(order[i])     )
+    for (let i = 0; i < order.length; i++) fn(d === null ? order[i] : d.textOf(order[i]), snap.get(order[i])     , undefined, order[i])
     return
   }
   const xs                                   = []
@@ -359,10 +360,10 @@ export function eachOut   (n             , fn                                   
   else
     n.each((k, r) => {
       const t = d.textOf(k)
-      xs.push({ t, k: t, r })
+      xs.push({ t, k, r })
     })
   xs.sort((a, b) => cmpText(a.t, b.t))
-  for (let i = 0; i < xs.length; i++) fn(xs[i].k, xs[i].r)
+  for (let i = 0; i < xs.length; i++) fn(d === null ? xs[i].k : xs[i].t, xs[i].r, undefined, xs[i].k)
 }
 
 // Two text keys in UTF-16 code units, as JavaScript's < does.

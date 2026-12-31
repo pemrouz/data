@@ -50,8 +50,8 @@ export interface Outward<T> {
   readonly opName: string
   readonly runtime: Runtime
   // (a node of a family of rows in two levels gives each row's partition
-  // too: eachOut)
-  each(fn: (key: RowKey, row: T, partition?: string) => void): void
+  // too, and a node with a key domain its own key inside: eachOut)
+  each(fn: (key: RowKey, row: T, partition?: string, inside?: RowKey) => void): void
   snapshot(): Map<RowKey, T>
   currentOrder(): readonly RowKey[] | null
   connect(entry: EffectEntry<T>): SubscriptionHandle
@@ -74,7 +74,7 @@ class TextView<T> implements Outward<T> {
   get runtime(): Runtime {
     return this.node.runtime
   }
-  each(fn: (key: RowKey, row: T, partition?: string) => void): void {
+  each(fn: (key: RowKey, row: T, partition?: string, inside?: RowKey) => void): void {
     eachOut(this.node, fn)
   }
   snapshot(): Map<RowKey, T> {
@@ -323,8 +323,9 @@ export function keyIn(n: DataNode<any>, k: RowKey): RowKey | -1 {
 }
 
 // Every row of n, keys as they go out: in n's order when it has one, else in
-// arrival order (data 4) or, with no arrival order, text-key order.
-export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T, partition?: string) => void): void {
+// arrival order (data 4) or, with no arrival order, text-key order. A row of
+// a node with a key domain comes with its key inside too, last.
+export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T, partition?: string, inside?: RowKey) => void): void {
   if (!n.noArrival) {
     n.each(fn)
     return
@@ -339,19 +340,19 @@ export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T, partition?:
     const dom = d as RowDomain
     if (order !== null) {
       const snap = n.snapshot()
-      for (let i = 0; i < order.length; i++) fn(dom.textOf(order[i]), snap.get(order[i]) as T, pair.partOf(order[i]))
+      for (let i = 0; i < order.length; i++) fn(dom.textOf(order[i]), snap.get(order[i]) as T, pair.partOf(order[i]), order[i])
       return
     }
     const ps: { t: string; k: RowKey; r: T }[] = []
     n.each((k, r) => ps.push({ t: pair.orderOf(k), k, r }))
     ps.sort((a, b) => cmpText(a.t, b.t))
-    for (let i = 0; i < ps.length; i++) fn(dom.textOf(ps[i].k), ps[i].r, pair.partOf(ps[i].k))
+    for (let i = 0; i < ps.length; i++) fn(dom.textOf(ps[i].k), ps[i].r, pair.partOf(ps[i].k), ps[i].k)
     return
   }
   if (order !== null) {
     // its order (a mirror's own rows may sit in another)
     const snap = n.snapshot()
-    for (let i = 0; i < order.length; i++) fn(d === null ? order[i] : d.textOf(order[i]), snap.get(order[i]) as T)
+    for (let i = 0; i < order.length; i++) fn(d === null ? order[i] : d.textOf(order[i]), snap.get(order[i]) as T, undefined, order[i])
     return
   }
   const xs: { t: string; k: RowKey; r: T }[] = []
@@ -359,10 +360,10 @@ export function eachOut<T>(n: DataNode<T>, fn: (key: RowKey, row: T, partition?:
   else
     n.each((k, r) => {
       const t = d.textOf(k)
-      xs.push({ t, k: t, r })
+      xs.push({ t, k, r })
     })
   xs.sort((a, b) => cmpText(a.t, b.t))
-  for (let i = 0; i < xs.length; i++) fn(xs[i].k, xs[i].r)
+  for (let i = 0; i < xs.length; i++) fn(d === null ? xs[i].k : xs[i].t, xs[i].r, undefined, xs[i].k)
 }
 
 // Two text keys in UTF-16 code units, as JavaScript's < does.
