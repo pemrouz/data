@@ -1836,8 +1836,11 @@ export declare class DataNode<T = unknown> {
 // exactly this). The write protocol (register / written / queueWrite / …) is
 // kernel-internal and stays out. seq is read-only from outside: the kernel
 // advances it.
+// linked: what connect(fn) and a loop hold, and hand as their value, on a
+// whole collection or a partition of one, in place of its lens; called once
+// a link, as the link is made. The types still say the lens.
 export declare class Runtime {
-  constructor()
+  constructor(opts?: { readonly linked?: (lens: any) => unknown })
   readonly seq: number
   batch<R>(fn: () => R): R
   graph(): GraphNodeInfo[]

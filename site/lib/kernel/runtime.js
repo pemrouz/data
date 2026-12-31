@@ -65,6 +65,15 @@ export class Runtime {
           settling = false
           lastReading = false
           undoing = false
+  // data 5: what connect(fn) and a loop hold and hand on a whole collection
+  // in place of its lens (api/lens.ts heldFor), made once a link, as the
+  // link is made. null: the lens. fero gives an object of the rows, so a
+  // server's links read as its client's do.
+           linked                                     
+
+  constructor(opts                                               = {}) {
+    this.linked = opts.linked ?? null
+  }
 
   // True during the apply phase of an open batch() — derived reads must
   // recompute pure (flush-on-read) rather than trust materialized state.

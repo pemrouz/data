@@ -270,6 +270,12 @@ versionOf(orders, 'o1')             // the row's version, from the backing
 rowOf(orders, 'o1')                 // the same read, making no lens (on any source or view)
 ```
 
+A runtime may say what a function gets from `connect(fn)` on a whole
+collection, where the lens is not what its app should see:
+`new Runtime({ linked: (lens) => rowsOf(lens) })` calls `linked` once a
+link, and a loop gives the same value. fero's server hands an object of the
+rows, as its client does.
+
 Inside, data keys a backed source's rows by the backing's own row numbers.
 They never leave data: every key you are given is the row's text key, and
 every output with no order of its own (`each()`, the keys of `[value]`, a

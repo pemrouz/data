@@ -1063,6 +1063,14 @@ function lensFor(on: Target, self: unknown): unknown {
   return new Proxy(on, isPairs(rootOf(on).node) ? HANDLER2 : HANDLER)
 }
 
+// What connect(fn) and a loop hold on a whole collection, or on a partition
+// of one: the lens, or what its runtime makes of it (Runtime's linked).
+function heldFor(on: Target, self: unknown): unknown {
+  const lens = lensFor(on, self)
+  const linked = rootOf(on).node.runtime.linked
+  return linked === null ? lens : linked(lens)
+}
+
 interface LinkOpts {
   readonly signal: AbortSignal | null
   readonly origin: OriginToken | null
@@ -1146,7 +1154,8 @@ function connectFn(on: Target, self: unknown, fn: LinkFn | null, opts: LinkOpts)
   if (on[UP] === null && n.kind !== 'scalar') {
     // a root: part 1's sink(fn)
     n.assertUsable() // a broken backed source throws now, not at a deferred attach
-    const core = new Core(self, null)
+    const value = heldFor(on, self)
+    const core = new Core(value, null)
     const turns = fn === null ? (core.turns = new Turns(core, true)) : null
     if (turns !== null && n.domain?.pair !== undefined) turns.pairs = true // data 5, D3: rows merged by pair
     const h = turns === null ? new Link(core) : new LoopLink(core, turns)
@@ -1154,7 +1163,7 @@ function connectFn(on: Target, self: unknown, fn: LinkFn | null, opts: LinkOpts)
     const call = fn ?? ((_v: unknown, c: unknown) => turns!.rows(c as Commit<unknown>))
     attachLink(core, n, () => {
       const e = outward(n)
-      const entry = commitSink(n, e, self, call) // the first call
+      const entry = commitSink(n, e, value, call) // the first call
       return core.ended ? NO_SUB : unowned(() => e.connect(entry))
     })
     return h
@@ -2318,9 +2327,8 @@ function verb2(on: Target, name: string, args: unknown[], self: unknown): unknow
       if (args.length > 2) throw new Error('data: connect(fn, opts?) takes a function and its options')
       const fn = typeof a === 'function' ? (a as LinkFn) : null
       const opts = optsOf(typeof a === 'function' ? args[1] : a, false)
-      const value = lensFor(on, self)
-      if (L === 0) return connectFn(on, value, fn, opts)
-      if (L === 1) return partLink(n, p, value, fn, opts)
+      if (L === 0) return connectFn(on, self, fn, opts)
+      if (L === 1) return partLink(n, p, heldFor(on, self), fn, opts)
       return pathLink2(on, n, p, String(steps[1]), below(steps), fn, opts)
     }
     case 'snapshot': {

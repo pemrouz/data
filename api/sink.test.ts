@@ -335,3 +335,45 @@ test('connect(fn) on a root: text() refuses bytes loudly rather than reshape the
   d.at('z').set({ buf: new DataView(new ArrayBuffer(2)) })
   assert.throws(() => calls[3].c.text(), /a DataView/)
 })
+
+test('a runtime\'s `linked` says what connect(fn) and a loop hold on a whole collection: a source, a view and a partition, once a link', async () => {
+  const made: unknown[] = []
+  // an object of the rows, read as they are now, as fero's
+  const linked = (lens: any): unknown => {
+    made.push(lens)
+    return { keys: () => { const out: unknown[] = []; lens.each((k: unknown) => out.push(k)); return out }, row: (k: string) => lens.at(k).get() }
+  }
+  const rt = new Runtime({ linked })
+  const d: any = $({ a: { v: 1 }, b: { v: 2 } }, { runtime: rt })
+  const view = d.filter((r: any) => r.v > 1)
+  const [root, two] = [record(d), record(view)]
+  same(made, [d, view], 'called with the lens, as each link is made')
+  same((root[0].value as any).keys(), ['a', 'b'])
+  same((two[0].value as any).keys(), ['b'])
+  d.at('c').set({ v: 3 })
+  assert.strictEqual(root[1].value, root[0].value, 'one value a link')
+  same((two[1].value as any).keys(), ['b', 'c'])
+  same((root[1].value as any).row('c'), { v: 3 })
+  assert.strictEqual(made.length, 2)
+  // the link's own value, and a loop's turn
+  const loop = d.connect()
+  same(loop.value.keys(), ['a', 'b', 'c'])
+  const turn = await loop[Symbol.asyncIterator]().next()
+  assert.strictEqual(turn.value[0], loop.value)
+  loop.disconnect()
+  // at a row and below, and on a scalar view, the value as ever
+  const before = made.length
+  const [row, sum] = [record(d.a), record(d.sum('v'))]
+  same([row[0].value, sum[0].value], [{ v: 1 }, 6])
+  assert.strictEqual(made.length, before, 'not called for a value')
+  // rows in two levels: the family's and a partition's
+  const g: any = $({ p: { r: { n: 1 }, s: { n: 2 } } }, { rows: 'grouped', runtime: rt })
+  const [all, part] = [record(g), record(g.p)]
+  assert.strictEqual(made.length, before + 2)
+  assert.strictEqual(made[before], g)
+  same((part[0].value as any).keys(), ['r', 's'])
+  same((all[0].value as any).keys(), ['r', 's'])
+  // a runtime with none gives the lens
+  const plain: any = $({ a: { v: 1 } }, { runtime: new Runtime() })
+  assert.strictEqual(record(plain)[0].value, plain)
+})

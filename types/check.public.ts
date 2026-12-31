@@ -335,6 +335,10 @@ const verNum: number = versionOf(d, 'a')
 hot([{ type: HOT.update, key: ['a', 'val'], value: 14, version: 9 }])
 const backing2 = new InMemoryBacking<Row>(new Runtime(), rows)
 const mounted: MountHandle<Row> = mount(new Runtime(), backing2)
+// data 5: what a link on a whole collection holds in place of its lens
+new Runtime({ linked: (lens) => Object.keys(lens.get()) })
+// @ts-expect-error — linked is a function of the lens
+new Runtime({ linked: true })
 mounted.apply([{ t: 'update', k: 'a', path: ['val'], v: 12 }])
 mounted.dispose()
 // data 5: rowOf(target, key) — one row by key, no lens made; the row type

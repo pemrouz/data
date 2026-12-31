@@ -9092,6 +9092,21 @@ Left open: an order over a backed source (`az()`, `top()`) reads its
 parent's row at each compare as it ranks a changed row, and at each row of
 a walk, a call of the backing each time.
 
+### fero's slice 4: what a link on a collection holds, by its runtime
+
+`new Runtime({ linked })`: what `connect(fn)` and a loop hold, and hand on
+as their value, on a whole collection or a partition of one, in place of
+its lens. `linked(lens)` is called once a link, as the link is made. A
+link below a row hands the value there, as before, and so does an operator
+of one value. fero's server gives an object of the rows, as its client
+does, so an app's function moves from one to the other; the rows are made
+when they are read, so a function that reads none costs what it did.
+
+It is a choice of the runtime's maker, not of the call: every link of one
+app on one server reads alike. With no `linked` nothing changes. Test:
+api/sink.test.ts, "a runtime's `linked` says what connect(fn) and a loop
+hold"; the types' fixtures one each way.
+
 ## Wishlist ledger
 
 | # | P | Item | State |
@@ -9818,7 +9833,9 @@ a walk, a call of the backing each time.
   clean, the site's audit 0 problems, `npm run pack:check` 49 files.
   fero's client, derive, server and world suites and its walls gate pass
   against it with the same three files moved, not committed in fero.
-- 2026-12-31 — VERSIONS WITH NO CALL OF THE BACKING A ROW (see "data 5"
-  above): a function link over a backed source takes a commit's versions
-  from its take and a first call's from one pass. No clause changed
-  (`SCHEDULE_VERSION` 6), no verb.
+- 2026-12-31 — VERSIONS WITH NO CALL OF THE BACKING A ROW, AND WHAT A
+  LINK HOLDS (see "data 5" above): a function link over a backed source
+  takes a commit's versions from its take and a first call's from one
+  pass; `new Runtime({ linked })` says what `connect(fn)` and a loop hold
+  on a whole collection in place of the lens, for fero's server. No clause
+  changed (`SCHEDULE_VERSION` 6), no verb.
