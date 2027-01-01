@@ -9096,7 +9096,11 @@ a walk, a call of the backing each time.
 
 `new Runtime({ linked })`: what `connect(fn)` and a loop hold, and hand on
 as their value, on a whole collection or a partition of one, in place of
-its lens. `linked(lens)` is called once a link, as the link is made. A
+its lens. `linked(lens, keys)` is called once a link, as the link is made.
+`keys` is what names a row under the lens, which no read of a lens says: 1,
+its key; over rows in two levels `'pair'`, its partition's key and its own,
+or inside one partition (`d.at(p)`, a view of it, a view's `v.at(p)`)
+`'part'`, its own. fero gives a room's rows under each partition by it. A
 link below a row hands the value there, as before, and so does an operator
 of one value. fero's server gives an object of the rows, as its client
 does, so an app's function moves from one to the other; the rows are made
@@ -9839,3 +9843,7 @@ hold"; the types' fixtures one each way.
   pass; `new Runtime({ linked })` says what `connect(fn)` and a loop hold
   on a whole collection in place of the lens, for fero's server. No clause
   changed (`SCHEDULE_VERSION` 6), no verb.
+- 2027-01-01 — WHAT NAMES A ROW UNDER A LINKED LENS: `linked` is told
+  `keys` beside the lens (see "what a link on a collection holds, by its
+  runtime" above), so a maker gives a room's rows under each partition
+  over rows in groups. No clause changed (`SCHEDULE_VERSION` 6), no verb.

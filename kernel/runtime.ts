@@ -68,10 +68,13 @@ export class Runtime {
   // data 5: what connect(fn) and a loop hold and hand on a whole collection
   // in place of its lens (api/lens.ts heldFor), made once a link, as the
   // link is made. null: the lens. fero gives an object of the rows, so a
-  // server's links read as its client's do.
-  readonly linked: ((lens: unknown) => unknown) | null
+  // server's links read as its client's do. `keys` says what names a row
+  // under the lens, which no read of the lens does: 1 its key; over rows in
+  // two levels 'pair', its partition's key and its own, and 'part', its own
+  // inside one partition.
+  readonly linked: ((lens: unknown, keys: 1 | 'part' | 'pair') => unknown) | null
 
-  constructor(opts: { readonly linked?: (lens: any) => unknown } = {}) {
+  constructor(opts: { readonly linked?: (lens: any, keys: 1 | 'part' | 'pair') => unknown } = {}) {
     this.linked = opts.linked ?? null
   }
 

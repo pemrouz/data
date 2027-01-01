@@ -272,8 +272,10 @@ rowOf(orders, 'o1')                 // the same read, making no lens (on any sou
 
 A runtime may say what a function gets from `connect(fn)` on a whole
 collection, where the lens is not what its app should see:
-`new Runtime({ linked: (lens) => rowsOf(lens) })` calls `linked` once a
-link, and a loop gives the same value. fero's server hands an object of the
+`new Runtime({ linked: (lens, keys) => rowsOf(lens) })` calls `linked` once a
+link, and a loop gives the same value. `keys` says what names a row under
+the lens: `1`, its key; over rows in groups `'pair'`, its partition's key
+and its own, or inside one partition `'part'`, its own. fero's server hands an object of the
 rows, as its client does.
 
 Inside, data keys a backed source's rows by the backing's own row numbers.

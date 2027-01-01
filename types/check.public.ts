@@ -337,6 +337,9 @@ const backing2 = new InMemoryBacking<Row>(new Runtime(), rows)
 const mounted: MountHandle<Row> = mount(new Runtime(), backing2)
 // data 5: what a link on a whole collection holds in place of its lens
 new Runtime({ linked: (lens) => Object.keys(lens.get()) })
+new Runtime({ linked: (lens, keys) => (keys === 'pair' ? Object.keys(lens.get()) : lens) })
+// @ts-expect-error — what names a row is 1, 'part' or 'pair'
+new Runtime({ linked: (lens, keys) => (keys === 2 ? null : lens) })
 // @ts-expect-error — linked is a function of the lens
 new Runtime({ linked: true })
 mounted.apply([{ t: 'update', k: 'a', path: ['val'], v: 12 }])

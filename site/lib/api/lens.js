@@ -1064,11 +1064,14 @@ function lensFor(on        , self         )          {
 }
 
 // What connect(fn) and a loop hold on a whole collection, or on a partition
-// of one: the lens, or what its runtime makes of it (Runtime's linked).
+// of one: the lens, or what its runtime makes of it (Runtime's linked),
+// told what names a row under the lens.
 function heldFor(on        , self         )          {
   const lens = lensFor(on, self)
-  const linked = rootOf(on).node.runtime.linked
-  return linked === null ? lens : linked(lens)
+  const n = rootOf(on).node
+  const linked = n.runtime.linked
+  if (linked === null) return lens
+  return linked(lens, n.domain?.pair === undefined ? 1 : on[UP] === null && isPairs(n) ? 'pair' : 'part')
 }
 
                     

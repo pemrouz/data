@@ -1838,9 +1838,10 @@ export declare class DataNode<T = unknown> {
 // advances it.
 // linked: what connect(fn) and a loop hold, and hand as their value, on a
 // whole collection or a partition of one, in place of its lens; called once
-// a link, as the link is made. The types still say the lens.
+// a link, as the link is made, with the lens and what names a row under it
+// (Fam). The types still say the lens.
 export declare class Runtime {
-  constructor(opts?: { readonly linked?: (lens: any) => unknown })
+  constructor(opts?: { readonly linked?: (lens: any, keys: Fam) => unknown })
   readonly seq: number
   batch<R>(fn: () => R): R
   graph(): GraphNodeInfo[]

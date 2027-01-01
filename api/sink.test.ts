@@ -338,9 +338,11 @@ test('connect(fn) on a root: text() refuses bytes loudly rather than reshape the
 
 test('a runtime\'s `linked` says what connect(fn) and a loop hold on a whole collection: a source, a view and a partition, once a link', async () => {
   const made: unknown[] = []
+  const by: unknown[] = []
   // an object of the rows, read as they are now, as fero's
-  const linked = (lens: any): unknown => {
+  const linked = (lens: any, keys: unknown): unknown => {
     made.push(lens)
+    by.push(keys)
     return { keys: () => { const out: unknown[] = []; lens.each((k: unknown) => out.push(k)); return out }, row: (k: string) => lens.at(k).get() }
   }
   const rt = new Runtime({ linked })
@@ -373,6 +375,12 @@ test('a runtime\'s `linked` says what connect(fn) and a loop hold on a whole col
   assert.strictEqual(made[before], g)
   same((part[0].value as any).keys(), ['r', 's'])
   same((all[0].value as any).keys(), ['r', 's'])
+  // what names a row under each lens: its key; its partition's and its own;
+  // or, inside one partition, its own
+  same(by, [1, 1, 1, 'pair', 'part'])
+  const big = (r: any) => r.n > 1
+  record(g.filter(big)), record(g.filter(big).at('p')), record(g.p.filter(big)), record(g.za('n')), record(g.p.za('n'))
+  same(by.slice(5), ['pair', 'part', 'part', 'pair', 'part'])
   // a runtime with none gives the lens
   const plain: any = $({ a: { v: 1 } }, { runtime: new Runtime() })
   assert.strictEqual(record(plain)[0].value, plain)
